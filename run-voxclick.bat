@@ -63,11 +63,11 @@ for %%D in (
   "%ROOT%\clients\windows-gui\bin\Release\net9.0-windows10.0.22621.0"
   "%ROOT%\clients\windows-gui\bin\publish"
 ) do (
-  if not defined GUI_DIR if exist "%%~D\Freefall.exe" set "GUI_DIR=%%~D"
+  if not defined GUI_DIR if exist "%%~D\VoxClick.exe" set "GUI_DIR=%%~D"
 )
 
 if not defined GUI_DIR (
-  echo Freefall GUI not found. Build it first:
+  echo VoxClick GUI not found. Build it first:
   echo   cd clients\windows-gui
   echo   dotnet build Freefall.Windows.csproj -c Release -r win-x64
   pause
@@ -78,5 +78,5 @@ echo Starting VoxClick for Windows...
 echo   Ctrl+Shift+Space: open command box
 echo   Hold Ctrl+Space:  talk
 echo.
-start "" /D "%GUI_DIR%" "%GUI_DIR%\Freefall.exe"
+start "" /D "%GUI_DIR%" "%GUI_DIR%\VoxClick.exe"
 endlocal

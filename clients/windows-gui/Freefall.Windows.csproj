@@ -20,7 +20,7 @@
     <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
     <Deterministic>true</Deterministic>
     <Version>0.2.0</Version>
-    <AssemblyName>Freefall</AssemblyName>
+    <AssemblyName>VoxClick</AssemblyName>
   </PropertyGroup>
 
   <ItemGroup>
