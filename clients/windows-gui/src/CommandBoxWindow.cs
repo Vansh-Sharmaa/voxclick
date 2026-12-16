@@ -279,6 +279,9 @@ public sealed partial class CommandBoxWindow : Window
         Content = _mainGrid;
     }
 
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool SetWindowDisplayAffinity(IntPtr hWnd, uint dwAffinity);
+
     private void SetupWindow()
     {
         // Center on screen
@@ -286,6 +289,13 @@ public sealed partial class CommandBoxWindow : Window
         var x = (bounds.Width - WindowWidth) / 2;
         var y = (bounds.Height - WindowHeight) / 2;
         AppWindow.MoveAndResize(new global::Windows.Graphics.RectInt32((int)x, (int)y, WindowWidth, WindowHeight));
+
+        try
+        {
+            var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
+            SetWindowDisplayAffinity(hwnd, 0x00000011); // WDA_EXCLUDEFROMCAPTURE
+        }
+        catch { }
 
         // Hide title bar
         AppWindow.TitleBar.ExtendsContentIntoTitleBar = true;
