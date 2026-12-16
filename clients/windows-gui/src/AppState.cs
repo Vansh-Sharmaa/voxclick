@@ -731,9 +731,20 @@ public sealed class AppState : INotifyPropertyChanged
             return;
         }
 
+        if (trimmed.Equals("show numbers", StringComparison.OrdinalIgnoreCase))
+        {
+            _ = IndexScreenNumbersAsync();
+            return;
+        }
+
         if (trimmed.StartsWith("click ", StringComparison.OrdinalIgnoreCase))
         {
             var label = trimmed.Substring(6).Trim().Trim('"', '\'');
+            if (int.TryParse(label, out var num) && _numberedTargets.TryGetValue(num, out var pt))
+            {
+                _ = ClickPointAsync(pt.X, pt.Y);
+                return;
+            }
             if (!string.IsNullOrWhiteSpace(label))
             {
                 _ = TryOcrClickOrFallbackAsync(label, trimmed);
@@ -899,6 +910,88 @@ public sealed class AppState : INotifyPropertyChanged
 
     private const uint MOUSEEVENTF_LEFTDOWN = 0x0002;
     private const uint MOUSEEVENTF_LEFTUP = 0x0004;
+
+    private readonly Dictionary<int, (int X, int Y, string Text)> _numberedTargets = new();
+
+    private async Task IndexScreenNumbersAsync()
+    {
+        try
+        {
+            _dispatcher.TryEnqueue(() => (Microsoft.UI.Xaml.Application.Current as App)?.ParkWindow("commandBox"));
+            await Task.Delay(100);
+
+            var ocrEngine = global::Windows.Media.Ocr.OcrEngine.TryCreateFromUserProfileLanguages();
+            if (ocrEngine != null)
+            {
+                var bounds = Microsoft.UI.Windowing.DisplayArea.Primary?.OuterBounds
+                    ?? new global::Windows.Graphics.RectInt32(0, 0, 1920, 1080);
+
+                using var bmp = new System.Drawing.Bitmap(bounds.Width, bounds.Height);
+                using (var g = System.Drawing.Graphics.FromImage(bmp))
+                {
+                    g.CopyFromScreen(bounds.X, bounds.Y, 0, 0, new System.Drawing.Size(bounds.Width, bounds.Height));
+                }
+
+                using var ms = new System.IO.MemoryStream();
+                bmp.Save(ms, System.Drawing.Imaging.ImageFormat.Png);
+                ms.Position = 0;
+
+                var ras = new global::Windows.Storage.Streams.InMemoryRandomAccessStream();
+                await ms.CopyToAsync(ras.AsStreamForWrite());
+                ras.Seek(0);
+
+                var decoder = await global::Windows.Graphics.Imaging.BitmapDecoder.CreateAsync(ras);
+                using var softBmp = await decoder.GetSoftwareBitmapAsync();
+                var result = await ocrEngine.RecognizeAsync(softBmp);
+
+                _numberedTargets.Clear();
+                int idx = 1;
+                foreach (var line in result.Lines)
+                {
+                    if (idx > 48) break;
+                    var firstWord = line.Words.FirstOrDefault();
+                    if (firstWord == null) continue;
+                    var r = firstWord.BoundingRect;
+                    int cx = bounds.X + (int)(r.X + r.Width / 2);
+                    int cy = bounds.Y + (int)(r.Y + r.Height / 2);
+                    _numberedTargets[idx] = (cx, cy, line.Text);
+                    idx++;
+                }
+
+                _dispatcher.TryEnqueue(() =>
+                {
+                    Label = BuddyState.Done;
+                    OnPropertyChanged(nameof(SendingText));
+                    RaiseNotice("Numbers ready", $"Indexed {_numberedTargets.Count} targets. Say \"click 1\"..\"click {_numberedTargets.Count}\".");
+                    (Microsoft.UI.Xaml.Application.Current as App)?.RestoreWindow("commandBox");
+                });
+            }
+        }
+        catch { }
+    }
+
+    private async Task ClickPointAsync(int cx, int cy)
+    {
+        _dispatcher.TryEnqueue(() => (Microsoft.UI.Xaml.Application.Current as App)?.ParkWindow("commandBox"));
+        await Task.Delay(80);
+
+        var slower = (Microsoft.UI.Xaml.Application.Current as App)?.GetService<SettingsManager>()?.GetBool("SlowerMouse", false) ?? false;
+        if (slower)
+        {
+            await Task.Delay(120);
+        }
+
+        SetCursorPos(cx, cy);
+        mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, UIntPtr.Zero);
+        mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, UIntPtr.Zero);
+
+        _dispatcher.TryEnqueue(() =>
+        {
+            Label = BuddyState.Done;
+            OnPropertyChanged(nameof(SendingText));
+            (Microsoft.UI.Xaml.Application.Current as App)?.RestoreWindow("commandBox");
+        });
+    }
 
     private async Task TryOcrClickOrFallbackAsync(string label, string originalCommand)
     {
