@@ -786,6 +786,11 @@ public sealed class AppState : INotifyPropertyChanged
             }
         }
 
+        if (Mode != InputMode.Drive && Mode != InputMode.Guide)
+        {
+            Mode = InputMode.Drive;
+        }
+
         Label = BuddyState.Thinking;
         OnPropertyChanged(nameof(SendingText));
 
