@@ -17,7 +17,7 @@ public sealed partial class SettingsWindow : Window
     private const int WindowHeight = 560;
 
     private readonly AppState _state;
-    private TabView _tabView = null!;
+    private NavigationView _navView = null!;
     private Frame _contentFrame = null!;
 
     public SettingsWindow(AppState state)
@@ -34,32 +34,44 @@ public sealed partial class SettingsWindow : Window
         
         this.SetSize(WindowWidth, WindowHeight);
 
-        _tabView = new TabView
+        _navView = new NavigationView
         {
-            TabWidthMode = TabViewWidthMode.SizeToContent,
-            IsAddTabButtonVisible = false
+            PaneDisplayMode = NavigationViewPaneDisplayMode.Left,
+            OpenPaneLength = 190,
+            IsBackButtonVisible = NavigationViewBackButtonVisible.Collapsed,
+            IsSettingsVisible = false,
+            IsPaneToggleButtonVisible = false,
+            Background = new SolidColorBrush(Microsoft.UI.ColorHelper.FromArgb(255, 17, 19, 24))
         };
-        foreach (var tab in new[]
+
+        var items = new (string Label, string Tag, Symbol Icon)[]
         {
-            CreateTabItem("Connection", "ConnectionSettings"),
-            CreateTabItem("Permissions", "PermissionsSettings"),
-            CreateTabItem("Preferences", "PreferencesSettings"),
-            CreateTabItem("History", "HistorySettings"),
-            CreateTabItem("App Notes", "AppNotesSettings"),
-            CreateTabItem("General", "GeneralSettings"),
-            CreateTabItem("Models", "ModelsSettings"),
-            CreateTabItem("Voice", "VoiceSettings"),
-            CreateTabItem("Safety", "SafetySettings"),
-            CreateTabItem("Privacy", "PrivacySettings"),
-            CreateTabItem("Shortcuts", "ShortcutsSettings"),
-            CreateTabItem("Advanced", "AdvancedSettings"),
-        })
+            ("Connection", "ConnectionSettings", Symbol.Globe),
+            ("Permissions", "PermissionsSettings", Symbol.Permissions),
+            ("Preferences", "PreferencesSettings", Symbol.Setting),
+            ("History", "HistorySettings", Symbol.Clock),
+            ("App Notes", "AppNotesSettings", Symbol.Edit),
+            ("General", "GeneralSettings", Symbol.Home),
+            ("Models", "ModelsSettings", Symbol.Library),
+            ("Voice", "VoiceSettings", Symbol.Microphone),
+            ("Safety", "SafetySettings", Symbol.ProtectedDocument),
+            ("Privacy", "PrivacySettings", Symbol.Permissions),
+            ("Shortcuts", "ShortcutsSettings", Symbol.Keyboard),
+            ("Advanced", "AdvancedSettings", Symbol.Manage),
+        };
+        foreach (var (label, tag, icon) in items)
         {
-            _tabView.TabItems.Add(tab);
+            _navView.MenuItems.Add(new NavigationViewItem
+            {
+                Content = label,
+                Tag = tag,
+                Icon = new SymbolIcon(icon)
+            });
         }
-        _tabView.SelectionChanged += TabView_SelectionChanged;
 
         _contentFrame = new Frame();
+        _navView.Content = _contentFrame;
+        _navView.SelectionChanged += NavView_SelectionChanged;
 
         var cancelButton = new Button
         {
@@ -98,22 +110,19 @@ public sealed partial class SettingsWindow : Window
         {
             RowDefinitions =
             {
-                new RowDefinition { Height = GridLength.Auto },
                 new RowDefinition { Height = new GridLength(1, GridUnitType.Star) },
                 new RowDefinition { Height = GridLength.Auto }
             }
         };
-        Grid.SetRow(_tabView, 0);
-        Grid.SetRow(_contentFrame, 1);
-        Grid.SetRow(footerGrid, 2);
-        mainGrid.Children.Add(_tabView);
-        mainGrid.Children.Add(_contentFrame);
+        Grid.SetRow(_navView, 0);
+        Grid.SetRow(footerGrid, 1);
+        mainGrid.Children.Add(_navView);
         mainGrid.Children.Add(footerGrid);
 
         Content = mainGrid;
 
-        // Navigate to first tab
-        _tabView.SelectedIndex = 0;
+        // Navigate to first item
+        _navView.SelectedItem = _navView.MenuItems[0];
     }
 
     private TabViewItem CreateTabItem(string header, string tag)
@@ -152,9 +161,9 @@ public sealed partial class SettingsWindow : Window
         AppWindow.MoveAndResize(new global::Windows.Graphics.RectInt32((int)x, (int)y, WindowWidth, WindowHeight));
     }
 
-    private void TabView_SelectionChanged(object sender, SelectionChangedEventArgs args)
+    private void NavView_SelectionChanged(NavigationView sender, NavigationViewSelectionChangedEventArgs args)
     {
-        if (_tabView.SelectedItem is TabViewItem item && item.Tag is string tag)
+        if (args.SelectedItem is NavigationViewItem item && item.Tag is string tag)
         {
             Page? page = tag switch
             {
