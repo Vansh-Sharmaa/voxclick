@@ -737,6 +737,15 @@ public sealed class AppState : INotifyPropertyChanged
             return;
         }
 
+        if (trimmed.Equals("hide numbers", StringComparison.OrdinalIgnoreCase))
+        {
+            _overlay?.ClearTargets();
+            _numberedTargets.Clear();
+            Label = BuddyState.Done;
+            OnPropertyChanged(nameof(SendingText));
+            return;
+        }
+
         if (trimmed.StartsWith("click ", StringComparison.OrdinalIgnoreCase))
         {
             var label = trimmed.Substring(6).Trim().Trim('"', '\'');
@@ -960,6 +969,11 @@ public sealed class AppState : INotifyPropertyChanged
 
                 _dispatcher.TryEnqueue(() =>
                 {
+                    _overlay?.ClearTargets();
+                    foreach (var kv in _numberedTargets)
+                    {
+                        _overlay?.ShowTarget(kv.Value.X - 14, kv.Value.Y - 14, 28, 28, kv.Key.ToString());
+                    }
                     Label = BuddyState.Done;
                     OnPropertyChanged(nameof(SendingText));
                     RaiseNotice("Numbers ready", $"Indexed {_numberedTargets.Count} targets. Say \"click 1\"..\"click {_numberedTargets.Count}\".");
@@ -987,6 +1001,7 @@ public sealed class AppState : INotifyPropertyChanged
 
         _dispatcher.TryEnqueue(() =>
         {
+            _overlay?.ClearTargets();
             Label = BuddyState.Done;
             OnPropertyChanged(nameof(SendingText));
             (Microsoft.UI.Xaml.Application.Current as App)?.RestoreWindow("commandBox");
