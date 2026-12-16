@@ -305,7 +305,7 @@ public sealed class AppState : INotifyPropertyChanged
     public string VoiceEngine
     {
         get => _voiceEngine;
-        set { if (SetProperty(ref _voiceEngine, value)) { _settingsManager.Set("voiceEngine", value); SpeechChanged(); } }
+        set { if (SetProperty(ref _voiceEngine, value)) { _settingsManager.Set("voiceEngine", value); SpeechChanged(); BrainSettingsChanged(); } }
     }
 
     public string VoiceName
@@ -521,6 +521,9 @@ public sealed class AppState : INotifyPropertyChanged
 
     public string ProviderSpec => BrainLaunch.ProviderSpec(Provider, Model);
 
+    /// <summary>--stt / --stt-language for the brain; read once at brain start.</summary>
+    public string[] VoiceArguments => BrainLaunch.SpeechArguments(VoiceLocal, VoiceEngine, VoiceLanguage);
+
     public string[] BrainArguments => new[] { "serve" }; // Simplified
 
     public string EffectiveMode => ForcedMode ? "dry-run" : Mode.ToString().ToLower();
@@ -592,11 +595,24 @@ public sealed class AppState : INotifyPropertyChanged
         // Update brain speech settings
     }
 
+    private bool _brainSettingsDirty;
+
     private void BrainSettingsChanged()
     {
-        // Restart brain if needed
+        if (!_connectEnabled || _suppressReconnect)
+        {
+            return;
+        }
+
+        // The brain reads provider, keys and speech settings once, at start.
+        // Stop our own child so the reconnect starts a new one with them.
+        _brainSettingsDirty = true;
+        _brain.Stop();
         Reconnect();
     }
+
+    /// <summary>Called after an API key is saved: the brain needs a restart to get it.</summary>
+    public void ApplyKeyChange() => BrainSettingsChanged();
 
     public void Reconnect()
     {
@@ -657,7 +673,12 @@ public sealed class AppState : INotifyPropertyChanged
         {
             try
             {
-                await _brain.EnsureRunningAsync();
+                var managed = await _brain.EnsureRunningAsync();
+                if (_brainSettingsDirty && !managed)
+                {
+                    BrainNote = "Another brain is already running on " + BrainUrl + ". Your new settings apply after it stops.";
+                    RaiseNotice("Settings saved, restart needed", "A brain that Freefall did not start is already running. Stop it and restart Freefall.");
+                }
             }
             catch (Exception ex)
             {
@@ -668,6 +689,8 @@ public sealed class AppState : INotifyPropertyChanged
                 return;
             }
         }
+
+        _brainSettingsDirty = false;
 
         EngineEndpoint endpoint;
         try
@@ -701,13 +724,327 @@ public sealed class AppState : INotifyPropertyChanged
             return;
         }
 
+        if (TryHandleWorkflow(trimmed) || TryLaunchSimpleApp(trimmed) || TryRunLocalShortcut(trimmed))
+        {
+            Label = BuddyState.Done;
+            OnPropertyChanged(nameof(SendingText));
+            return;
+        }
+
+        if (trimmed.StartsWith("click ", StringComparison.OrdinalIgnoreCase))
+        {
+            var label = trimmed.Substring(6).Trim().Trim('"', '\'');
+            if (!string.IsNullOrWhiteSpace(label))
+            {
+                _ = TryOcrClickOrFallbackAsync(label, trimmed);
+                return;
+            }
+        }
+
         Label = BuddyState.Thinking;
         OnPropertyChanged(nameof(SendingText));
 
         if (!_engine.SendInputText(trimmed))
         {
             Label = BuddyState.Error;
-            RaiseNotice("Nothing was sent", "Freefall is not connected to the engine.");
+            RaiseNotice("Nothing was sent", "VoxClick is not connected to the engine.");
+        }
+    }
+
+    private static string WorkflowsPath =>
+        System.IO.Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "Freefall", "workflows.json");
+
+    private static Dictionary<string, string> LoadWorkflows()
+    {
+        try
+        {
+            if (System.IO.File.Exists(WorkflowsPath))
+            {
+                var json = System.IO.File.ReadAllText(WorkflowsPath);
+                return System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, string>>(json)
+                    ?? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            }
+        }
+        catch { }
+        return new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+    }
+
+    private static void SaveWorkflows(Dictionary<string, string> map)
+    {
+        try
+        {
+            var dir = System.IO.Path.GetDirectoryName(WorkflowsPath);
+            if (!string.IsNullOrEmpty(dir)) System.IO.Directory.CreateDirectory(dir);
+            var json = System.Text.Json.JsonSerializer.Serialize(map);
+            System.IO.File.WriteAllText(WorkflowsPath, json);
+        }
+        catch { }
+    }
+
+    /// <summary>
+    /// Parameterized workflows:
+    ///   save workflow &lt;name&gt;: &lt;step1&gt;; &lt;step2&gt;
+    ///   run workflow &lt;name&gt; [with &lt;arg&gt;]
+    ///   delete workflow &lt;name&gt;
+    /// </summary>
+    private bool TryHandleWorkflow(string text)
+    {
+        if (text.StartsWith("save workflow ", StringComparison.OrdinalIgnoreCase))
+        {
+            var rest = text.Substring(14).Trim();
+            var idx = rest.IndexOf(':');
+            if (idx <= 0) return false;
+            var name = rest.Substring(0, idx).Trim().ToLowerInvariant();
+            var body = rest.Substring(idx + 1).Trim();
+            if (string.IsNullOrEmpty(name) || string.IsNullOrEmpty(body)) return false;
+
+            var map = LoadWorkflows();
+            map[name] = body;
+            SaveWorkflows(map);
+            RaiseNotice("Workflow saved", $"Saved \"{name}\"");
+            return true;
+        }
+
+        if (text.StartsWith("delete workflow ", StringComparison.OrdinalIgnoreCase))
+        {
+            var name = text.Substring(16).Trim().ToLowerInvariant();
+            var map = LoadWorkflows();
+            if (map.Remove(name))
+            {
+                SaveWorkflows(map);
+                RaiseNotice("Workflow deleted", $"Deleted \"{name}\"");
+                return true;
+            }
+            return false;
+        }
+
+        if (text.StartsWith("run workflow ", StringComparison.OrdinalIgnoreCase))
+        {
+            var rest = text.Substring(13).Trim();
+            string name = rest;
+            string arg = "";
+            var withIdx = rest.IndexOf(" with ", StringComparison.OrdinalIgnoreCase);
+            if (withIdx > 0)
+            {
+                name = rest.Substring(0, withIdx).Trim();
+                arg = rest.Substring(withIdx + 6).Trim();
+            }
+
+            var map = LoadWorkflows();
+            if (!map.TryGetValue(name.ToLowerInvariant(), out var body))
+                return false;
+
+            var expanded = body.Replace("{{arg}}", arg, StringComparison.OrdinalIgnoreCase)
+                               .Replace("{{query}}", arg, StringComparison.OrdinalIgnoreCase);
+            foreach (var step in expanded.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                Ask(step);
+            }
+            return true;
+        }
+
+        return false;
+    }
+
+    private static bool TryLaunchSimpleApp(string text)
+    {
+        if (!text.StartsWith("open ", StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        var raw = text.Substring(5).Trim().Trim('"', '\'');
+        if (string.IsNullOrWhiteSpace(raw) || raw.Contains(" and ", StringComparison.OrdinalIgnoreCase) || raw.Contains(','))
+            return false;
+
+        var key = raw.ToLowerInvariant();
+        var target = key switch
+        {
+            "notepad" => "notepad.exe",
+            "brave" => "brave.exe",
+            "chrome" => "chrome.exe",
+            "google chrome" => "chrome.exe",
+            "edge" => "msedge.exe",
+            "microsoft edge" => "msedge.exe",
+            "calculator" or "calc" => "calc.exe",
+            "paint" or "mspaint" => "mspaint.exe",
+            "cmd" or "command prompt" => "cmd.exe",
+            "powershell" => "powershell.exe",
+            "explorer" or "file explorer" => "explorer.exe",
+            _ => null
+        };
+
+        if (target == null)
+            return false;
+
+        try
+        {
+            Process.Start(new ProcessStartInfo { FileName = target, UseShellExecute = true });
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool SetCursorPos(int X, int Y);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern void mouse_event(uint dwFlags, uint dx, uint dy, uint dwData, UIntPtr dwExtraInfo);
+
+    private const uint MOUSEEVENTF_LEFTDOWN = 0x0002;
+    private const uint MOUSEEVENTF_LEFTUP = 0x0004;
+
+    private async Task TryOcrClickOrFallbackAsync(string label, string originalCommand)
+    {
+        try
+        {
+            var ocrEngine = global::Windows.Media.Ocr.OcrEngine.TryCreateFromUserProfileLanguages();
+            if (ocrEngine != null)
+            {
+                var bounds = Microsoft.UI.Windowing.DisplayArea.Primary?.OuterBounds
+                    ?? new global::Windows.Graphics.RectInt32(0, 0, 1920, 1080);
+
+                using var bmp = new System.Drawing.Bitmap(bounds.Width, bounds.Height);
+                using (var g = System.Drawing.Graphics.FromImage(bmp))
+                {
+                    g.CopyFromScreen(bounds.X, bounds.Y, 0, 0, new System.Drawing.Size(bounds.Width, bounds.Height));
+                }
+
+                using var ms = new System.IO.MemoryStream();
+                bmp.Save(ms, System.Drawing.Imaging.ImageFormat.Png);
+                ms.Position = 0;
+
+                var ras = new global::Windows.Storage.Streams.InMemoryRandomAccessStream();
+                await ms.CopyToAsync(ras.AsStreamForWrite());
+                ras.Seek(0);
+
+                var decoder = await global::Windows.Graphics.Imaging.BitmapDecoder.CreateAsync(ras);
+                using var softBmp = await decoder.GetSoftwareBitmapAsync();
+                var result = await ocrEngine.RecognizeAsync(softBmp);
+
+                foreach (var line in result.Lines)
+                {
+                    if (line.Text.Contains(label, StringComparison.OrdinalIgnoreCase))
+                    {
+                        var word = line.Words.FirstOrDefault(w =>
+                            w.Text.Contains(label, StringComparison.OrdinalIgnoreCase)) ?? line.Words.FirstOrDefault();
+                        if (word != null)
+                        {
+                            var r = word.BoundingRect;
+                            int cx = bounds.X + (int)(r.X + r.Width / 2);
+                            int cy = bounds.Y + (int)(r.Y + r.Height / 2);
+                            SetCursorPos(cx, cy);
+                            mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, UIntPtr.Zero);
+                            mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, UIntPtr.Zero);
+
+                            _dispatcher.TryEnqueue(() =>
+                            {
+                                Label = BuddyState.Done;
+                                OnPropertyChanged(nameof(SendingText));
+                            });
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+        catch
+        {
+            // Fall through to engine
+        }
+
+        _dispatcher.TryEnqueue(() =>
+        {
+            Label = BuddyState.Thinking;
+            OnPropertyChanged(nameof(SendingText));
+            if (!_engine.SendInputText(originalCommand))
+            {
+                Label = BuddyState.Error;
+                RaiseNotice("Nothing was sent", "VoxClick is not connected to the engine.");
+            }
+        });
+    }
+
+    private const uint KEYEVENTF_KEYUP = 0x0002;
+    private const byte VK_CONTROL = 0x11;
+    private const byte VK_SHIFT = 0x10;
+    private const byte VK_MENU = 0x12;
+    private const byte VK_LWIN = 0x5B;
+
+    private static void SendChord(params byte[] keys)
+    {
+        foreach (var k in keys) keybd_event(k, 0, 0, UIntPtr.Zero);
+        for (int i = keys.Length - 1; i >= 0; i--) keybd_event(keys[i], 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
+    }
+
+    /// <summary>
+    /// Natural-language shortcut mapper for instant local execution.
+    /// </summary>
+    private static bool TryRunLocalShortcut(string text)
+    {
+        var key = text.Trim().ToLowerInvariant();
+        switch (key)
+        {
+            case "new tab":
+                SendChord(VK_CONTROL, (byte)'T'); return true;
+            case "close tab":
+                SendChord(VK_CONTROL, (byte)'W'); return true;
+            case "next tab":
+                SendChord(VK_CONTROL, 0x09); return true; // Ctrl+Tab
+            case "previous tab":
+            case "prev tab":
+                SendChord(VK_CONTROL, VK_SHIFT, 0x09); return true;
+            case "reopen tab":
+                SendChord(VK_CONTROL, VK_SHIFT, (byte)'T'); return true;
+            case "go back":
+            case "back":
+                SendChord(VK_MENU, 0x25); return true; // Alt+Left
+            case "go forward":
+            case "forward":
+                SendChord(VK_MENU, 0x27); return true; // Alt+Right
+            case "refresh":
+            case "reload":
+                SendChord(VK_CONTROL, (byte)'R'); return true;
+            case "scroll down":
+            case "page down":
+                SendChord(0x22); return true; // PgDn
+            case "scroll up":
+            case "page up":
+                SendChord(0x21); return true; // PgUp
+            case "copy":
+                SendChord(VK_CONTROL, (byte)'C'); return true;
+            case "paste":
+                SendChord(VK_CONTROL, (byte)'V'); return true;
+            case "cut":
+                SendChord(VK_CONTROL, (byte)'X'); return true;
+            case "undo":
+                SendChord(VK_CONTROL, (byte)'Z'); return true;
+            case "redo":
+                SendChord(VK_CONTROL, (byte)'Y'); return true;
+            case "save":
+                SendChord(VK_CONTROL, (byte)'S'); return true;
+            case "select all":
+                SendChord(VK_CONTROL, (byte)'A'); return true;
+            case "find":
+                SendChord(VK_CONTROL, (byte)'F'); return true;
+            case "take a screenshot":
+            case "screenshot":
+                SendChord(VK_LWIN, VK_SHIFT, (byte)'S'); return true;
+            case "switch window":
+                SendChord(VK_MENU, 0x09); return true; // Alt+Tab
+            default:
+                if (key.StartsWith("tab ") && key.Length == 5 && key[4] >= '1' && key[4] <= '9')
+                {
+                    SendChord(VK_CONTROL, (byte)key[4]);
+                    return true;
+                }
+                return false;
         }
     }
 
@@ -1461,14 +1798,14 @@ public sealed class AppState : INotifyPropertyChanged
 
     public bool HasOpenAIKey()
     {
-        // Check if OpenAI key exists in Windows Credential Manager
-        return CredentialManager.Read("OPENAI_API_KEY") != null;
+        // Check Windows Credential Manager, then the environment of this process.
+        return !string.IsNullOrEmpty(CredentialManager.Read("OPENAI_API_KEY") ?? Environment.GetEnvironmentVariable("OPENAI_API_KEY"));
     }
 
     public bool HasProviderKey(string provider)
     {
         var envVar = KeyEnvFor(provider);
-        return CredentialManager.Read(envVar) != null;
+        return !string.IsNullOrEmpty(CredentialManager.Read(envVar) ?? Environment.GetEnvironmentVariable(envVar));
     }
 
     public static string KeyEnvFor(string provider)

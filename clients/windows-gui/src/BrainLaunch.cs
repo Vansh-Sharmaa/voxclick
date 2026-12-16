@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 
 namespace Freefall.Windows;
 
@@ -124,6 +125,92 @@ public static class BrainLaunch
         if (requestedMode == "drive" && !driveConsent) return "background";
         if (ProviderForName(provider)?.Name == "Demo") return "dry-run";
         return requestedMode;
+    }
+
+    // ---- speech (voice) settings passed to the brain as --stt / --stt-language ----
+
+    /// <summary>Speech-to-text engines the Voice tab offers: label -> brain spec.</summary>
+    public static readonly IReadOnlyDictionary<string, string> SpeechEngines = new Dictionary<string, string>
+    {
+        ["OpenAI · gpt-4o-mini-transcribe"] = "openai:gpt-4o-mini-transcribe",
+        ["OpenAI · whisper-1"] = "openai:whisper-1",
+        ["DeepSeek · asr"] = "deepseek:asr",
+        ["Gemini · gemini-3.5-flash-lite"] = "gemini:gemini-3.5-flash-lite",
+        ["Local Whisper server (127.0.0.1:8178)"] = "whisper-local"
+    };
+
+    public const string DefaultSpeechEngine = "openai:gpt-4o-mini-transcribe";
+
+    /// <summary>Language picker label -> ISO 639-1 code ("" = detect).</summary>
+    public static readonly IReadOnlyDictionary<string, string> SpeechLanguages = new Dictionary<string, string>
+    {
+        ["Auto"] = "",
+        ["English"] = "en",
+        ["Spanish"] = "es",
+        ["French"] = "fr",
+        ["German"] = "de",
+        ["Portuguese"] = "pt",
+        ["Chinese"] = "zh",
+        ["Japanese"] = "ja",
+        ["Korean"] = "ko",
+        ["Arabic"] = "ar",
+        ["Hindi"] = "hi",
+        ["Russian"] = "ru"
+    };
+
+    /// <summary>The brain spec for the stored engine value (label or spec).</summary>
+    public static string SpeechSpec(bool voiceLocal, string? engine)
+    {
+        if (voiceLocal) return "whisper-local";
+        var value = (engine ?? string.Empty).Trim();
+        if (SpeechEngines.TryGetValue(value, out var spec)) return spec;
+        if (value.Contains(':')) return value;
+        return DefaultSpeechEngine;
+    }
+
+    public static string SpeechEngineLabel(string? engine)
+    {
+        if (string.IsNullOrWhiteSpace(engine)) return SpeechEngines.Keys.First();
+        if (SpeechEngines.ContainsKey(engine)) return engine;
+        foreach (var pair in SpeechEngines)
+        {
+            if (pair.Value == engine) return pair.Key;
+        }
+        return SpeechEngines.Keys.First();
+    }
+
+    public static string SpeechLanguageCode(string? language)
+    {
+        var value = (language ?? string.Empty).Trim();
+        if (value.Length == 0) return "";
+        foreach (var pair in SpeechLanguages)
+        {
+            if (pair.Key.Equals(value, StringComparison.OrdinalIgnoreCase)) return pair.Value;
+        }
+        if (value.Length is 2 or 3 && value.All(char.IsLetter)) return value.ToLowerInvariant();
+        return "";
+    }
+
+    public static string SpeechLanguageLabel(string? code)
+    {
+        var value = SpeechLanguageCode(code);
+        foreach (var pair in SpeechLanguages)
+        {
+            if (pair.Value == value) return pair.Key;
+        }
+        return "Auto";
+    }
+
+    public static string[] SpeechArguments(bool voiceLocal, string? engine, string? language)
+    {
+        var args = new List<string> { "--stt", SpeechSpec(voiceLocal, engine) };
+        var code = SpeechLanguageCode(language);
+        if (code.Length > 0)
+        {
+            args.Add("--stt-language");
+            args.Add(code);
+        }
+        return args.ToArray();
     }
 
     public record ProviderInfo(string Name, string Vendor, string? KeyAccount, string DefaultModel);

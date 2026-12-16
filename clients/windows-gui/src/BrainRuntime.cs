@@ -15,8 +15,19 @@ public sealed record BrainRuntimeInfo(string Python, string? ModuleRoot)
     public string WorkingDirectory =>
         ModuleRoot ?? Path.GetDirectoryName(Python) ?? Environment.CurrentDirectory;
 
-    public string Arguments(string host, int port, string providerSpec) =>
-        $"-B -m freefall.cli serve --host {host} --port {port} --provider \"{providerSpec}\"";
+    public string Arguments(string host, int port, string providerSpec, IEnumerable<string>? extra = null)
+    {
+        var line = $"-B -m freefall.cli serve --host {host} --port {port} --provider \"{providerSpec}\"";
+        if (extra != null)
+        {
+            foreach (var arg in extra)
+            {
+                line += " " + arg;
+            }
+        }
+
+        return line;
+    }
 }
 
 /// <summary>
@@ -138,6 +149,14 @@ public static class BrainRuntime
     private static string? SourceRoot(string? home) =>
         !string.IsNullOrWhiteSpace(home) && IsSourceRoot(home) ? Path.GetFullPath(home) : null;
 
+    /// <summary>The PYTHONPATH that makes `import freefall` work from a checkout:
+    /// a source checkout keeps the package in src/, a bundled brain does not.</summary>
+    public static string PythonPathFor(string moduleRoot)
+    {
+        var src = Path.Combine(moduleRoot, "src");
+        return File.Exists(Path.Combine(src, "freefall", "__init__.py")) ? src : moduleRoot;
+    }
+
     public static string NotFoundMessage() =>
         "Freefall could not find a Python that can run the brain. Install Python 3.11 or newer with the "
         + "brain's dependencies, or set FREEFALL_PYTHON to a python.exe that can import freefall "
@@ -169,7 +188,7 @@ public static class BrainRuntime
 
             if (moduleRoot != null)
             {
-                psi.EnvironmentVariables["PYTHONPATH"] = moduleRoot;
+                psi.EnvironmentVariables["PYTHONPATH"] = PythonPathFor(moduleRoot);
             }
 
             using var process = Process.Start(psi);

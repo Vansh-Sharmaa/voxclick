@@ -32,24 +32,33 @@ public sealed class BrainProcessManager : IDisposable
         _state = state;
     }
 
-    public async Task EnsureRunningAsync()
+    /// <summary>Returns true when this app started (or already owns) the brain.
+    /// False when a brain someone else started answers on the port.</summary>
+    public async Task<bool> EnsureRunningAsync()
     {
-        if (_state == null) return;
+        if (_state == null) return false;
 
         lock (_lock)
         {
             if (_brainProcess is { HasExited: false })
             {
-                return; // Already running
+                return true; // Already running
             }
         }
 
         if (!_state.AutoStartBrain)
         {
-            return; // User will start brain manually
+            return false; // User will start brain manually
+        }
+
+        var (checkHost, checkPort) = BrainEndpoint(_state.BrainUrl);
+        if (await CanConnectAsync(checkHost, checkPort))
+        {
+            return false; // another brain already listens here
         }
 
         await StartBrainAsync();
+        return true;
     }
 
     private async Task StartBrainAsync()
@@ -69,7 +78,7 @@ public sealed class BrainProcessManager : IDisposable
         var psi = new ProcessStartInfo
         {
             FileName = runtime.Python,
-            Arguments = runtime.Arguments(host, port, _state.ProviderSpec),
+            Arguments = runtime.Arguments(host, port, _state.ProviderSpec, _state.VoiceArguments),
             WorkingDirectory = runtime.WorkingDirectory,
             UseShellExecute = false,
             RedirectStandardOutput = true,
@@ -79,7 +88,7 @@ public sealed class BrainProcessManager : IDisposable
 
         if (runtime.ModuleRoot != null)
         {
-            psi.EnvironmentVariables["PYTHONPATH"] = runtime.ModuleRoot;
+            psi.EnvironmentVariables["PYTHONPATH"] = BrainRuntime.PythonPathFor(runtime.ModuleRoot);
         }
         psi.EnvironmentVariables["FREEFALL_APP_KEYS"] = string.Join(",", _state.KeyAccountsForBrain);
 

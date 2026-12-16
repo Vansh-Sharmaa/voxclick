@@ -13,7 +13,7 @@ namespace Freefall.Windows.UI;
 public sealed partial class ConfirmWindow : Window
 {
     private const int WindowWidth = 460;
-    private const int WindowHeight = 250;
+    private const int WindowHeight = 340;
 
     private readonly AppState _state;
     private readonly string _confirmId;
@@ -29,7 +29,7 @@ public sealed partial class ConfirmWindow : Window
         _confirmId = confirmId;
         _remaining = countdownSeconds;
 
-        Title = "Freefall needs your permission";
+        Title = "VoxClick needs your permission";
         SystemBackdrop = new MicaBackdrop();
         this.SetSize(WindowWidth, WindowHeight);
 

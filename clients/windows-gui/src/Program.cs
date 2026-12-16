@@ -139,6 +139,11 @@ internal sealed class Program
                         appState.Connect();
                     }
 
+                    if (!skip.Contains("ui"))
+                    {
+                        app.GetOrCreateWindow("commandBox", () => new CommandBoxWindow(appState));
+                    }
+
                     step = "running";
                     StartupLog.Write(step);
                 }

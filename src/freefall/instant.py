@@ -52,7 +52,10 @@ _TASKY = re.compile(
 )
 _ARTICLE = re.compile(r"^(a|an|the|my|some|this|that|new)\b", re.I)
 _OPEN_NAME = re.compile(r"^[\w .'&+~/-]+$")
-_POLITE = re.compile(r"^(?:please\s+|hey\s+freefall[,\s]+|freefall[,\s]+|can you\s+|could you\s+)+", re.I)
+_POLITE = re.compile(
+    r"^(?:please\s+|hey\s+(?:freefall|voxclick)[,\s]+|(?:freefall|voxclick)[,\s]+|can you\s+|could you\s+)+",
+    re.I,
+)
 # For trailing words (also app, folder and key below), match only the last
 # separator and strip the rest. On a miss, \s+ retries at every space in a run.
 _PLEASE_SUFFIX = re.compile(r"\splease[.!]*$", re.I)
@@ -72,6 +75,9 @@ _ANOTHER_PAGE = re.compile(r"^(?:another|one\s+more|next)\s+(?:full\s+)?(?:page|
 _TAB = re.compile(r"^(?:(?:go|switch)\s+to\s+)?(?:the\s+)?(next|previous|prev)\s+tab$", re.I)
 _ZOOM = re.compile(r"^zoom\s+(in|out)$", re.I)
 _CLICK = re.compile(r"^(?:(double|right)[\s-]+)?click(?:\s+(?:here|there|it|that))?$", re.I)
+_LABEL = re.compile(r"^label\s+(.+)$", re.I)
+_CLEAR = re.compile(r"^(?:clear|clear\s+(?:the\s+)?(?:screen|overlay|drawings?))$", re.I)
+_ELEMENT_CMD = re.compile(r"^(click|press|focus|point)\s+#?(\d{1,4})$", re.I)
 # Common app shortcuts, English and Spanish, by exact phrasing only: anything
 # longer ("find Jev on this page", "go back to the inbox") goes to the model.
 # Each is one key chord, so nothing is typed and no text field is involved.
@@ -324,6 +330,22 @@ def match(
             return None
         return Intent("press", keys=tuple(keys))
 
+    if _CLEAR.match(low):
+        return Intent("clear")
+
+    m = _LABEL.match(low)
+    if m:
+        label_text = m.group(1).strip()
+        if label_text and len(label_text) <= MAX_TYPE_CHARS:
+            return Intent("label", text=label_text)
+
+    m = _ELEMENT_CMD.match(low)
+    if m:
+        verb = m.group(1).lower()
+        if verb == "click":
+            verb = "press"
+        return Intent("element", text=verb, count=int(m.group(2)))
+
     m = _CLICK.match(low)
     if m:
         modifier = m.group(1)
@@ -379,6 +401,12 @@ def plan(intent: Intent, width: int, height: int, pointer: tuple[int, int] | Non
         if len(intent.text) > MAX_LINK_CHARS:
             raise InstantError(f"open address exceeds {MAX_LINK_CHARS} characters")
         return ["open " + quote(intent.text)]
+    if k == "clear":
+        return ["clear"]
+    if k == "label":
+        return [f"label {x} {y} " + quote(intent.text)]
+    if k == "element":
+        return [f"{intent.text} #{intent.count}"]
     if k == "click":
         if pointer is None:
             raise InstantError(

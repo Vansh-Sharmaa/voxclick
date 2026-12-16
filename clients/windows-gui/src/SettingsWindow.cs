@@ -29,7 +29,7 @@ public sealed partial class SettingsWindow : Window
 
     private void InitializeComponent()
     {
-        Title = "Freefall Settings";
+        Title = "VoxClick Settings";
         SystemBackdrop = new MicaBackdrop();
         
         this.SetSize(WindowWidth, WindowHeight);
@@ -37,34 +37,73 @@ public sealed partial class SettingsWindow : Window
         _tabView = new TabView
         {
             TabWidthMode = TabViewWidthMode.Equal,
-            IsAddTabButtonVisible = false,
-            TabItemsSource = new List<TabViewItem>
-            {
-                CreateTabItem("General", "GeneralSettings"),
-                CreateTabItem("Models", "ModelsSettings"),
-                CreateTabItem("Voice", "VoiceSettings"),
-                CreateTabItem("Safety", "SafetySettings"),
-                CreateTabItem("Privacy", "PrivacySettings"),
-                CreateTabItem("Shortcuts", "ShortcutsSettings"),
-                CreateTabItem("Advanced", "AdvancedSettings"),
-            }
+            IsAddTabButtonVisible = false
         };
+        foreach (var tab in new[]
+        {
+            CreateTabItem("Connection", "ConnectionSettings"),
+            CreateTabItem("Permissions", "PermissionsSettings"),
+            CreateTabItem("Preferences", "PreferencesSettings"),
+            CreateTabItem("General", "GeneralSettings"),
+            CreateTabItem("Models", "ModelsSettings"),
+            CreateTabItem("Voice", "VoiceSettings"),
+            CreateTabItem("Safety", "SafetySettings"),
+            CreateTabItem("Privacy", "PrivacySettings"),
+            CreateTabItem("Shortcuts", "ShortcutsSettings"),
+            CreateTabItem("Advanced", "AdvancedSettings"),
+        })
+        {
+            _tabView.TabItems.Add(tab);
+        }
         _tabView.SelectionChanged += TabView_SelectionChanged;
 
         _contentFrame = new Frame();
-        
+
+        var cancelButton = new Button
+        {
+            Content = "Cancel",
+            Padding = new Thickness(16, 8, 16, 8)
+        };
+        cancelButton.Click += (s, e) => Close();
+
+        var saveButton = new Button
+        {
+            Content = "Save changes",
+            Style = Application.Current.Resources["AccentButtonStyle"] as Style,
+            Padding = new Thickness(16, 8, 16, 8)
+        };
+        saveButton.Click += (s, e) => Close();
+
+        var footerGrid = new Grid
+        {
+            Padding = new Thickness(24, 12, 24, 16),
+            ColumnDefinitions =
+            {
+                new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) },
+                new ColumnDefinition { Width = GridLength.Auto }
+            }
+        };
+        Grid.SetColumn(cancelButton, 0);
+        cancelButton.HorizontalAlignment = HorizontalAlignment.Left;
+        Grid.SetColumn(saveButton, 1);
+        footerGrid.Children.Add(cancelButton);
+        footerGrid.Children.Add(saveButton);
+
         var mainGrid = new Grid
         {
             RowDefinitions =
             {
                 new RowDefinition { Height = GridLength.Auto },
-                new RowDefinition { Height = new GridLength(1, GridUnitType.Star) }
+                new RowDefinition { Height = new GridLength(1, GridUnitType.Star) },
+                new RowDefinition { Height = GridLength.Auto }
             }
         };
         Grid.SetRow(_tabView, 0);
         Grid.SetRow(_contentFrame, 1);
+        Grid.SetRow(footerGrid, 2);
         mainGrid.Children.Add(_tabView);
         mainGrid.Children.Add(_contentFrame);
+        mainGrid.Children.Add(footerGrid);
 
         Content = mainGrid;
 
@@ -86,6 +125,9 @@ public sealed partial class SettingsWindow : Window
     {
         return header switch
         {
+            "Connection" => Symbol.Globe,
+            "Permissions" => Symbol.Permissions,
+            "Preferences" => Symbol.Setting,
             "General" => Symbol.Home,
             "Models" => Symbol.Library,
             "Voice" => Symbol.Microphone,
@@ -109,12 +151,318 @@ public sealed partial class SettingsWindow : Window
     {
         if (_tabView.SelectedItem is TabViewItem item && item.Tag is string tag)
         {
-            _contentFrame.Navigate(Type.GetType($"Freefall.Windows.UI.{tag}Page"), _state);
+            Page? page = tag switch
+            {
+                "ConnectionSettings" => new ConnectionSettingsPage(_state),
+                "PermissionsSettings" => new PermissionsSettingsPage(_state),
+                "PreferencesSettings" => new PreferencesSettingsPage(_state),
+                "GeneralSettings" => new GeneralSettingsPage(),
+                "ModelsSettings" => new ModelsSettingsPage(),
+                "VoiceSettings" => new VoiceSettingsPage(),
+                "SafetySettings" => new SafetySettingsPage(),
+                "PrivacySettings" => new PrivacySettingsPage(),
+                "ShortcutsSettings" => new ShortcutsSettingsPage(),
+                "AdvancedSettings" => new AdvancedSettingsPage(),
+                _ => null
+            };
+            if (page != null)
+            {
+                _contentFrame.Content = page;
+            }
         }
     }
 }
 
 // Settings Pages
+public sealed partial class ConnectionSettingsPage : Page
+{
+    private readonly AppState _state;
+
+    public ConnectionSettingsPage(AppState state)
+    {
+        _state = state;
+        InitializeComponent();
+    }
+
+    private void InitializeComponent()
+    {
+        var scrollViewer = new ScrollViewer
+        {
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            Padding = new Thickness(24)
+        };
+
+        var stack = new StackPanel { Spacing = 16 };
+
+        // Provider
+        var providerCombo = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
+        var providers = new[]
+        {
+            "Gemini Live · Google AI Studio",
+            "OpenAI",
+            "Anthropic",
+            "OpenRouter",
+            "DeepSeek",
+            "Ollama (Local)"
+        };
+        foreach (var p in providers) providerCombo.Items.Add(p);
+        var savedProvider = ((Application.Current as App)?.GetService<SettingsManager>()!).Get("Provider", providers[0]);
+        providerCombo.SelectedItem = providers.Contains(savedProvider) ? savedProvider : providers[0];
+        providerCombo.SelectionChanged += (s, e) =>
+        {
+            if (providerCombo.SelectedItem is string val)
+                ((Application.Current as App)?.GetService<SettingsManager>()!).Set("Provider", val);
+        };
+        stack.Children.Add(CreateLabeledControl("Provider", providerCombo));
+
+        // API Key
+        var keyBox = new PasswordBox
+        {
+            PlaceholderText = "Saved in your key store",
+            Password = CredentialManager.Read("GEMINI_API_KEY")
+                ?? ((Application.Current as App)?.GetService<SettingsManager>()!).Get("ApiKey", "")
+        };
+        keyBox.PasswordChanged += (s, e) =>
+        {
+            ((Application.Current as App)?.GetService<SettingsManager>()!).Set("ApiKey", keyBox.Password);
+            if (!string.IsNullOrWhiteSpace(keyBox.Password))
+                CredentialManager.Write("GEMINI_API_KEY", keyBox.Password);
+        };
+        stack.Children.Add(CreateLabeledControl("API Key", keyBox));
+
+        // Model
+        var modelCombo = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
+        var models = new[]
+        {
+            "gemini-4-live · Voice",
+            "gemini-3.8-live · Voice",
+            "gpt-4o-realtime",
+            "claude-3-7-sonnet"
+        };
+        foreach (var m in models) modelCombo.Items.Add(m);
+        var savedModel = ((Application.Current as App)?.GetService<SettingsManager>()!).Get("Model", models[0]);
+        modelCombo.SelectedItem = models.Contains(savedModel) ? savedModel : models[0];
+        modelCombo.SelectionChanged += (s, e) =>
+        {
+            if (modelCombo.SelectedItem is string val)
+                ((Application.Current as App)?.GetService<SettingsManager>()!).Set("Model", val);
+        };
+        stack.Children.Add(CreateLabeledControl("Model", modelCombo));
+
+        // Base URL
+        var baseUrlBox = new TextBox
+        {
+            PlaceholderText = "Optional custom endpoint URL",
+            Text = ((Application.Current as App)?.GetService<SettingsManager>()!).Get("BaseUrl", "")
+        };
+        baseUrlBox.TextChanged += (s, e) => ((Application.Current as App)?.GetService<SettingsManager>()!).Set("BaseUrl", baseUrlBox.Text);
+        stack.Children.Add(CreateLabeledControl("Base URL", baseUrlBox));
+
+        // Language
+        var langCombo = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
+        var languages = new[] { "Auto-detect", "English", "Spanish", "French", "German", "Japanese", "Chinese", "Hindi" };
+        foreach (var l in languages) langCombo.Items.Add(l);
+        var savedLang = ((Application.Current as App)?.GetService<SettingsManager>()!).Get("Language", languages[0]);
+        langCombo.SelectedItem = languages.Contains(savedLang) ? savedLang : languages[0];
+        langCombo.SelectionChanged += (s, e) =>
+        {
+            if (langCombo.SelectedItem is string val)
+                ((Application.Current as App)?.GetService<SettingsManager>()!).Set("Language", val);
+        };
+        stack.Children.Add(CreateLabeledControl("Language", langCombo));
+
+        // Processing speed
+        var speedCombo = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
+        var speeds = new[] { "Balanced", "Fast", "Thorough" };
+        foreach (var sp in speeds) speedCombo.Items.Add(sp);
+        var savedSpeed = ((Application.Current as App)?.GetService<SettingsManager>()!).Get("ProcessingSpeed", speeds[0]);
+        speedCombo.SelectedItem = speeds.Contains(savedSpeed) ? savedSpeed : speeds[0];
+        speedCombo.SelectionChanged += (s, e) =>
+        {
+            if (speedCombo.SelectedItem is string val)
+                ((Application.Current as App)?.GetService<SettingsManager>()!).Set("ProcessingSpeed", val);
+        };
+        stack.Children.Add(CreateLabeledControl("Processing speed", speedCombo));
+
+        // Use local Whisper for voice
+        var whisperToggle = new ToggleSwitch
+        {
+            Header = "Use local Whisper for voice",
+            IsOn = ((Application.Current as App)?.GetService<SettingsManager>()!).GetBool("LocalWhisper", false)
+        };
+        whisperToggle.Toggled += (s, e) => ((Application.Current as App)?.GetService<SettingsManager>()!).Set("LocalWhisper", whisperToggle.IsOn.ToString());
+        stack.Children.Add(whisperToggle);
+
+        scrollViewer.Content = stack;
+        Content = scrollViewer;
+    }
+
+    private static StackPanel CreateLabeledControl(string label, UIElement control)
+    {
+        return new StackPanel
+        {
+            Spacing = 6,
+            Children =
+            {
+                new TextBlock { Text = label, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold },
+                control
+            }
+        };
+    }
+}
+
+public sealed partial class PermissionsSettingsPage : Page
+{
+    private readonly AppState _state;
+
+    public PermissionsSettingsPage(AppState state)
+    {
+        _state = state;
+        InitializeComponent();
+    }
+
+    private void InitializeComponent()
+    {
+        var scrollViewer = new ScrollViewer
+        {
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            Padding = new Thickness(24)
+        };
+
+        var stack = new StackPanel { Spacing = 16 };
+
+        var listenToggle = new ToggleSwitch
+        {
+            Header = "Listen automatically on launch",
+            IsOn = ((Application.Current as App)?.GetService<SettingsManager>()!).GetBool("ListenOnLaunch", false)
+        };
+        listenToggle.Toggled += (s, e) => ((Application.Current as App)?.GetService<SettingsManager>()!).Set("ListenOnLaunch", listenToggle.IsOn.ToString());
+        stack.Children.Add(listenToggle);
+
+        var shareControlsToggle = new ToggleSwitch
+        {
+            Header = "Share control names with the model",
+            IsOn = ((Application.Current as App)?.GetService<SettingsManager>()!).GetBool("ShareControls", true)
+        };
+        shareControlsToggle.Toggled += (s, e) => ((Application.Current as App)?.GetService<SettingsManager>()!).Set("ShareControls", shareControlsToggle.IsOn.ToString());
+        stack.Children.Add(shareControlsToggle);
+
+        scrollViewer.Content = stack;
+        Content = scrollViewer;
+    }
+}
+
+public sealed partial class PreferencesSettingsPage : Page
+{
+    private readonly AppState _state;
+
+    public PreferencesSettingsPage(AppState state)
+    {
+        _state = state;
+        InitializeComponent();
+    }
+
+    private void InitializeComponent()
+    {
+        var scrollViewer = new ScrollViewer
+        {
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            Padding = new Thickness(24)
+        };
+
+        var stack = new StackPanel { Spacing = 16 };
+
+        var startAtLoginToggle = new ToggleSwitch
+        {
+            Header = "Start VoxClick at login",
+            IsOn = ((Application.Current as App)?.GetService<SettingsManager>()!).GetBool("AutoStartBrain", false)
+        };
+        startAtLoginToggle.Toggled += (s, e) => ((Application.Current as App)?.GetService<SettingsManager>()!).Set("AutoStartBrain", startAtLoginToggle.IsOn.ToString());
+        stack.Children.Add(startAtLoginToggle);
+
+        var updateToggle = new ToggleSwitch
+        {
+            Header = "Check GitHub daily for updates",
+            IsOn = ((Application.Current as App)?.GetService<SettingsManager>()!).GetBool("UpdateDaily", true)
+        };
+        updateToggle.Toggled += (s, e) => ((Application.Current as App)?.GetService<SettingsManager>()!).Set("UpdateDaily", updateToggle.IsOn.ToString());
+        stack.Children.Add(updateToggle);
+
+        var slowMouseToggle = new ToggleSwitch
+        {
+            Header = "Slower mouse movement",
+            IsOn = ((Application.Current as App)?.GetService<SettingsManager>()!).GetBool("SlowerMouse", false)
+        };
+        slowMouseToggle.Toggled += (s, e) => ((Application.Current as App)?.GetService<SettingsManager>()!).Set("SlowerMouse", slowMouseToggle.IsOn.ToString());
+        stack.Children.Add(slowMouseToggle);
+
+        // Pointer mode
+        var pointerCombo = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
+        var pointerModes = new[] { "Direct", "Smooth", "Instant" };
+        foreach (var pm in pointerModes) pointerCombo.Items.Add(pm);
+        var savedPointer = ((Application.Current as App)?.GetService<SettingsManager>()!).Get("PointerMode", pointerModes[0]);
+        pointerCombo.SelectedItem = pointerModes.Contains(savedPointer) ? savedPointer : pointerModes[0];
+        pointerCombo.SelectionChanged += (s, e) =>
+        {
+            if (pointerCombo.SelectedItem is string val)
+                ((Application.Current as App)?.GetService<SettingsManager>()!).Set("PointerMode", val);
+        };
+        stack.Children.Add(new StackPanel
+        {
+            Spacing = 6,
+            Children =
+            {
+                new TextBlock { Text = "Pointer mode", FontWeight = Microsoft.UI.Text.FontWeights.SemiBold },
+                pointerCombo
+            }
+        });
+
+        // Review mode
+        var reviewCombo = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
+        var reviewModes = new[] { "Ask before acting", "Auto-approve safe actions", "Always ask" };
+        foreach (var rm in reviewModes) reviewCombo.Items.Add(rm);
+        var savedReview = ((Application.Current as App)?.GetService<SettingsManager>()!).Get("ReviewMode", reviewModes[0]);
+        reviewCombo.SelectedItem = reviewModes.Contains(savedReview) ? savedReview : reviewModes[0];
+        reviewCombo.SelectionChanged += (s, e) =>
+        {
+            if (reviewCombo.SelectedItem is string val)
+                ((Application.Current as App)?.GetService<SettingsManager>()!).Set("ReviewMode", val);
+        };
+        stack.Children.Add(new StackPanel
+        {
+            Spacing = 6,
+            Children =
+            {
+                new TextBlock { Text = "Review mode", FontWeight = Microsoft.UI.Text.FontWeights.SemiBold },
+                reviewCombo
+            }
+        });
+
+        // Custom instructions
+        var instructionsBox = new TextBox
+        {
+            AcceptsReturn = true,
+            TextWrapping = TextWrapping.Wrap,
+            Height = 90,
+            PlaceholderText = "Add custom instructions for the assistant...",
+            Text = ((Application.Current as App)?.GetService<SettingsManager>()!).Get("CustomInstructions", "")
+        };
+        instructionsBox.TextChanged += (s, e) => ((Application.Current as App)?.GetService<SettingsManager>()!).Set("CustomInstructions", instructionsBox.Text);
+        stack.Children.Add(new StackPanel
+        {
+            Spacing = 6,
+            Children =
+            {
+                new TextBlock { Text = "Custom instructions", FontWeight = Microsoft.UI.Text.FontWeights.SemiBold },
+                instructionsBox
+            }
+        });
+
+        scrollViewer.Content = stack;
+        Content = scrollViewer;
+    }
+}
+
 public sealed partial class GeneralSettingsPage : Page
 {
     public GeneralSettingsPage()
@@ -245,6 +593,11 @@ public sealed partial class ModelsSettingsPage : Page
     private TextBox _customModelBox = null!;
     private Button _chatGptButton = null!;
     private TextBlock _keyStatusText = null!;
+    private TextBlock _providerKeyLabel = null!;
+    private PasswordBox _providerKeyBox = null!;
+    private TextBlock _providerKeySaved = null!;
+    private PasswordBox _openAiKeyBox = null!;
+    private TextBlock _openAiKeyStatus = null!;
 
     public ModelsSettingsPage()
     {
@@ -279,7 +632,33 @@ public sealed partial class ModelsSettingsPage : Page
                 new TextBlock { Text = "Custom:", VerticalAlignment = VerticalAlignment.Center, Width = 100 },
                 CreateCustomModelBox()
             }},
-            _keyStatusText = new TextBlock { FontSize = 12, Foreground = new SolidColorBrush(Microsoft.UI.Colors.Gray) }
+            _keyStatusText = new TextBlock { FontSize = 12, Foreground = new SolidColorBrush(Microsoft.UI.Colors.Gray), TextWrapping = TextWrapping.Wrap }
+        }));
+
+        // API keys, stored in Windows Credential Manager
+        _providerKeyLabel = new TextBlock { Text = "OPENROUTER_API_KEY", Width = 180, VerticalAlignment = VerticalAlignment.Center, FontFamily = new FontFamily("Consolas"), FontSize = 12 };
+        _providerKeyBox = new PasswordBox { Width = 280, PlaceholderText = "Paste your API key", PasswordChar = "•" };
+        _providerKeySaved = new TextBlock { FontSize = 12, Foreground = new SolidColorBrush(Microsoft.UI.Colors.Gray), TextWrapping = TextWrapping.Wrap };
+        _openAiKeyBox = new PasswordBox { Width = 280, PlaceholderText = "Paste your OpenAI key", PasswordChar = "•" };
+        _openAiKeyStatus = new TextBlock { FontSize = 12, Foreground = new SolidColorBrush(Microsoft.UI.Colors.Gray), TextWrapping = TextWrapping.Wrap };
+
+        var providerKeyRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        providerKeyRow.Children.Add(_providerKeyLabel);
+        providerKeyRow.Children.Add(_providerKeyBox);
+        providerKeyRow.Children.Add(SaveKeyButton("Save", () => SaveKey(_providerKeyLabel.Text, _providerKeyBox, _providerKeySaved)));
+
+        var openAiKeyRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        openAiKeyRow.Children.Add(new TextBlock { Text = "OPENAI_API_KEY", Width = 180, VerticalAlignment = VerticalAlignment.Center, FontFamily = new FontFamily("Consolas"), FontSize = 12 });
+        openAiKeyRow.Children.Add(_openAiKeyBox);
+        openAiKeyRow.Children.Add(SaveKeyButton("Save", () => SaveKey("OPENAI_API_KEY", _openAiKeyBox, _openAiKeyStatus)));
+
+        stack.Children.Add(CreateSection("API Keys", new UIElement[]
+        {
+            new TextBlock { Text = "Keys are stored in Windows Credential Manager and passed only to the brain process. Speech to text and the safety check use OPENAI_API_KEY, unless you pick another speech engine in Settings > Voice.", FontSize = 13, Foreground = new SolidColorBrush(Microsoft.UI.Colors.Gray), TextWrapping = TextWrapping.Wrap },
+            providerKeyRow,
+            _providerKeySaved,
+            openAiKeyRow,
+            _openAiKeyStatus,
         }));
 
         // ChatGPT Plan
@@ -304,6 +683,8 @@ public sealed partial class ModelsSettingsPage : Page
             CreateLinkButton("Get Anthropic Key", "https://console.anthropic.com/"),
             CreateLinkButton("Get Gemini Key", "https://aistudio.google.com/apikey"),
         }));
+
+        Loaded += (_, _) => UpdateKeyStatus();
 
         scrollViewer.Content = stack;
         Content = scrollViewer;
@@ -403,16 +784,65 @@ public sealed partial class ModelsSettingsPage : Page
         if (providerInfo?.KeyAccount != null)
         {
             var hasKey = state.HasProviderKey(providerInfo.KeyAccount);
+            _providerKeyLabel.Text = providerInfo.KeyAccount;
             _keyStatusText.Text = hasKey 
                 ? $"✓ Key for {providerInfo.Name} is saved in Windows Credential Manager"
-                : $"✗ No {providerInfo.KeyAccount} saved. Click to add in Credential Manager.";
+                : $"✗ No {providerInfo.KeyAccount} saved. Paste your {providerInfo.Name} key below and click Save.";
             _keyStatusText.Foreground = new SolidColorBrush(hasKey ? Microsoft.UI.Colors.Green : Microsoft.UI.Colors.Red);
         }
         else
         {
+            _providerKeyLabel.Text = "No key needed";
             _keyStatusText.Text = $"{providerInfo?.Name ?? "This provider"} needs no API key (local or built-in).";
             _keyStatusText.Foreground = new SolidColorBrush(Microsoft.UI.Colors.Green);
         }
+
+        if (_openAiKeyStatus != null)
+        {
+            var hasOpenAi = state.HasOpenAIKey();
+            _openAiKeyStatus.Text = hasOpenAi
+                ? "✓ OPENAI_API_KEY is saved."
+                : "✗ No OPENAI_API_KEY saved. Voice and the safety check need it, or pick another speech engine in Settings > Voice.";
+            _openAiKeyStatus.Foreground = new SolidColorBrush(hasOpenAi ? Microsoft.UI.Colors.Green : Microsoft.UI.Colors.Red);
+        }
+    }
+
+    private static Button SaveKeyButton(string label, Action onClick)
+    {
+        var button = new Button
+        {
+            Content = label,
+            Padding = new Thickness(14, 6, 14, 6),
+            Background = (SolidColorBrush)Application.Current.Resources["FreefallPrimaryBrush"],
+            Foreground = new SolidColorBrush(Microsoft.UI.Colors.White),
+            BorderThickness = new Thickness(0)
+        };
+        button.Click += (_, _) => onClick();
+        return button;
+    }
+
+    private void SaveKey(string envVar, PasswordBox box, TextBlock status)
+    {
+        var key = box.Password.Trim();
+        if (key.Length == 0)
+        {
+            status.Text = "Paste a key first.";
+            status.Foreground = new SolidColorBrush(Microsoft.UI.Colors.Red);
+            return;
+        }
+
+        if (!CredentialManager.Write(envVar, key))
+        {
+            status.Text = $"Windows did not save {envVar}.";
+            status.Foreground = new SolidColorBrush(Microsoft.UI.Colors.Red);
+            return;
+        }
+
+        box.Password = "";
+        status.Text = $"✓ {envVar} saved. Restarting the brain to use it...";
+        status.Foreground = new SolidColorBrush(Microsoft.UI.Colors.Green);
+        App.Current.GetService<AppState>()?.ApplyKeyChange();
+        UpdateKeyStatus();
     }
 
     private Border CreateSection(string title, UIElement[] children)
@@ -472,11 +902,50 @@ public sealed partial class VoiceSettingsPage : Page
 
         var stack = new StackPanel { Spacing = 24 };
 
+        var voiceState = App.Current.GetService<AppState>();
+
+        var engineCombo = new ComboBox
+        {
+            Width = 300,
+            ItemsSource = BrainLaunch.SpeechEngines.Keys.ToArray()
+        };
+        engineCombo.SelectedItem = BrainLaunch.SpeechEngineLabel(voiceState?.VoiceEngine);
+        engineCombo.SelectionChanged += (_, _) =>
+        {
+            if (engineCombo.SelectedItem is string label && BrainLaunch.SpeechEngines.TryGetValue(label, out var spec))
+            {
+                if (App.Current.GetService<AppState>() is { } state) state.VoiceEngine = spec;
+            }
+        };
+
+        var languageCombo = new ComboBox
+        {
+            Width = 200,
+            ItemsSource = BrainLaunch.SpeechLanguages.Keys.ToArray()
+        };
+        languageCombo.SelectedItem = BrainLaunch.SpeechLanguageLabel(voiceState?.VoiceLanguage);
+        languageCombo.SelectionChanged += (_, _) =>
+        {
+            if (languageCombo.SelectedItem is string label && BrainLaunch.SpeechLanguages.TryGetValue(label, out var code))
+            {
+                if (App.Current.GetService<AppState>() is { } state) state.VoiceLanguage = code;
+            }
+        };
+
+        var engineRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12 };
+        engineRow.Children.Add(new TextBlock { Text = "STT Engine", VerticalAlignment = VerticalAlignment.Center, Width = 180 });
+        engineRow.Children.Add(engineCombo);
+
+        var languageRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12 };
+        languageRow.Children.Add(new TextBlock { Text = "Language", VerticalAlignment = VerticalAlignment.Center, Width = 180 });
+        languageRow.Children.Add(languageCombo);
+
         stack.Children.Add(CreateSection("Speech to Text", new UIElement[]
         {
             CreateToggleSetting("Voice stays on this PC (local Whisper)", "VoiceLocal"),
-            CreateComboSetting("Language", "VoiceLanguage", new[] { "Auto", "English", "Spanish", "French", "German", "Portuguese", "Chinese", "Japanese", "Korean", "Arabic", "Hindi", "Russian" }),
-            CreateComboSetting("STT Engine", "VoiceEngine", new[] { "System (default)", "OpenAI Whisper API", "DeepSeek ASR", "Gemini", "Whisper Local" }),
+            languageRow,
+            engineRow,
+            new TextBlock { Text = "Cloud engines need their key in Settings > Models (OpenAI, DeepSeek or Gemini). The local Whisper engine needs a Whisper server on 127.0.0.1:8178. When 'Voice stays on this PC' is on, the local Whisper server is always used.", FontSize = 12, Foreground = new SolidColorBrush(Microsoft.UI.Colors.Gray), TextWrapping = TextWrapping.Wrap },
         }));
 
         stack.Children.Add(CreateSection("Spoken Replies", new UIElement[]

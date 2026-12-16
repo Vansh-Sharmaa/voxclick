@@ -50,107 +50,162 @@ public sealed partial class CommandBoxWindow : Window
 
         _mainGrid = new Grid
         {
+            Padding = new Thickness(14),
             RowDefinitions =
             {
-                new RowDefinition { Height = GridLength.Auto }, // Buddy indicator
-                new RowDefinition { Height = GridLength.Auto }, // Input area
-                new RowDefinition { Height = new GridLength(1, GridUnitType.Star) }, // Recent tasks
-                new RowDefinition { Height = GridLength.Auto }, // Status bar
-            },
-            Margin = new Thickness(16)
-        };
-
-        // Buddy indicator row
-        _buddyIndicator = new Border
-        {
-            Width = 32,
-            Height = 32,
-            CornerRadius = new CornerRadius(16),
-            Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
-            BorderBrush = new SolidColorBrush(Microsoft.UI.Colors.Gray),
-            BorderThickness = new Thickness(1.5),
-            HorizontalAlignment = HorizontalAlignment.Left,
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(0, 0, 0, 8),
-            Child = new TextBlock
-            {
-                Text = "🤖",
-                FontSize = 16,
-                HorizontalAlignment = HorizontalAlignment.Center,
-                VerticalAlignment = VerticalAlignment.Center
+                new RowDefinition { Height = GridLength.Auto },
+                new RowDefinition { Height = new GridLength(1, GridUnitType.Star) },
+                new RowDefinition { Height = GridLength.Auto }
             }
         };
-        _buddyText = new TextBlock
-        {
-            Text = "Ready",
-            FontSize = 13,
-            Foreground = new SolidColorBrush(Microsoft.UI.Colors.Gray),
-            Margin = new Thickness(40, 0, 0, 8),
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        var buddyPanel = new StackPanel { Orientation = Orientation.Horizontal };
-        buddyPanel.Children.Add(_buddyIndicator);
-        buddyPanel.Children.Add(_buddyText);
-        Grid.SetRow(buddyPanel, 0);
-        _mainGrid.Children.Add(buddyPanel);
 
-        // Input area
-        var inputGrid = new Grid
+        // Floating pill bar
+        var pillBorder = new Border
         {
+            CornerRadius = new CornerRadius(28),
+            Background = new SolidColorBrush(Microsoft.UI.ColorHelper.FromArgb(245, 24, 24, 27)),
+            BorderBrush = new SolidColorBrush(Microsoft.UI.ColorHelper.FromArgb(60, 255, 255, 255)),
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(12, 8, 10, 8),
+            Margin = new Thickness(0, 0, 0, 10)
+        };
+
+        var pillGrid = new Grid
+        {
+            ColumnSpacing = 10,
             ColumnDefinitions =
             {
+                new ColumnDefinition { Width = GridLength.Auto },
                 new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) },
                 new ColumnDefinition { Width = GridLength.Auto },
                 new ColumnDefinition { Width = GridLength.Auto },
-            },
-            Margin = new Thickness(0, 0, 0, 8)
+                new ColumnDefinition { Width = GridLength.Auto },
+                new ColumnDefinition { Width = GridLength.Auto }
+            }
         };
 
+        // Left: App icon badge
+        var appBadge = new Border
+        {
+            Width = 34,
+            Height = 34,
+            CornerRadius = new CornerRadius(10),
+            Background = new SolidColorBrush(Microsoft.UI.ColorHelper.FromArgb(255, 37, 99, 235)),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = new FontIcon
+            {
+                Glyph = "\uE945",
+                FontSize = 16,
+                Foreground = new SolidColorBrush(Microsoft.UI.Colors.White)
+            }
+        };
+        Grid.SetColumn(appBadge, 0);
+        pillGrid.Children.Add(appBadge);
+
+        // Center: Input + status subtitle
         _inputBox = new TextBox
         {
-            PlaceholderText = "Ask VoxClick to do something...",
-            FontSize = 14,
-            Padding = new Thickness(12, 10, 12, 10),
-            BorderBrush = new SolidColorBrush(Microsoft.UI.Colors.Gray),
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(8, 0, 0, 8)
+            PlaceholderText = "Ask VoxClick...",
+            FontSize = 15,
+            BorderThickness = new Thickness(0),
+            Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
+            Padding = new Thickness(0, 2, 0, 2)
         };
         _inputBox.KeyDown += InputBox_KeyDown;
-        Grid.SetColumn(_inputBox, 0);
-        inputGrid.Children.Add(_inputBox);
 
+        _buddyIndicator = new Border
+        {
+            Width = 8,
+            Height = 8,
+            CornerRadius = new CornerRadius(4),
+            Background = new SolidColorBrush(Microsoft.UI.ColorHelper.FromArgb(255, 16, 185, 129)),
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        _buddyText = new TextBlock
+        {
+            Text = "Google Gemini · gemini-4-live",
+            FontSize = 11,
+            Opacity = 0.7,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        var statusLine = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 6,
+            Children = { _buddyIndicator, _buddyText }
+        };
+
+        var centerStack = new StackPanel
+        {
+            Spacing = 2,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children = { _inputBox, statusLine }
+        };
+        Grid.SetColumn(centerStack, 1);
+        pillGrid.Children.Add(centerStack);
+
+        // Mode selector
         _modeSelector = new ComboBox
         {
-            Width = 110,
+            ItemsSource = Modes.Keys.ToList(),
+            SelectedItem = "Drive",
             FontSize = 12,
-            Padding = new Thickness(8, 6, 8, 6),
-            BorderBrush = new SolidColorBrush(Microsoft.UI.Colors.Gray),
-            BorderThickness = new Thickness(1, 1, 0, 1),
-            CornerRadius = new CornerRadius(0),
-            ItemsSource = new[] { "Dry-run", "Background", "Drive", "Guide" },
-            SelectedItem = _state.Mode.ToString()
+            VerticalAlignment = VerticalAlignment.Center
         };
         _modeSelector.SelectionChanged += ModeSelector_SelectionChanged;
-        Grid.SetColumn(_modeSelector, 1);
-        inputGrid.Children.Add(_modeSelector);
+        Grid.SetColumn(_modeSelector, 2);
+        pillGrid.Children.Add(_modeSelector);
 
-        _sendButton = new Button
+        // Settings icon button
+        var settingsButton = new Button
         {
-            Content = "Send",
-            FontSize = 13,
-            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
-            Padding = new Thickness(16, 10, 16, 10),
-            Background = (SolidColorBrush)Application.Current.Resources["FreefallPrimaryBrush"],
+            Content = new FontIcon { Glyph = "\uE713", FontSize = 15 },
+            Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
+            BorderThickness = new Thickness(0),
+            Padding = new Thickness(8),
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        ToolTipService.SetToolTip(settingsButton, "Settings");
+        settingsButton.Click += (s, e) =>
+            (Application.Current as App)?.GetOrCreateWindow("settings", () => new SettingsWindow(_state));
+        Grid.SetColumn(settingsButton, 3);
+        pillGrid.Children.Add(settingsButton);
+
+        // Blue circular Mic button
+        var micButton = new Button
+        {
+            Width = 38,
+            Height = 38,
+            CornerRadius = new CornerRadius(19),
+            Padding = new Thickness(0),
+            Background = new SolidColorBrush(Microsoft.UI.ColorHelper.FromArgb(255, 37, 99, 235)),
             Foreground = new SolidColorBrush(Microsoft.UI.Colors.White),
             BorderThickness = new Thickness(0),
-            CornerRadius = new CornerRadius(0, 8, 8, 0)
+            VerticalAlignment = VerticalAlignment.Center,
+            Content = new FontIcon { Glyph = "\uE720", FontSize = 16 }
         };
-        _sendButton.Click += SendButton_Click;
-        Grid.SetColumn(_sendButton, 2);
-        inputGrid.Children.Add(_sendButton);
+        ToolTipService.SetToolTip(micButton, "Voice (Ctrl+Space)");
+        micButton.Click += (s, e) => _state.VoiceOn = !_state.VoiceOn;
+        Grid.SetColumn(micButton, 4);
+        pillGrid.Children.Add(micButton);
 
-        Grid.SetRow(inputGrid, 1);
-        _mainGrid.Children.Add(inputGrid);
+        // Send button
+        _sendButton = new Button
+        {
+            Content = new FontIcon { Glyph = "\uE724", FontSize = 14 },
+            Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
+            BorderThickness = new Thickness(0),
+            Padding = new Thickness(8),
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        ToolTipService.SetToolTip(_sendButton, "Send (Enter)");
+        _sendButton.Click += SendButton_Click;
+        Grid.SetColumn(_sendButton, 5);
+        pillGrid.Children.Add(_sendButton);
+
+        pillBorder.Child = pillGrid;
+        Grid.SetRow(pillBorder, 0);
+        _mainGrid.Children.Add(pillBorder);
 
         // Recent tasks
         _recentTasks = new StackPanel { Spacing = 4 };
@@ -161,7 +216,7 @@ public sealed partial class CommandBoxWindow : Window
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
             MaxHeight = 200
         };
-        Grid.SetRow(scrollViewer, 2);
+        Grid.SetRow(scrollViewer, 1);
         _mainGrid.Children.Add(scrollViewer);
 
         // Status bar
@@ -267,8 +322,12 @@ public sealed partial class CommandBoxWindow : Window
             _ => Microsoft.UI.Colors.Gray
         };
 
+        _buddyIndicator.Background = new SolidColorBrush(color);
         _buddyIndicator.BorderBrush = new SolidColorBrush(color);
-        (_buddyIndicator.Child as TextBlock)!.Foreground = new SolidColorBrush(color);
+        if (_buddyIndicator.Child is TextBlock indicatorText)
+        {
+            indicatorText.Foreground = new SolidColorBrush(color);
+        }
         _buddyText.Text = string.IsNullOrEmpty(_state.LabelText) ? _state.Label.ToString() : _state.LabelText!;
         _buddyText.Foreground = new SolidColorBrush(color);
 
@@ -356,7 +415,6 @@ public sealed partial class CommandBoxWindow : Window
 
         _inputBox.Text = "";
         _state.Ask(text);
-        this.HideWindow();
     }
 }
 

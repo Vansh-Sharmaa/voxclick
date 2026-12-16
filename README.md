@@ -13,6 +13,12 @@
   <img src="https://img.shields.io/badge/macOS-14%2B-black?logo=apple" alt="macOS 14 or later">
 </p>
 
+<h3 align="center">The best open-source alternative to OpenAI Skydive for Windows</h3>
+
+<p align="center">
+  <strong>VoxClick</strong> is a free AI desktop agent for Windows (and macOS). Tell it what to do by voice or text. It can open apps, point to buttons, click, scroll, and type across windows, with instant local OCR clicking, natural-language shortcuts, and parameterized workflows. Use ChatGPT, stream your screen with Gemini Live, or run offline with Ollama and Whisper.
+</p>
+
 <h1 align="center">VoxClick</h1>
 
 <p align="center"><b>Open-source alternative to OpenAI Skydive for Windows. Talk or type, it clicks.</b></p>
@@ -23,9 +29,9 @@
 
 VoxClick is a voice and screen agent for Windows, macOS and Linux that works with any model: OpenAI, Anthropic, Google Gemini, OpenRouter or a model running on your own machine. It streams your screen and your voice, starts acting while you are still talking, and hands quick judgments to a fast decision model so the big model only plans.
 
-## Windows app (Freefall)
+## Windows app (VoxClick: OpenAI Skydive Alternative for Windows)
 
-On Windows, VoxClick runs as a native WinUI 3 app called **Freefall**. It lives in the system tray, opens a command box with <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Space</kbd>, and talks while you hold <kbd>Ctrl</kbd>+<kbd>Space</kbd>.
+VoxClick is an open-source, free alternative to OpenAI Skydive for Windows, running as a native WinUI 3 app. It lives in the system tray, opens a command box with <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Space</kbd>, and talks while you hold <kbd>Ctrl</kbd>+<kbd>Space</kbd>.
 
 **Requirements:** Windows 10 (build 19041 or later) or Windows 11, the [.NET 9 runtime](https://dotnet.microsoft.com/download/dotnet/9.0), Python 3.11 or newer, and the Rust engine.
 
