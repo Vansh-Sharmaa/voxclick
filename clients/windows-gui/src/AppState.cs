@@ -746,6 +746,15 @@ public sealed class AppState : INotifyPropertyChanged
             return;
         }
 
+        if (trimmed.Equals("clear region", StringComparison.OrdinalIgnoreCase))
+        {
+            SelectedRegion = null;
+            Label = BuddyState.Done;
+            OnPropertyChanged(nameof(SendingText));
+            RaiseNotice("Region cleared", "Using full screen again.");
+            return;
+        }
+
         if (trimmed.Equals("click here", StringComparison.OrdinalIgnoreCase))
         {
             if (GetCursorPos(out var cur))
@@ -942,6 +951,8 @@ public sealed class AppState : INotifyPropertyChanged
     private const uint MOUSEEVENTF_LEFTDOWN = 0x0002;
     private const uint MOUSEEVENTF_LEFTUP = 0x0004;
 
+    public global::Windows.Graphics.RectInt32? SelectedRegion { get; set; }
+
     private readonly Dictionary<int, (int X, int Y, string Text)> _numberedTargets = new();
 
     private async Task IndexScreenNumbersAsync()
@@ -954,7 +965,8 @@ public sealed class AppState : INotifyPropertyChanged
             var ocrEngine = global::Windows.Media.Ocr.OcrEngine.TryCreateFromUserProfileLanguages();
             if (ocrEngine != null)
             {
-                var bounds = Microsoft.UI.Windowing.DisplayArea.Primary?.OuterBounds
+                var bounds = SelectedRegion
+                    ?? Microsoft.UI.Windowing.DisplayArea.Primary?.OuterBounds
                     ?? new global::Windows.Graphics.RectInt32(0, 0, 1920, 1080);
 
                 using var bmp = new System.Drawing.Bitmap(bounds.Width, bounds.Height);
@@ -1016,7 +1028,8 @@ public sealed class AppState : INotifyPropertyChanged
             var ocrEngine = global::Windows.Media.Ocr.OcrEngine.TryCreateFromUserProfileLanguages();
             if (ocrEngine != null)
             {
-                var bounds = Microsoft.UI.Windowing.DisplayArea.Primary?.OuterBounds
+                var bounds = SelectedRegion
+                    ?? Microsoft.UI.Windowing.DisplayArea.Primary?.OuterBounds
                     ?? new global::Windows.Graphics.RectInt32(0, 0, 1920, 1080);
 
                 using var bmp = new System.Drawing.Bitmap(bounds.Width, bounds.Height);
@@ -1087,7 +1100,8 @@ public sealed class AppState : INotifyPropertyChanged
             var ocrEngine = global::Windows.Media.Ocr.OcrEngine.TryCreateFromUserProfileLanguages();
             if (ocrEngine != null)
             {
-                var bounds = Microsoft.UI.Windowing.DisplayArea.Primary?.OuterBounds
+                var bounds = SelectedRegion
+                    ?? Microsoft.UI.Windowing.DisplayArea.Primary?.OuterBounds
                     ?? new global::Windows.Graphics.RectInt32(0, 0, 1920, 1080);
 
                 using var bmp = new System.Drawing.Bitmap(bounds.Width, bounds.Height);
