@@ -1,0 +1,626 @@
+using System;
+using System.Diagnostics;
+using System.Drawing;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.UI.Dispatching;
+using Freefall.Windows.UI;
+using Windows.UI.Notifications;
+using Windows.Data.Xml.Dom;
+
+namespace Freefall.Windows;
+
+public sealed class SystemTrayManager : IDisposable
+{
+    private readonly DispatcherQueue _dispatcher;
+    private AppState? _state;
+    private IntPtr _hWnd;
+    private readonly uint _trayIconId = 1;
+    private bool _disposed = false;
+    private WndProcDelegate? _wndProc;
+    private DispatcherQueueTimer? _talkTimer;
+    private int _talkKey;
+    private int _stopKey;
+    private readonly Icon _iconIdle;
+    private readonly Icon _iconActive;
+    private readonly Icon _iconError;
+    
+    // Win32 constants
+    private const uint WM_USER = 0x0400;
+    private const uint WM_TRAYICON = WM_USER + 1;
+    private const uint NIM_ADD = 0x00000000;
+    private const uint NIM_MODIFY = 0x00000001;
+    private const uint NIM_DELETE = 0x00000002;
+    private const uint NIF_MESSAGE = 0x00000001;
+    private const uint NIF_ICON = 0x00000002;
+    private const uint NIF_TIP = 0x00000004;
+    private const uint NIF_STATE = 0x00000008;
+    private const uint NIF_INFO = 0x00000010;
+    private const uint NIIF_INFO = 0x00000001;
+    private const uint WM_LBUTTONUP = 0x0202;
+    private const uint WM_RBUTTONUP = 0x0205;
+    private const uint WM_MOUSEMOVE = 0x0200;
+    private const uint WM_HOTKEY = 0x0312;
+    private const int HotkeyTalk = 1;
+    private const int HotkeyOpen = 2;
+    private const int HotkeyStop = 3;
+    private const uint MOD_ALT = 0x0001;
+    private const uint MOD_CONTROL = 0x0002;
+    private const uint MOD_SHIFT = 0x0004;
+    private const uint MOD_WIN = 0x0008;
+    private const uint MOD_NOREPEAT = 0x4000;
+    private const int CS_HREDRAW = 0x0002;
+    private const int CS_VREDRAW = 0x0001;
+    private const int WS_OVERLAPPEDWINDOW = 0x00CF0000;
+    private const int WS_EX_TOOLWINDOW = 0x00000080;
+    private const int CW_USEDEFAULT = unchecked((int)0x80000000);
+    private const int SW_HIDE = 0;
+    private const int SW_SHOW = 5;
+
+    public SystemTrayManager()
+    {
+        _dispatcher = DispatcherQueue.GetForCurrentThread();
+        
+        // Load icons from resources
+        _iconIdle = CreateIconFromResource("FreefallIdle.ico", false);
+        _iconActive = CreateIconFromResource("FreefallActive.ico", true);
+        _iconError = CreateIconFromResource("FreefallError.ico", true);
+    }
+
+    public void Initialize(AppState state)
+    {
+        _state = state;
+        CreateHiddenWindow();
+        AddTrayIcon();
+        RegisterShortcuts();
+        SubscribeToStateChanges();
+    }
+
+    /// <summary>
+    /// The talk key and the command box key, system-wide. Another app that
+    /// already owns one keeps it; the user is told so rather than left
+    /// wondering why nothing happens.
+    /// </summary>
+    private void RegisterShortcuts()
+    {
+        if (_state == null || _hWnd == IntPtr.Zero)
+        {
+            return;
+        }
+
+        // Clear old conflict notes first: a successful re-register (after the
+        // user picks a new key) must not leave the previous warning behind.
+        _state.TalkMovedNote = null;
+        _state.OpenShortcutNote = null;
+        _state.ShortcutNote = null;
+
+        var talk = _state.Companion.Talk;
+        _talkKey = VirtualKey(talk.Key);
+        if (_talkKey == 0 || !RegisterHotKey(_hWnd, HotkeyTalk, Modifiers(talk.Modifiers) | MOD_NOREPEAT, (uint)_talkKey))
+        {
+            _talkKey = 0;
+            _state.TalkMovedNote = $"{talk.Display} is taken by another app. Pick another talk key in Settings.";
+        }
+
+        var open = _state.WorkingOpenShortcut ?? _state.Companion.Open;
+        if (open != null)
+        {
+            var key = VirtualKey(open.Key);
+            if (key == 0 || !RegisterHotKey(_hWnd, HotkeyOpen, Modifiers(open.Modifiers) | MOD_NOREPEAT, (uint)key))
+            {
+                _state.OpenShortcutNote = $"{open.Display} is taken by another app. Pick another shortcut in Settings.";
+            }
+        }
+
+        var stop = _state.Companion.Stop;
+        _stopKey = 0;
+        if (stop != null)
+        {
+            var key = VirtualKey(stop.Key);
+            if (key == 0 || !RegisterHotKey(_hWnd, HotkeyStop, Modifiers(stop.Modifiers) | MOD_NOREPEAT, (uint)key))
+            {
+                _state.ShortcutNote = $"{stop.Display} is taken by another app. Pick another stop key in Settings.";
+            }
+            else
+            {
+                _stopKey = key;
+            }
+        }
+    }
+
+    private void UnregisterShortcuts()
+    {
+        if (_hWnd != IntPtr.Zero)
+        {
+            UnregisterHotKey(_hWnd, HotkeyTalk);
+            UnregisterHotKey(_hWnd, HotkeyOpen);
+            UnregisterHotKey(_hWnd, HotkeyStop);
+        }
+
+        _talkKey = 0;
+        _stopKey = 0;
+    }
+
+    /// <summary>Re-registers the global hotkeys after the user changes one.</summary>
+    public void RefreshShortcuts()
+    {
+        if (_state == null || _hWnd == IntPtr.Zero)
+        {
+            return;
+        }
+
+        UnregisterShortcuts();
+        RegisterShortcuts();
+    }
+
+    private static uint Modifiers(string modifiers)
+    {
+        uint flags = 0;
+        foreach (var part in modifiers.Split('+', ',', ' '))
+        {
+            switch (part.Trim().ToLowerInvariant())
+            {
+                case "ctrl" or "control": flags |= MOD_CONTROL; break;
+                case "alt" or "option": flags |= MOD_ALT; break;
+                case "shift": flags |= MOD_SHIFT; break;
+                case "win" or "meta" or "super": flags |= MOD_WIN; break;
+            }
+        }
+
+        return flags;
+    }
+
+    private static int VirtualKey(string key)
+    {
+        var name = key.Trim();
+        if (name.Length == 1)
+        {
+            var c = char.ToUpperInvariant(name[0]);
+            return char.IsLetterOrDigit(c) ? c : 0;
+        }
+
+        if (name.StartsWith("F", StringComparison.OrdinalIgnoreCase)
+            && int.TryParse(name[1..], out var function)
+            && function is >= 1 and <= 24)
+        {
+            return 0x6F + function;
+        }
+
+        return name.ToLowerInvariant() switch
+        {
+            "space" => 0x20,
+            "return" or "enter" => 0x0D,
+            "escape" or "esc" => 0x1B,
+            "tab" => 0x09,
+            "backspace" => 0x08,
+            "delete" => 0x2E,
+            _ => 0
+        };
+    }
+
+    private void CreateHiddenWindow()
+    {
+        _wndProc = WndProc;
+        
+        var wc = new WNDCLASSEX
+        {
+            cbSize = (uint)Marshal.SizeOf<WNDCLASSEX>(),
+            style = CS_HREDRAW | CS_VREDRAW,
+            lpfnWndProc = Marshal.GetFunctionPointerForDelegate(_wndProc),
+            hInstance = Process.GetCurrentProcess().Handle,
+            lpszClassName = "FreefallTrayWindow",
+            hCursor = LoadCursor(IntPtr.Zero, (IntPtr)32512), // IDC_ARROW
+            hbrBackground = (IntPtr)5, // COLOR_WINDOW
+        };
+
+        RegisterClassEx(ref wc);
+
+        _hWnd = CreateWindowEx(
+            WS_EX_TOOLWINDOW,
+            "FreefallTrayWindow",
+            "Freefall Tray",
+            0,
+            0, 0, 0, 0,
+            IntPtr.Zero,
+            IntPtr.Zero,
+            Process.GetCurrentProcess().Handle,
+            IntPtr.Zero
+        );
+
+        if (_hWnd == IntPtr.Zero)
+        {
+            throw new InvalidOperationException("Failed to create hidden window for tray icon");
+        }
+    }
+
+    private void AddTrayIcon()
+    {
+        var nid = new NOTIFYICONDATA
+        {
+            cbSize = (uint)Marshal.SizeOf<NOTIFYICONDATA>(),
+            hWnd = _hWnd,
+            uID = _trayIconId,
+            uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP,
+            uCallbackMessage = WM_TRAYICON,
+            hIcon = _iconIdle.Handle,
+            szTip = "VoxClick - Hold Ctrl+Space to talk"
+        };
+
+        Shell_NotifyIcon(NIM_ADD, ref nid);
+    }
+
+    private void UpdateTrayIcon()
+    {
+        if (_state == null || _hWnd == IntPtr.Zero) return;
+
+        var activity = _state.MenuBarActivity;
+        var icon = activity.IsActive ? _iconActive : _iconIdle;
+        var tooltip = activity.IsActive 
+            ? $"{_state.SendingText}. Hold {_state.Companion.Talk.Display} to talk."
+            : $"VoxClick: hold {_state.Companion.Talk.Display} to talk. Not sending anything.";
+
+        if (_state.StopNote != null)
+        {
+            tooltip = _state.StopNote;
+        }
+
+        var nid = new NOTIFYICONDATA
+        {
+            cbSize = (uint)Marshal.SizeOf<NOTIFYICONDATA>(),
+            hWnd = _hWnd,
+            uID = _trayIconId,
+            uFlags = NIF_ICON | NIF_TIP,
+            hIcon = icon.Handle,
+            szTip = tooltip.Length > 127 ? tooltip[..127] : tooltip
+        };
+
+        Shell_NotifyIcon(NIM_MODIFY, ref nid);
+    }
+
+    /// <summary>Shows a tray balloon for notices that arrive with no window open.</summary>
+    public void ShowBalloon(string title, string message)
+    {
+        if (_hWnd == IntPtr.Zero) return;
+
+        var nid = new NOTIFYICONDATA
+        {
+            cbSize = (uint)Marshal.SizeOf<NOTIFYICONDATA>(),
+            hWnd = _hWnd,
+            uID = _trayIconId,
+            uFlags = NIF_INFO,
+            szTip = "VoxClick",
+            szInfo = message.Length > 255 ? message[..255] : message,
+            szInfoTitle = title.Length > 63 ? title[..63] : title,
+            uTimeout = 5000,
+            dwInfoFlags = NIIF_INFO
+        };
+
+        Shell_NotifyIcon(NIM_MODIFY, ref nid);
+    }
+
+    private void SubscribeToStateChanges()
+    {
+        if (_state == null) return;
+        
+        _state.PropertyChanged += (s, e) =>
+        {
+            if (e.PropertyName is nameof(AppState.Status) or nameof(AppState.Label) or nameof(AppState.Listening) or nameof(AppState.Live) or nameof(AppState.StopNote))
+            {
+                _dispatcher.TryEnqueue(UpdateTrayIcon);
+            }
+            else if (e.PropertyName is nameof(AppState.Companion) or nameof(AppState.WorkingOpenShortcut))
+            {
+                // Settings and onboarding replace Companion on the UI thread,
+                // so re-registering here is synchronous and conflict notes are
+                // ready as soon as the property assignment returns.
+                RefreshShortcuts();
+            }
+        };
+    }
+
+    private IntPtr WndProc(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam)
+    {
+        if (msg == WM_HOTKEY)
+        {
+            var id = (int)wParam.ToInt64();
+            if (id == HotkeyTalk)
+            {
+                _dispatcher.TryEnqueue(BeginTalk);
+            }
+            else if (id == HotkeyOpen)
+            {
+                _dispatcher.TryEnqueue(ShowCommandBox);
+            }
+            else if (id == HotkeyStop)
+            {
+                _dispatcher.TryEnqueue(StopEverything);
+            }
+
+            return IntPtr.Zero;
+        }
+
+        if (msg == WM_TRAYICON)
+        {
+            var mouseMsg = (uint)lParam.ToInt64();
+            
+            if (mouseMsg == WM_LBUTTONUP)
+            {
+                _dispatcher.TryEnqueue(() => ShowCommandBox());
+            }
+            else if (mouseMsg == WM_RBUTTONUP)
+            {
+                _dispatcher.TryEnqueue(() => ShowContextMenu());
+            }
+            return IntPtr.Zero;
+        }
+
+        return DefWindowProc(hWnd, msg, wParam, lParam);
+    }
+
+    private void ShowCommandBox()
+    {
+        var app = App.Current as App;
+        app?.GetOrCreateWindow("commandBox", () => new CommandBoxWindow(_state!));
+    }
+
+    /// <summary>The extra stop key: silence speech, end listening and stop the session.</summary>
+    private void StopEverything()
+    {
+        _state?.StopListening();
+        _state?.StopSpeaking();
+        _state?.StopSession();
+    }
+
+    /// <summary>
+    /// Holding the talk key is the whole gesture, and a hotkey only reports the
+    /// press, so the release is watched on the key itself.
+    /// </summary>
+    private void BeginTalk()
+    {
+        _state?.StartListening();
+
+        if (_talkKey == 0)
+        {
+            return;
+        }
+
+        _talkTimer ??= _dispatcher.CreateTimer();
+        _talkTimer.Interval = TimeSpan.FromMilliseconds(50);
+        _talkTimer.Tick -= OnTalkTick;
+        _talkTimer.Tick += OnTalkTick;
+        _talkTimer.Start();
+    }
+
+    private void OnTalkTick(DispatcherQueueTimer sender, object args)
+    {
+        if ((GetAsyncKeyState(_talkKey) & 0x8000) != 0)
+        {
+            return;
+        }
+
+        sender.Stop();
+        _state?.StopListening();
+    }
+
+    private void ShowContextMenu()
+    {
+        // Get cursor position
+        GetCursorPos(out POINT pt);
+        
+        // Create a popup menu
+        var menu = CreatePopupMenu();
+        
+        // Add menu items
+        AppendMenu(menu, MF_STRING, 1001, "Open VoxClick");
+        AppendMenu(menu, MF_SEPARATOR, 0, null);
+        AppendMenu(menu, MF_STRING, 1002, "Settings...");
+        AppendMenu(menu, MF_SEPARATOR, 0, null);
+        AppendMenu(menu, MF_STRING, 1003, "Quit VoxClick");
+
+        // Show menu and take the choice from the return value
+        SetForegroundWindow(_hWnd);
+        var command = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN | TPM_LEFTALIGN, pt.x, pt.y, 0, _hWnd, IntPtr.Zero);
+        DestroyMenu(menu);
+
+        switch (command)
+        {
+            case 1001:
+                ShowCommandBox();
+                break;
+            case 1002:
+                ShowSettings();
+                break;
+            case 1003:
+                Quit();
+                break;
+        }
+    }
+
+    private void ShowSettings()
+    {
+        var app = App.Current as App;
+        app?.GetOrCreateWindow("settings", () => new SettingsWindow(_state!));
+    }
+
+    private void Quit()
+    {
+        _state?.Shutdown();
+        Microsoft.UI.Xaml.Application.Current.Exit();
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+
+        if (_hWnd != IntPtr.Zero)
+        {
+            _talkTimer?.Stop();
+            UnregisterShortcuts();
+
+            var nid = new NOTIFYICONDATA
+            {
+                cbSize = (uint)Marshal.SizeOf<NOTIFYICONDATA>(),
+                hWnd = _hWnd,
+                uID = _trayIconId
+            };
+            Shell_NotifyIcon(NIM_DELETE, ref nid);
+            
+            DestroyWindow(_hWnd);
+            _hWnd = IntPtr.Zero;
+        }
+
+        _iconIdle?.Dispose();
+        _iconActive?.Dispose();
+        _iconError?.Dispose();
+
+        if (_wndProc != null)
+        {
+            UnregisterClass("FreefallTrayWindow", Process.GetCurrentProcess().Handle);
+        }
+    }
+
+    private Icon CreateIconFromResource(string name, bool active)
+    {
+        // Create a simple colored icon programmatically
+        var size = 16;
+        var bmp = new Bitmap(size, size);
+        using (var g = Graphics.FromImage(bmp))
+        {
+            g.Clear(Color.Transparent);
+            using (var pen = new Pen(active ? Color.FromArgb(255, 98, 0) : Color.Black, 1.5f))
+            using (var brush = new SolidBrush(active ? Color.FromArgb(255, 98, 0) : Color.Transparent))
+            {
+                var k = 14f / 28f;
+                var pts = new PointF[]
+                {
+                    new(2 + 3 * k, 2 + 3 * k),
+                    new(2 + 18.43f * k, 2 + 7.34f * k),
+                };
+                // Simple triangle-ish shape like macOS
+                g.DrawLines(pen, pts);
+                
+                if (active)
+                {
+                    g.FillEllipse(brush, 13, 13, 4, 4);
+                }
+            }
+        }
+        return Icon.FromHandle(bmp.GetHicon());
+    }
+
+    // Win32 imports
+    private delegate IntPtr WndProcDelegate(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct WNDCLASSEX
+    {
+        public uint cbSize;
+        public uint style;
+        public IntPtr lpfnWndProc;
+        public int cbClsExtra;
+        public int cbWndExtra;
+        public IntPtr hInstance;
+        public IntPtr hIcon;
+        public IntPtr hCursor;
+        public IntPtr hbrBackground;
+        public string? lpszMenuName;
+        public string lpszClassName;
+        public IntPtr hIconSm;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct NOTIFYICONDATA
+    {
+        public uint cbSize;
+        public IntPtr hWnd;
+        public uint uID;
+        public uint uFlags;
+        public uint uCallbackMessage;
+        public IntPtr hIcon;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)]
+        public string szTip;
+        public uint dwState;
+        public uint dwStateMask;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)]
+        public string szInfo;
+        public uint uTimeout;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 64)]
+        public string szInfoTitle;
+        public uint dwInfoFlags;
+        public Guid guidItem;
+        public IntPtr hBalloonIcon;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct POINT
+    {
+        public int x;
+        public int y;
+    }
+
+    [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern ushort RegisterClassEx([In] ref WNDCLASSEX lpwcx);
+
+    [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern IntPtr CreateWindowEx(
+        int dwExStyle,
+        string lpClassName,
+        string lpWindowName,
+        int dwStyle,
+        int x, int y, int nWidth, int nHeight,
+        IntPtr hWndParent,
+        IntPtr hMenu,
+        IntPtr hInstance,
+        IntPtr lpParam);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool DestroyWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern bool UnregisterClass(string lpClassName, IntPtr hInstance);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern IntPtr DefWindowProc(IntPtr hWnd, uint uMsg, IntPtr wParam, IntPtr lParam);
+
+    [DllImport("shell32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern bool Shell_NotifyIcon(uint dwMessage, [In] ref NOTIFYICONDATA lpdata);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr LoadCursor(IntPtr hInstance, IntPtr lpCursorName);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool UnregisterHotKey(IntPtr hWnd, int id);
+
+    [DllImport("user32.dll")]
+    private static extern short GetAsyncKeyState(int vKey);
+
+    [DllImport("user32.dll")]
+    private static extern bool GetCursorPos(out POINT lpPoint);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr CreatePopupMenu();
+
+    [DllImport("user32.dll")]
+    private static extern bool AppendMenu(IntPtr hMenu, uint uFlags, uint uIDNewItem, string? lpNewItem);
+
+    [DllImport("user32.dll")]
+    private static extern int TrackPopupMenu(IntPtr hMenu, uint uFlags, int x, int y, int nReserved, IntPtr hWnd, IntPtr prcRect);
+
+    [DllImport("user32.dll")]
+    private static extern bool DestroyMenu(IntPtr hMenu);
+
+    [DllImport("user32.dll")]
+    private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+    private const uint MF_STRING = 0x00000000;
+    private const uint MF_SEPARATOR = 0x00000800;
+    private const uint TPM_RETURNCMD = 0x0100;
+    private const uint TPM_RIGHTBUTTON = 0x00000002;
+    private const uint TPM_BOTTOMALIGN = 0x00000020;
+    private const uint TPM_LEFTALIGN = 0x00000000;
+}

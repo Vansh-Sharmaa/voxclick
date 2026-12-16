@@ -1,0 +1,61 @@
+<!--
+  Freefall for Windows: the client binary, the GUI app, and the bundled brain (a standalone
+  CPython with the brain and its pinned dependencies). WiX Toolset 5, built by
+  build-msi.ps1, which stages the files and passes the two variables below.
+  Per-machine install into Program Files; bin\ goes on PATH.
+-->
+
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package
+      Name="Freefall"
+      Manufacturer="Freefall"
+      Version="$(var.Version)"
+      UpgradeCode="8CE23E8A-4ACA-422D-93C7-FC73103F1D20"
+      Scope="perMachine"
+      Compressed="yes">
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Freefall is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="Freefall" />
+    </StandardDirectory>
+
+    <!-- Everything build-msi.ps1 staged: bin\, brain\, freefall-brain.cmd, LICENSE, gui\ -->
+    <ComponentGroup Id="Staged" Directory="INSTALLFOLDER">
+      <Files Include="$(var.StageDir)\**" />
+    </ComponentGroup>
+
+    <!-- Start Menu shortcuts -->
+    <DirectoryRef Id="ProgramMenuFolder">
+      <Directory Id="FreefallStartMenu" Name="Freefall" />
+    </DirectoryRef>
+
+    <ComponentGroup Id="Shortcuts" Directory="FreefallStartMenu">
+      <Component Id="GuiShortcut" Guid="A1B2C3D4-E5F6-7890-ABCD-EF1234567890">
+        <Shortcut Id="FreefallGui" Name="Freefall" Description="Freefall Voice &amp; Screen Agent" Target="[INSTALLFOLDER]gui\Freefall.exe" WorkingDirectory="INSTALLFOLDER" />
+        <RemoveFolder Id="FreefallStartMenu" On="uninstall" />
+        <RegistryValue Root="HKCU" Key="Software\Freefall" Name="installed" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+      <Component Id="CliShortcut" Guid="B2C3D4E5-F6A7-8901-BCDE-F23456789012">
+        <Shortcut Id="FreefallCli" Name="Freefall CLI" Description="Freefall Command Line Interface" Target="[INSTALLFOLDER]bin\freefall-windows.exe" WorkingDirectory="INSTALLFOLDER" />
+      </Component>
+      <Component Id="BrainShortcut" Guid="C3D4E5F6-A7B8-9012-CDEF-345678901234">
+        <Shortcut Id="FreefallBrain" Name="Freefall Brain" Description="Start the Freefall brain server" Target="[INSTALLFOLDER]freefall-brain.cmd" WorkingDirectory="INSTALLFOLDER" />
+      </Component>
+    </ComponentGroup>
+
+    <Component Id="PathEntry" Directory="INSTALLFOLDER" Guid="5B0D6E43-2C55-4B7A-9E0E-4C1E8F0B9A21">
+      <Environment Id="FreefallPath" Name="PATH" Value="[INSTALLFOLDER]bin" Permanent="no" Part="last" Action="set" System="yes" />
+    </Component>
+
+    <Feature Id="Main" Title="Freefall" Level="1">
+      <ComponentGroupRef Id="Staged" />
+      <ComponentRef Id="PathEntry" />
+      <ComponentGroupRef Id="Shortcuts" />
+    </Feature>
+
+    <!-- UI -->
+    <UIRef Id="WixUI_Minimal" />
+    <UIRef Id="WixUI_ErrorProgressText" />
+  </Package>
+</Wix>

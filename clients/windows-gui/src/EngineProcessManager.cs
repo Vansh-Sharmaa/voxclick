@@ -1,0 +1,376 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace Freefall.Windows;
+
+/// <summary>
+/// Launches freefall-windows.exe --serve as a child process and waits for the
+/// handshake file it writes. The engine tries %LOCALAPPDATA%\Freefall, %TEMP%
+/// and finally its own directory; all three are checked here.
+/// </summary>
+public sealed class EngineProcessManager : IDisposable
+{
+    private const string EngineFileName = "freefall-windows.exe";
+    private static readonly TimeSpan StartupTimeout = TimeSpan.FromSeconds(20);
+    private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(100);
+    private const int TailLines = 12;
+
+    private readonly object _lock = new();
+    private readonly List<string> _stderrTail = new();
+    private Process? _process;
+    private bool _disposed;
+
+    public EngineProcessManager()
+    {
+        // The child must not outlive the GUI even when the process is killed.
+        AppDomain.CurrentDomain.ProcessExit += (_, _) => Stop();
+    }
+
+    public bool IsRunning
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _process is { HasExited: false };
+            }
+        }
+    }
+
+    public static string[] HandshakePaths()
+    {
+        var paths = new List<string>();
+        foreach (var root in new[]
+                 {
+                     Environment.GetEnvironmentVariable("LOCALAPPDATA"),
+                     Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)
+                 })
+        {
+            if (!string.IsNullOrWhiteSpace(root))
+            {
+                paths.Add(Path.Combine(root, "Freefall", "engine.json"));
+            }
+        }
+
+        // The engine falls back to %TEMP%\Freefall when there is no local app
+        // data directory.
+        var temp = Path.GetTempPath();
+        if (!string.IsNullOrEmpty(temp))
+        {
+            paths.Add(Path.Combine(temp, "Freefall", "engine.json"));
+        }
+
+        // Last resort in the engine (clients/core/src/serve.rs): a directory
+        // that can deny both user-data and temp still lets it write beside its
+        // own executable. Check the same place so a handshake is never missed.
+        var binary = LocateBinary();
+        if (binary != null)
+        {
+            var besideBinary = Path.Combine(Path.GetDirectoryName(binary) ?? "", "engine.json");
+            if (!paths.Contains(besideBinary))
+            {
+                paths.Add(besideBinary);
+            }
+        }
+
+        return paths.ToArray();
+    }
+
+    /// <summary>
+    /// FREEFALL_ENGINE, then ..\bin next to the GUI exe (the MSI layout), then
+    /// clients\target\release and clients\target\debug under the repo root.
+    /// </summary>
+    public static string? LocateBinary()
+    {
+        var fromEnvironment = Environment.GetEnvironmentVariable("FREEFALL_ENGINE");
+        if (!string.IsNullOrWhiteSpace(fromEnvironment) && File.Exists(fromEnvironment))
+        {
+            return Path.GetFullPath(fromEnvironment);
+        }
+
+        var baseDirectory = AppContext.BaseDirectory;
+        var packaged = Path.GetFullPath(Path.Combine(baseDirectory, "..", "bin", EngineFileName));
+        if (File.Exists(packaged))
+        {
+            return packaged;
+        }
+
+        var repoRoot = FindRepoRoot(baseDirectory);
+        if (repoRoot != null)
+        {
+            foreach (var profile in new[] { "release", "debug" })
+            {
+                var candidate = Path.Combine(repoRoot, "clients", "target", profile, EngineFileName);
+                if (File.Exists(candidate))
+                {
+                    return candidate;
+                }
+            }
+        }
+
+        return null;
+    }
+
+    private static string? FindRepoRoot(string start)
+    {
+        var directory = new DirectoryInfo(start);
+        while (directory != null)
+        {
+            if (Directory.Exists(Path.Combine(directory.FullName, "clients", "windows-gui")))
+            {
+                return directory.FullName;
+            }
+
+            directory = directory.Parent;
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Reuses a live child when one is already serving, otherwise starts one
+    /// and waits for its handshake file.
+    /// </summary>
+    public async Task<EngineEndpoint> StartAsync(CancellationToken cancellationToken = default)
+    {
+        lock (_lock)
+        {
+            if (_process is { HasExited: false })
+            {
+                var running = ReadHandshake(_process.Id);
+                if (running != null)
+                {
+                    return running;
+                }
+            }
+        }
+
+        var binary = LocateBinary()
+            ?? throw new FileNotFoundException(
+                $"{EngineFileName} was not found. Set FREEFALL_ENGINE to its path, or build it with cargo.");
+
+        // A handshake file left by an engine that is gone would make us wait on
+        // a port nobody listens on.
+        DeleteHandshake();
+
+        var startInfo = new ProcessStartInfo
+        {
+            FileName = binary,
+            Arguments = "--serve",
+            WorkingDirectory = Path.GetDirectoryName(binary) ?? Environment.CurrentDirectory,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true
+        };
+
+        var process = new Process { StartInfo = startInfo, EnableRaisingEvents = true };
+        process.OutputDataReceived += (_, e) =>
+        {
+            if (!string.IsNullOrEmpty(e.Data))
+            {
+                Debug.WriteLine($"[engine] {e.Data}");
+            }
+        };
+        process.ErrorDataReceived += (_, e) =>
+        {
+            if (string.IsNullOrEmpty(e.Data))
+            {
+                return;
+            }
+
+            Debug.WriteLine($"[engine stderr] {e.Data}");
+            lock (_lock)
+            {
+                _stderrTail.Add(e.Data);
+                if (_stderrTail.Count > TailLines)
+                {
+                    _stderrTail.RemoveAt(0);
+                }
+            }
+        };
+
+        process.Start();
+        process.BeginOutputReadLine();
+        process.BeginErrorReadLine();
+
+        lock (_lock)
+        {
+            _process = process;
+        }
+
+        var deadline = DateTime.UtcNow + StartupTimeout;
+        while (DateTime.UtcNow < deadline)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            if (process.HasExited)
+            {
+                // HasExited flips before the async ErrorDataReceived callbacks have
+                // necessarily run. Wait for the process to finish flushing those
+                // pipes, otherwise the reason it died is lost and all we can say
+                // is "no output captured" -- which hides the actual failure.
+                try { process.WaitForExit(TimeSpan.FromSeconds(1)); } catch { }
+                await Task.Delay(100, cancellationToken);
+                throw new InvalidOperationException(
+                    $"The engine exited with code {process.ExitCode} before it was ready. {StderrTail()}");
+            }
+
+            var endpoint = ReadHandshake(process.Id);
+            if (endpoint != null)
+            {
+                return endpoint;
+            }
+
+            await Task.Delay(PollInterval, cancellationToken);
+        }
+
+        throw new TimeoutException(
+            $"The engine did not write engine.json within {StartupTimeout.TotalSeconds:0} seconds. {StderrTail()}");
+    }
+
+    /// <summary>The handshake of the running child, or null when it is not serving.</summary>
+    public EngineEndpoint? TryGetHandshake()
+    {
+        lock (_lock)
+        {
+            return _process is { HasExited: false } ? ReadHandshake(_process.Id) : null;
+        }
+    }
+
+    private static EngineEndpoint? ReadHandshake(int expectedPid)
+    {
+        foreach (var path in HandshakePaths())
+        {
+            try
+            {
+                if (!File.Exists(path))
+                {
+                    continue;
+                }
+
+                using var document = JsonDocument.Parse(File.ReadAllText(path));
+                var root = document.RootElement;
+                if (root.ValueKind != JsonValueKind.Object)
+                {
+                    continue;
+                }
+
+                var port = root.TryGetProperty("port", out var portValue) && portValue.TryGetInt32(out var parsedPort)
+                    ? parsedPort
+                    : 0;
+                var token = root.TryGetProperty("token", out var tokenValue) && tokenValue.ValueKind == JsonValueKind.String
+                    ? tokenValue.GetString()
+                    : null;
+                var pid = root.TryGetProperty("pid", out var pidValue) && pidValue.TryGetInt32(out var parsedPid)
+                    ? parsedPid
+                    : 0;
+
+                if (port <= 0 || string.IsNullOrEmpty(token))
+                {
+                    continue;
+                }
+
+                // Only ever trust a handshake written by the process we started.
+                if (pid != expectedPid)
+                {
+                    continue;
+                }
+
+                return new EngineEndpoint(port, token!, pid);
+            }
+            catch (IOException)
+            {
+                // Being written; the next poll reads it whole.
+            }
+            catch (JsonException)
+            {
+            }
+            catch (UnauthorizedAccessException)
+            {
+            }
+        }
+
+        return null;
+    }
+
+    private static void DeleteHandshake()
+    {
+        foreach (var path in HandshakePaths())
+        {
+            try
+            {
+                if (File.Exists(path))
+                {
+                    File.Delete(path);
+                }
+            }
+            catch (IOException)
+            {
+            }
+            catch (UnauthorizedAccessException)
+            {
+            }
+        }
+    }
+
+    private string StderrTail()
+    {
+        lock (_lock)
+        {
+            return _stderrTail.Count == 0 ? "No engine output was captured." : string.Join(" | ", _stderrTail);
+        }
+    }
+
+    public void Stop()
+    {
+        Process? process;
+        lock (_lock)
+        {
+            process = _process;
+            _process = null;
+        }
+
+        if (process == null)
+        {
+            return;
+        }
+
+        try
+        {
+            if (!process.HasExited)
+            {
+                process.Kill(true);
+                process.WaitForExit(3000);
+            }
+        }
+        catch (InvalidOperationException)
+        {
+        }
+        catch (System.ComponentModel.Win32Exception)
+        {
+        }
+        finally
+        {
+            process.Dispose();
+            // The engine deletes its own handshake on a clean exit; a kill does not.
+            DeleteHandshake();
+        }
+    }
+
+    public void Dispose()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _disposed = true;
+        Stop();
+    }
+}

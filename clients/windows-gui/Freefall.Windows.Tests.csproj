@@ -1,0 +1,58 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net9.0-windows10.0.22621.0</TargetFramework>
+    <TargetPlatformMinVersion>10.0.22621.0</TargetPlatformMinVersion>
+    <Platforms>x64</Platforms>
+    <RuntimeIdentifiers>win-x64</RuntimeIdentifiers>
+    <IsPackable>false</IsPackable>
+    <UseWinUI>true</UseWinUI>
+    <!-- Expanding the app's .pri needs the Visual Studio AppxPackage tasks, which
+         the .NET SDK does not ship; the tests do not use XAML resources. -->
+    <AppxGeneratePriEnabled>false</AppxGeneratePriEnabled>
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+    <!-- This project lives beside the app project, so the default globs would
+         compile the app's App.xaml and App.xaml.cs here: that adds a second
+         entry point (the XAML-generated Main) and reaches internal types the
+         test assembly cannot see. Only Tests/ is compiled. -->
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <EnableDefaultApplicationDefinition>false</EnableDefaultApplicationDefinition>
+    <EnableDefaultPageItems>false</EnableDefaultPageItems>
+    <EnableDefaultNoneItems>false</EnableDefaultNoneItems>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="Tests/**/*.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The app project brings WindowsAppSDK in transitively, and its MrtCore
+         targets need the Visual Studio AppxPackage tasks, which the .NET SDK
+         does not ship. The tests use no XAML, so those build assets are left
+         out; without this the test project cannot build outside Visual Studio. -->
+    <PackageReference Include="Microsoft.WindowsAppSDK" Version="1.7.260114001" ExcludeAssets="build;buildTransitive" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.10.0" />
+    <PackageReference Include="xunit" Version="2.9.0" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" />
+    <PackageReference Include="FluentAssertions" Version="6.12.0" />
+    <PackageReference Include="Moq" Version="4.20.70" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Remove="src/**" />
+    <None Remove="src/**" />
+    <ApplicationDefinition Remove="src/**" />
+    <Page Remove="src/**" />
+    <Compile Remove="Assets/**" />
+    <None Remove="Assets/**" />
+    <Compile Remove="obj/**" />
+    <None Remove="obj/**" />
+    <ApplicationDefinition Remove="obj/**" />
+    <Page Remove="obj/**" />
+    <Compile Remove="bin/**" />
+    <None Remove="bin/**" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="Freefall.Windows.csproj" />
+  </ItemGroup>
+</Project>

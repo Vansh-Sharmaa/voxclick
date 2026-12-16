@@ -1,0 +1,290 @@
+using Freefall.Windows;
+using Freefall.Windows.UI;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.UI.Dispatching;
+using Microsoft.UI.Xaml;
+using System;
+using System.Diagnostics;
+using System.Linq;
+
+namespace Freefall.Windows;
+
+internal sealed class Program
+{
+    [STAThread]
+    static int Main(string[] args)
+    {
+        StartupLog.Write("main");
+        try
+        {
+            // A hand-written entry point replaces the one the XAML compiler generates,
+            // and that one also sets up the WinRT wrappers every XAML type needs.
+            WinRT.ComWrappersSupport.InitializeComWrappers();
+        }
+        catch (Exception ex)
+        {
+            StartupLog.Write("main:comwrappers", ex);
+            return 1;
+        }
+
+        // Ensure single instance
+        using var mutex = new System.Threading.Mutex(true, "Global\\Freefall-SingleInstance", out bool createdNew);
+        if (!createdNew)
+        {
+            // Another instance is running - bring it to foreground
+            BringExistingInstanceToForeground();
+            return 0;
+        }
+
+        try
+        {
+            // Parse command line arguments
+            var parsedArgs = CommandLineParser.Parse(args);
+
+            if (parsedArgs.ShowHelp)
+            {
+                PrintHelp();
+                return 0;
+            }
+
+            if (parsedArgs.RunSelfTest)
+            {
+                Console.Error.WriteLine("--self-test is not implemented on Windows yet.");
+                return 2;
+            }
+
+            // Run the app
+            var builder = Host.CreateApplicationBuilder(args);
+
+            // AppState and the window managers need a real DispatcherQueue, and
+            // GetForCurrentThread returns null until Application.Start runs, so
+            // everything that touches the UI is resolved inside its callback.
+            DispatcherQueue? uiDispatcher = null;
+
+            builder.Services.AddSingleton<SettingsManager>();
+            builder.Services.AddSingleton<BrainProcessManager>();
+            builder.Services.AddSingleton<EngineProcessManager>();
+            builder.Services.AddSingleton(sp => new AppState(
+                uiDispatcher ?? throw new InvalidOperationException("AppState was resolved before the UI dispatcher existed."),
+                sp.GetRequiredService<SettingsManager>(),
+                sp.GetRequiredService<BrainProcessManager>(),
+                sp.GetRequiredService<EngineProcessManager>()));
+            builder.Services.AddSingleton<SystemTrayManager>();
+            builder.Services.AddSingleton<OverlayManager>();
+            builder.Services.AddSingleton<OnboardingManager>();
+
+            using var host = builder.Build();
+
+            AppState? appState = null;
+
+            // Run the message loop
+            Application.Start((p) =>
+            {
+                // A windowed app has no console, and an exception in here is
+                // stowed by XAML, so the file is the only place it can be read.
+                var step = "dispatcher";
+                var skip = (Environment.GetEnvironmentVariable("FREEFALL_SKIP") ?? string.Empty)
+                    .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                try
+                {
+                    uiDispatcher = DispatcherQueue.GetForCurrentThread()
+                        ?? throw new InvalidOperationException("No dispatcher on the application thread.");
+                    System.Threading.SynchronizationContext.SetSynchronizationContext(
+                        new DispatcherQueueSynchronizationContext(uiDispatcher));
+
+                    step = "app";
+                    StartupLog.Write(step);
+                    var app = new App();
+                    app.Initialize(host.Services);
+
+                    step = "state";
+                    StartupLog.Write(step);
+                    appState = host.Services.GetRequiredService<AppState>();
+                    appState.Initialize(parsedArgs);
+
+                    step = "tray";
+                    StartupLog.Write(step);
+                    if (!skip.Contains("tray"))
+                    {
+                        var trayManager = host.Services.GetRequiredService<SystemTrayManager>();
+                        trayManager.Initialize(appState);
+                        appState.Notice += trayManager.ShowBalloon;
+                        appState.ConfirmRequested += (id, summary, countdown) =>
+                            ConfirmWindow.Show(appState, id, summary, countdown);
+                    }
+
+                    step = "overlay";
+                    StartupLog.Write(step);
+                    if (!skip.Contains("overlay"))
+                    {
+                        var overlayManager = host.Services.GetRequiredService<OverlayManager>();
+                        overlayManager.Initialize(appState);
+                        appState.AttachOverlay(overlayManager);
+                    }
+
+                    step = "onboarding";
+                    StartupLog.Write(step);
+                    if (!skip.Contains("onboarding"))
+                    {
+                        var onboarding = host.Services.GetRequiredService<OnboardingManager>();
+                        onboarding.Initialize(appState);
+                        onboarding.ShowIfNeeded();
+                    }
+
+                    step = "connect";
+                    StartupLog.Write(step);
+                    if (!skip.Contains("connect"))
+                    {
+                        appState.Connect();
+                    }
+
+                    step = "running";
+                    StartupLog.Write(step);
+                }
+                catch (Exception ex)
+                {
+                    StartupLog.Write(step, ex);
+                    throw;
+                }
+            });
+
+            // Application.Start returned, so the app is quitting.
+            appState?.Shutdown();
+
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"Fatal error: {ex}");
+            return 1;
+        }
+    }
+
+    private static void BringExistingInstanceToForeground()
+    {
+        // Find existing Freefall window and activate it
+        var processes = Process.GetProcessesByName("Freefall");
+        foreach (var proc in processes)
+        {
+            if (proc.Id != Process.GetCurrentProcess().Id)
+            {
+                try
+                {
+                    // Try to find the window and show it
+                    IntPtr hWnd = proc.MainWindowHandle;
+                    if (hWnd != IntPtr.Zero)
+                    {
+                        ShowWindow(hWnd, SW_RESTORE);
+                        SetForegroundWindow(hWnd);
+                    }
+                }
+                catch
+                {
+                    // Ignore
+                }
+            }
+        }
+    }
+
+    private static void PrintHelp()
+    {
+        Console.WriteLine("Freefall for Windows - Voice and screen agent");
+        Console.WriteLine();
+        Console.WriteLine("Usage: Freefall [options]");
+        Console.WriteLine();
+        Console.WriteLine("Options:");
+        Console.WriteLine("  --help              Show this help");
+        Console.WriteLine("  --self-test <dir>   Run self-test (internal)");
+        Console.WriteLine();
+        Console.WriteLine("The app runs in the system tray. Click the tray icon to open the command box.");
+        Console.WriteLine("Hold the talk shortcut (default: Ctrl+Space) to speak a command.");
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+    private const int SW_RESTORE = 9;
+}
+
+/// <summary>
+/// Where a failure that has no console goes: the app runs from the tray, so a
+/// startup or UI exception is only visible if it is written down.
+/// </summary>
+internal static class StartupLog
+{
+    public static void Write(string step, Exception? ex = null)
+    {
+        var line = ex is null
+            ? $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} reached {step}\n"
+            : $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} failed at {step}\n{Describe(ex)}\n";
+
+        // Beside the executable is the fallback, because a locked-down machine
+        // can deny the profile directory and then there is nowhere else to look.
+        try { Append(AppPaths.DataDirectory, line); return; }
+        catch { }
+        try { Append(AppContext.BaseDirectory, line); }
+        catch { }
+    }
+
+    /// <summary>Text that is not a failure by itself, such as what a child process printed.</summary>
+    public static void Note(string step, string text)
+    {
+        var line = $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} {step}\n{text}\n";
+
+        try { Append(AppPaths.DataDirectory, line); return; }
+        catch { }
+        try { Append(AppContext.BaseDirectory, line); }
+        catch { }
+    }
+
+    private static string Describe(Exception ex)
+    {
+        var text = new System.Text.StringBuilder();
+        for (var current = ex; current is not null; current = current.InnerException)
+        {
+            text.AppendLine($"{current.GetType().FullName}: {current.Message}");
+            text.AppendLine(current.StackTrace ?? "(no stack)");
+            text.AppendLine();
+        }
+        return text.ToString();
+    }
+
+    private static void Append(string dir, string line)
+    {
+        System.IO.Directory.CreateDirectory(dir);
+        System.IO.File.AppendAllText(System.IO.Path.Combine(dir, "startup-error.log"), line);
+    }
+}
+
+public class CommandLineParser
+{    public bool ShowHelp { get; private set; }
+    public bool RunSelfTest { get; private set; }
+    public string? SelfTestPath { get; private set; }
+
+    public static CommandLineParser Parse(string[] args)
+    {
+        var parser = new CommandLineParser();
+        for (int i = 0; i < args.Length; i++)
+        {
+            switch (args[i])
+            {
+                case "--help":
+                case "-h":
+                    parser.ShowHelp = true;
+                    break;
+                case "--self-test":
+                    parser.RunSelfTest = true;
+                    if (i + 1 < args.Length)
+                    {
+                        parser.SelfTestPath = args[++i];
+                    }
+                    break;
+            }
+        }
+        return parser;
+    }
+}

@@ -1,0 +1,268 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Threading.Tasks;
+
+namespace Freefall.Windows;
+
+/// <summary>
+/// Starts the Python brain as a child process and waits until it listens.
+///
+/// What it used to get wrong: the exit handler cleared the process field, so a
+/// brain that died at once (wrong Python, missing module, port taken) was never
+/// seen as dead and the wait ended in a bare "did not start within 30 seconds"
+/// with the brain's own message thrown away. The process is now watched
+/// directly and the last lines it printed are part of every failure.
+/// </summary>
+public sealed class BrainProcessManager : IDisposable
+{
+    private static readonly TimeSpan ReadyTimeout = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(250);
+    private const int TailLines = 40;
+    private const int MessageLines = 8;
+
+    private readonly object _lock = new();
+    private readonly List<string> _output = new();
+    private AppState? _state;
+    private Process? _brainProcess;
+    private bool _disposed = false;
+
+    public void Initialize(AppState state)
+    {
+        _state = state;
+    }
+
+    public async Task EnsureRunningAsync()
+    {
+        if (_state == null) return;
+
+        lock (_lock)
+        {
+            if (_brainProcess is { HasExited: false })
+            {
+                return; // Already running
+            }
+        }
+
+        if (!_state.AutoStartBrain)
+        {
+            return; // User will start brain manually
+        }
+
+        await StartBrainAsync();
+    }
+
+    private async Task StartBrainAsync()
+    {
+        var (host, port) = BrainEndpoint(_state!.BrainUrl);
+
+        // A brain already listening is the one the session will use; a second
+        // one would only fight over the port.
+        if (await CanConnectAsync(host, port))
+        {
+            return;
+        }
+
+        var runtime = BrainRuntime.Resolve()
+            ?? throw new InvalidOperationException(BrainRuntime.NotFoundMessage());
+
+        var psi = new ProcessStartInfo
+        {
+            FileName = runtime.Python,
+            Arguments = runtime.Arguments(host, port, _state.ProviderSpec),
+            WorkingDirectory = runtime.WorkingDirectory,
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            CreateNoWindow = true
+        };
+
+        if (runtime.ModuleRoot != null)
+        {
+            psi.EnvironmentVariables["PYTHONPATH"] = runtime.ModuleRoot;
+        }
+        psi.EnvironmentVariables["FREEFALL_APP_KEYS"] = string.Join(",", _state.KeyAccountsForBrain);
+
+        // Add API keys from Credential Manager
+        foreach (var account in _state.KeyAccountsForBrain)
+        {
+            var key = CredentialManager.Read(account);
+            if (!string.IsNullOrEmpty(key))
+            {
+                psi.EnvironmentVariables[account] = key;
+            }
+        }
+
+        var process = new Process { StartInfo = psi, EnableRaisingEvents = true };
+        process.OutputDataReceived += (_, e) =>
+        {
+            if (e.Data != null) Append(e.Data);
+        };
+        process.ErrorDataReceived += (_, e) =>
+        {
+            if (e.Data != null) Append(e.Data);
+        };
+
+        try
+        {
+            process.Start();
+            process.BeginOutputReadLine();
+            process.BeginErrorReadLine();
+        }
+        catch (Exception ex)
+        {
+            process.Dispose();
+            throw new InvalidOperationException(
+                $"The brain could not be started with {runtime.Python}: {ex.Message}", ex);
+        }
+
+        lock (_lock)
+        {
+            _brainProcess = process;
+        }
+
+        try
+        {
+            await WaitForBrainReadyAsync(process, host, port);
+        }
+        catch
+        {
+            // A windowed app has no console, so the brain's own words go where
+            // the rest of startup trouble goes.
+            StartupLog.Note("brain output", Tail(TailLines, "\n"));
+            throw;
+        }
+    }
+
+    private async Task WaitForBrainReadyAsync(Process process, string host, int port)
+    {
+        var deadline = DateTime.UtcNow + ReadyTimeout;
+
+        while (DateTime.UtcNow < deadline)
+        {
+            if (process.HasExited)
+            {
+                throw new InvalidOperationException(
+                    $"The brain exited with code {process.ExitCode} before it was ready. {Tail(MessageLines, " | ")}");
+            }
+
+            if (await CanConnectAsync(host, port))
+            {
+                return;
+            }
+
+            await Task.Delay(PollInterval);
+        }
+
+        throw new TimeoutException(
+            $"The brain did not listen on {host}:{port} within {ReadyTimeout.TotalSeconds:0} seconds. "
+            + Tail(MessageLines, " | "));
+    }
+
+    /// <summary>The brain speaks WebSocket only, so readiness is the port answering.</summary>
+    private static async Task<bool> CanConnectAsync(string host, int port)
+    {
+        try
+        {
+            using var client = new System.Net.Sockets.TcpClient();
+            await client.ConnectAsync(host, port);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static (string Host, int Port) BrainEndpoint(string brainUrl)
+    {
+        try
+        {
+            var uri = new Uri(BrainLaunch.SessionUrl(brainUrl));
+            return (uri.Host.Equals("localhost", StringComparison.OrdinalIgnoreCase) ? "127.0.0.1" : uri.Host, uri.Port);
+        }
+        catch
+        {
+            return ("127.0.0.1", 8765);
+        }
+    }
+
+    private void Append(string line)
+    {
+        lock (_lock)
+        {
+            _output.Add(line);
+            if (_output.Count > TailLines)
+            {
+                _output.RemoveAt(0);
+            }
+        }
+    }
+
+    /// <summary>The last lines the brain printed, newest last.</summary>
+    private string Tail(int lines, string separator)
+    {
+        lock (_lock)
+        {
+            if (_output.Count == 0)
+            {
+                return "The brain printed nothing.";
+            }
+
+            var start = Math.Max(0, _output.Count - lines);
+            return string.Join(separator, _output.GetRange(start, _output.Count - start));
+        }
+    }
+
+    public void Stop()
+    {
+        Process? process;
+        lock (_lock)
+        {
+            process = _brainProcess;
+            _brainProcess = null;
+        }
+
+        if (process == null)
+        {
+            return;
+        }
+
+        try
+        {
+            if (!process.HasExited)
+            {
+                process.Kill(true);
+                process.WaitForExit(3000);
+            }
+        }
+        catch (InvalidOperationException)
+        {
+        }
+        catch (System.ComponentModel.Win32Exception)
+        {
+        }
+        finally
+        {
+            process.Dispose();
+        }
+    }
+
+    public bool IsRunning
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _brainProcess is { HasExited: false };
+            }
+        }
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        Stop();
+    }
+}
