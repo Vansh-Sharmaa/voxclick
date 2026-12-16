@@ -12,8 +12,8 @@ namespace Freefall.Windows.UI;
 
 public sealed partial class CommandBoxWindow : Window
 {
-    private const int WindowWidth = 420;
-    private const int WindowHeight = 380;
+    private const int WindowWidth = 640;
+    private const int WindowHeight = 320;
 
     private readonly AppState _state;
     private TextBox _inputBox = null!;
