@@ -724,7 +724,7 @@ public sealed class AppState : INotifyPropertyChanged
             return;
         }
 
-        if (TryHandleWorkflow(trimmed) || TryLaunchSimpleApp(trimmed) || TryRunLocalShortcut(trimmed))
+        if (TryHandleWorkflow(trimmed) || TryHandleOfficeChart(trimmed) || TryLaunchSimpleApp(trimmed) || TryRunLocalShortcut(trimmed))
         {
             Label = BuddyState.Done;
             OnPropertyChanged(nameof(SendingText));
@@ -891,6 +891,40 @@ public sealed class AppState : INotifyPropertyChanged
         }
 
         return false;
+    }
+
+    private static bool TryHandleOfficeChart(string text)
+    {
+        var key = text.Trim().ToLowerInvariant();
+        string? psBody = key switch
+        {
+            "chart column" => "$c.ChartType = 51",
+            "chart bar" => "$c.ChartType = 57",
+            "chart line" => "$c.ChartType = 4",
+            "chart pie" => "$c.ChartType = 5",
+            "chart legend right" => "$c.HasLegend = $true; $c.Legend.Position = -4152",
+            "chart legend bottom" => "$c.HasLegend = $true; $c.Legend.Position = -4107",
+            "chart hide legend" => "$c.HasLegend = $false",
+            _ => null
+        };
+        if (psBody == null) return false;
+
+        try
+        {
+            var script = $"$e = [Runtime.InteropServices.Marshal]::GetActiveObject('Excel.Application'); $c = $e.ActiveChart; if ($c) {{ {psBody} }}";
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = "powershell.exe",
+                Arguments = $"-NoProfile -Command \"{script}\"",
+                CreateNoWindow = true,
+                UseShellExecute = false
+            });
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     private static bool TryLaunchSimpleApp(string text)
