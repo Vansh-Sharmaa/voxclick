@@ -718,10 +718,21 @@ public sealed class AppState : INotifyPropertyChanged
     /// </summary>
     public void Ask(string text)
     {
-        var trimmed = (text ?? "").Trim();
+        var trimmed = CleanDictationText((text ?? "").Trim());
         if (trimmed.Length == 0)
         {
             return;
+        }
+
+        if (trimmed.StartsWith("type ", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.StartsWith("write ", StringComparison.OrdinalIgnoreCase))
+        {
+            var payload = trimmed.Substring(trimmed.IndexOf(' ') + 1).Trim();
+            if (!string.IsNullOrEmpty(payload))
+            {
+                _ = TypeViaClipboardAsync(payload);
+                return;
+            }
         }
 
         if (TryHandleWorkflow(trimmed) || TryHandleOfficeChart(trimmed) || TryLaunchSimpleApp(trimmed) || TryRunLocalShortcut(trimmed))
@@ -901,6 +912,63 @@ public sealed class AppState : INotifyPropertyChanged
         }
 
         return false;
+    }
+
+    private static string CleanDictationText(string input)
+    {
+        if (string.IsNullOrWhiteSpace(input)) return "";
+        var cleaned = System.Text.RegularExpressions.Regex.Replace(
+            input,
+            @"\b(um|uh|er|ah|basically|actually)\b",
+            "",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        return System.Text.RegularExpressions.Regex.Replace(cleaned, @"\s{2,}", " ").Trim();
+    }
+
+    private async Task TypeViaClipboardAsync(string text)
+    {
+        try
+        {
+            string? previous = null;
+            var tcs = new TaskCompletionSource<bool>();
+            _dispatcher.TryEnqueue(async () =>
+            {
+                try
+                {
+                    var view = global::Windows.ApplicationModel.DataTransfer.Clipboard.GetContent();
+                    if (view.Contains(global::Windows.ApplicationModel.DataTransfer.StandardDataFormats.Text))
+                        previous = await view.GetTextAsync();
+                }
+                catch { }
+
+                var pkg = new global::Windows.ApplicationModel.DataTransfer.DataPackage();
+                pkg.SetText(text);
+                global::Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(pkg);
+                tcs.TrySetResult(true);
+            });
+            await tcs.Task;
+            await Task.Delay(50);
+
+            SendChord(VK_CONTROL, (byte)'V');
+            await Task.Delay(120);
+
+            if (previous != null)
+            {
+                _dispatcher.TryEnqueue(() =>
+                {
+                    var restore = new global::Windows.ApplicationModel.DataTransfer.DataPackage();
+                    restore.SetText(previous);
+                    global::Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(restore);
+                });
+            }
+
+            _dispatcher.TryEnqueue(() =>
+            {
+                Label = BuddyState.Done;
+                OnPropertyChanged(nameof(SendingText));
+            });
+        }
+        catch { }
     }
 
     private bool TryRunLocalChain(string text)
