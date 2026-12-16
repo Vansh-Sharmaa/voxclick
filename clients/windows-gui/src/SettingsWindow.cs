@@ -51,6 +51,7 @@ public sealed partial class SettingsWindow : Window
             ("Preferences", "PreferencesSettings", Symbol.Setting),
             ("History", "HistorySettings", Symbol.Clock),
             ("App Notes", "AppNotesSettings", Symbol.Edit),
+            ("Practice", "PracticeSettings", Symbol.Play),
             ("General", "GeneralSettings", Symbol.Home),
             ("Models", "ModelsSettings", Symbol.Library),
             ("Voice", "VoiceSettings", Symbol.Microphone),
@@ -172,6 +173,7 @@ public sealed partial class SettingsWindow : Window
                 "PreferencesSettings" => new PreferencesSettingsPage(_state),
                 "HistorySettings" => new HistorySettingsPage(_state),
                 "AppNotesSettings" => new AppNotesSettingsPage(),
+                "PracticeSettings" => new PracticeSettingsPage(_state),
                 "GeneralSettings" => new GeneralSettingsPage(),
                 "ModelsSettings" => new ModelsSettingsPage(),
                 "VoiceSettings" => new VoiceSettingsPage(),
@@ -501,6 +503,64 @@ public sealed partial class PreferencesSettingsPage : Page
                 instructionsBox
             }
         });
+
+        scrollViewer.Content = stack;
+        Content = scrollViewer;
+    }
+}
+
+public sealed partial class PracticeSettingsPage : Page
+{
+    private readonly AppState _state;
+
+    public PracticeSettingsPage(AppState state)
+    {
+        _state = state;
+        InitializeComponent();
+    }
+
+    private void InitializeComponent()
+    {
+        var scrollViewer = new ScrollViewer
+        {
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            Padding = new Thickness(24)
+        };
+
+        var stack = new StackPanel { Spacing = 16 };
+        stack.Children.Add(new TextBlock
+        {
+            Text = "Interactive Practice Sandbox",
+            FontSize = 18,
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold
+        });
+        stack.Children.Add(new TextBlock
+        {
+            Text = "Test voice or typed commands safely here (try: \"click Test Button\", \"show numbers\", or \"click here\").",
+            Opacity = 0.75,
+            TextWrapping = TextWrapping.Wrap
+        });
+
+        var status = new TextBlock { Text = "Waiting for action...", FontSize = 13 };
+        var testBtn = new Button { Content = "Test Button" };
+        testBtn.Click += (_, _) => status.Text = "Test Button clicked!";
+
+        var toggle = new ToggleSwitch { Header = "Sample Switch" };
+        toggle.Toggled += (_, _) => status.Text = $"Sample Switch: {(toggle.IsOn ? "ON" : "OFF")}";
+
+        var sampleBox = new TextBox { PlaceholderText = "Sample input box..." };
+        var runDemoBtn = new Button
+        {
+            Content = "Run \"click Test Button\"",
+            Style = Application.Current.Resources["AccentButtonStyle"] as Style
+        };
+        runDemoBtn.Click += (_, _) => _state.Ask("click Test Button");
+
+        stack.Children.Add(testBtn);
+        stack.Children.Add(toggle);
+        stack.Children.Add(sampleBox);
+        stack.Children.Add(runDemoBtn);
+        stack.Children.Add(status);
 
         scrollViewer.Content = stack;
         Content = scrollViewer;
