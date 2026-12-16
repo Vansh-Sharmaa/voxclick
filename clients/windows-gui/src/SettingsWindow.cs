@@ -44,6 +44,8 @@ public sealed partial class SettingsWindow : Window
             CreateTabItem("Connection", "ConnectionSettings"),
             CreateTabItem("Permissions", "PermissionsSettings"),
             CreateTabItem("Preferences", "PreferencesSettings"),
+            CreateTabItem("History", "HistorySettings"),
+            CreateTabItem("App Notes", "AppNotesSettings"),
             CreateTabItem("General", "GeneralSettings"),
             CreateTabItem("Models", "ModelsSettings"),
             CreateTabItem("Voice", "VoiceSettings"),
@@ -156,6 +158,8 @@ public sealed partial class SettingsWindow : Window
                 "ConnectionSettings" => new ConnectionSettingsPage(_state),
                 "PermissionsSettings" => new PermissionsSettingsPage(_state),
                 "PreferencesSettings" => new PreferencesSettingsPage(_state),
+                "HistorySettings" => new HistorySettingsPage(_state),
+                "AppNotesSettings" => new AppNotesSettingsPage(),
                 "GeneralSettings" => new GeneralSettingsPage(),
                 "ModelsSettings" => new ModelsSettingsPage(),
                 "VoiceSettings" => new VoiceSettingsPage(),
@@ -486,6 +490,109 @@ public sealed partial class PreferencesSettingsPage : Page
             }
         });
 
+        scrollViewer.Content = stack;
+        Content = scrollViewer;
+    }
+}
+
+public sealed partial class HistorySettingsPage : Page
+{
+    private readonly AppState _state;
+
+    public HistorySettingsPage(AppState state)
+    {
+        _state = state;
+        InitializeComponent();
+    }
+
+    private void InitializeComponent()
+    {
+        var scrollViewer = new ScrollViewer
+        {
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            Padding = new Thickness(24)
+        };
+
+        var stack = new StackPanel { Spacing = 12 };
+        var searchBox = new TextBox { PlaceholderText = "Search command history..." };
+        var list = new StackPanel { Spacing = 6 };
+
+        void Render(string filter)
+        {
+            list.Children.Clear();
+            var items = _state.Tasks.Where(t =>
+                string.IsNullOrWhiteSpace(filter) ||
+                t.Title.Contains(filter, StringComparison.OrdinalIgnoreCase));
+            foreach (var t in items)
+            {
+                list.Children.Add(new TextBlock
+                {
+                    Text = $"{t.Title}  ({t.State} · {t.Mode} · {t.Duration:F0}s)",
+                    FontSize = 13,
+                    TextWrapping = TextWrapping.Wrap
+                });
+            }
+            if (list.Children.Count == 0)
+            {
+                list.Children.Add(new TextBlock { Text = "No matching history.", Opacity = 0.6 });
+            }
+        }
+
+        searchBox.TextChanged += (_, _) => Render(searchBox.Text);
+        Render("");
+
+        stack.Children.Add(searchBox);
+        stack.Children.Add(list);
+        scrollViewer.Content = stack;
+        Content = scrollViewer;
+    }
+}
+
+public sealed partial class AppNotesSettingsPage : Page
+{
+    private static string NotesPath => System.IO.Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "Freefall", "app_notes.txt");
+
+    public AppNotesSettingsPage()
+    {
+        InitializeComponent();
+    }
+
+    private void InitializeComponent()
+    {
+        var scrollViewer = new ScrollViewer
+        {
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            Padding = new Thickness(24)
+        };
+
+        var stack = new StackPanel { Spacing = 12 };
+        stack.Children.Add(new TextBlock
+        {
+            Text = "Per-App Notes & Context",
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold
+        });
+
+        var notesBox = new TextBox
+        {
+            AcceptsReturn = true,
+            TextWrapping = TextWrapping.Wrap,
+            Height = 240,
+            PlaceholderText = "Add notes for apps (e.g. Brave: always open YouTube in new tab)...",
+            Text = System.IO.File.Exists(NotesPath) ? System.IO.File.ReadAllText(NotesPath) : ""
+        };
+        notesBox.TextChanged += (_, _) =>
+        {
+            try
+            {
+                var dir = System.IO.Path.GetDirectoryName(NotesPath);
+                if (!string.IsNullOrEmpty(dir)) System.IO.Directory.CreateDirectory(dir);
+                System.IO.File.WriteAllText(NotesPath, notesBox.Text);
+            }
+            catch { }
+        };
+        stack.Children.Add(notesBox);
         scrollViewer.Content = stack;
         Content = scrollViewer;
     }
