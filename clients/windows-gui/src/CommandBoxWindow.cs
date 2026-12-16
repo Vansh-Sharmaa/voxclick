@@ -50,6 +50,7 @@ public sealed partial class CommandBoxWindow : Window
 
         _mainGrid = new Grid
         {
+            Background = new SolidColorBrush(Microsoft.UI.ColorHelper.FromArgb(255, 17, 19, 24)),
             Padding = new Thickness(14),
             RowDefinitions =
             {
@@ -352,10 +353,12 @@ public sealed partial class CommandBoxWindow : Window
         {
             var taskPanel = new Border
             {
-                Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
-                BorderBrush = new SolidColorBrush(Microsoft.UI.Colors.Gray),
-                BorderThickness = new Thickness(0, 0, 0, 1),
-                Padding = new Thickness(8, 6, 8, 6),
+                Background = new SolidColorBrush(Microsoft.UI.ColorHelper.FromArgb(255, 26, 29, 36)),
+                BorderBrush = new SolidColorBrush(Microsoft.UI.ColorHelper.FromArgb(255, 42, 47, 58)),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(10, 8, 10, 8),
+                Margin = new Thickness(0, 2, 0, 2),
                 Child = new StackPanel
                 {
                     Spacing = 2,
