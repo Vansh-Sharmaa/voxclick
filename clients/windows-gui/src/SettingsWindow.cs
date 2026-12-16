@@ -13,8 +13,8 @@ namespace Freefall.Windows.UI;
 
 public sealed partial class SettingsWindow : Window
 {
-    private const int WindowWidth = 640;
-    private const int WindowHeight = 520;
+    private const int WindowWidth = 760;
+    private const int WindowHeight = 560;
 
     private readonly AppState _state;
     private TabView _tabView = null!;
@@ -36,7 +36,7 @@ public sealed partial class SettingsWindow : Window
 
         _tabView = new TabView
         {
-            TabWidthMode = TabViewWidthMode.Equal,
+            TabWidthMode = TabViewWidthMode.SizeToContent,
             IsAddTabButtonVisible = false
         };
         foreach (var tab in new[]
