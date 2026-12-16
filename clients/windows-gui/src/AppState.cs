@@ -746,6 +746,22 @@ public sealed class AppState : INotifyPropertyChanged
             return;
         }
 
+        if (trimmed.Equals("click here", StringComparison.OrdinalIgnoreCase))
+        {
+            if (GetCursorPos(out var cur))
+            {
+                _ = ClickPointAsync(cur.X, cur.Y);
+                return;
+            }
+        }
+
+        if (trimmed.Equals("read screen", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.Equals("read window text", StringComparison.OrdinalIgnoreCase))
+        {
+            _ = ReadScreenTextAsync();
+            return;
+        }
+
         if (trimmed.StartsWith("click ", StringComparison.OrdinalIgnoreCase))
         {
             var label = trimmed.Substring(6).Trim().Trim('"', '\'');
@@ -911,6 +927,12 @@ public sealed class AppState : INotifyPropertyChanged
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     private static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
 
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct POINT { public int X; public int Y; }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool GetCursorPos(out POINT lpPoint);
+
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     private static extern bool SetCursorPos(int X, int Y);
 
@@ -977,6 +999,53 @@ public sealed class AppState : INotifyPropertyChanged
                     Label = BuddyState.Done;
                     OnPropertyChanged(nameof(SendingText));
                     RaiseNotice("Numbers ready", $"Indexed {_numberedTargets.Count} targets. Say \"click 1\"..\"click {_numberedTargets.Count}\".");
+                    (Microsoft.UI.Xaml.Application.Current as App)?.RestoreWindow("commandBox");
+                });
+            }
+        }
+        catch { }
+    }
+
+    private async Task ReadScreenTextAsync()
+    {
+        try
+        {
+            _dispatcher.TryEnqueue(() => (Microsoft.UI.Xaml.Application.Current as App)?.ParkWindow("commandBox"));
+            await Task.Delay(100);
+
+            var ocrEngine = global::Windows.Media.Ocr.OcrEngine.TryCreateFromUserProfileLanguages();
+            if (ocrEngine != null)
+            {
+                var bounds = Microsoft.UI.Windowing.DisplayArea.Primary?.OuterBounds
+                    ?? new global::Windows.Graphics.RectInt32(0, 0, 1920, 1080);
+
+                using var bmp = new System.Drawing.Bitmap(bounds.Width, bounds.Height);
+                using (var g = System.Drawing.Graphics.FromImage(bmp))
+                {
+                    g.CopyFromScreen(bounds.X, bounds.Y, 0, 0, new System.Drawing.Size(bounds.Width, bounds.Height));
+                }
+
+                using var ms = new System.IO.MemoryStream();
+                bmp.Save(ms, System.Drawing.Imaging.ImageFormat.Png);
+                ms.Position = 0;
+
+                var ras = new global::Windows.Storage.Streams.InMemoryRandomAccessStream();
+                await ms.CopyToAsync(ras.AsStreamForWrite());
+                ras.Seek(0);
+
+                var decoder = await global::Windows.Graphics.Imaging.BitmapDecoder.CreateAsync(ras);
+                using var softBmp = await decoder.GetSoftwareBitmapAsync();
+                var result = await ocrEngine.RecognizeAsync(softBmp);
+                var text = string.Join(Environment.NewLine, result.Lines.Select(l => l.Text));
+
+                _dispatcher.TryEnqueue(() =>
+                {
+                    var pkg = new global::Windows.ApplicationModel.DataTransfer.DataPackage();
+                    pkg.SetText(text);
+                    global::Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(pkg);
+                    Label = BuddyState.Done;
+                    OnPropertyChanged(nameof(SendingText));
+                    RaiseNotice("Screen text copied", $"Copied {result.Lines.Count} lines to clipboard.");
                     (Microsoft.UI.Xaml.Application.Current as App)?.RestoreWindow("commandBox");
                 });
             }
