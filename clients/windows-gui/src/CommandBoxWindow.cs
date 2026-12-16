@@ -51,7 +51,7 @@ public sealed partial class CommandBoxWindow : Window
         _mainGrid = new Grid
         {
             Background = new SolidColorBrush(Microsoft.UI.ColorHelper.FromArgb(255, 17, 19, 24)),
-            Padding = new Thickness(14),
+            Padding = new Thickness(14, 34, 14, 14),
             RowDefinitions =
             {
                 new RowDefinition { Height = GridLength.Auto },
@@ -240,7 +240,7 @@ public sealed partial class CommandBoxWindow : Window
             bool show = inlineSettings.Visibility == Visibility.Collapsed;
             inlineSettings.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
             scrollViewer.Visibility = show ? Visibility.Collapsed : Visibility.Visible;
-            this.SetSize(show ? 720 : WindowWidth, show ? 520 : WindowHeight);
+            this.SetSize(show ? 760 : WindowWidth, show ? 560 : WindowHeight);
         };
 
         // Status bar
