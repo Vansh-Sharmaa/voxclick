@@ -184,7 +184,29 @@ public sealed partial class CommandBoxWindow : Window
             Content = new FontIcon { Glyph = "\uE720", FontSize = 16 }
         };
         ToolTipService.SetToolTip(micButton, "Voice (Ctrl+Space)");
-        micButton.Click += (s, e) => _state.VoiceOn = !_state.VoiceOn;
+        micButton.Click += async (s, e) =>
+        {
+            try
+            {
+                _buddyText.Text = "Listening (Windows Speech)...";
+                using var recognizer = new global::Windows.Media.SpeechRecognition.SpeechRecognizer();
+                await recognizer.CompileConstraintsAsync();
+                var result = await recognizer.RecognizeAsync();
+                if (!string.IsNullOrWhiteSpace(result?.Text))
+                {
+                    _inputBox.Text = result.Text;
+                    SendCommand();
+                }
+                else
+                {
+                    _buddyText.Text = "Didn't catch that. Try again.";
+                }
+            }
+            catch
+            {
+                _state.VoiceOn = !_state.VoiceOn;
+            }
+        };
         Grid.SetColumn(micButton, 4);
         pillGrid.Children.Add(micButton);
 
