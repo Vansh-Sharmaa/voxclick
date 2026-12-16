@@ -48,6 +48,20 @@ internal sealed class Program
                 return 0;
             }
 
+            if (args.Contains("--doctor"))
+            {
+                var info = new
+                {
+                    app = "VoxClick",
+                    os = Environment.OSVersion.ToString(),
+                    dotnet = Environment.Version.ToString(),
+                    hasGeminiKey = !string.IsNullOrEmpty(CredentialManager.Read("GEMINI_API_KEY") ?? Environment.GetEnvironmentVariable("GEMINI_API_KEY")),
+                    localAppData = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Freefall")
+                };
+                Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(info, new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
+                return 0;
+            }
+
             if (parsedArgs.RunSelfTest)
             {
                 Console.Error.WriteLine("--self-test is not implemented on Windows yet.");
