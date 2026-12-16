@@ -331,6 +331,15 @@ public sealed partial class CommandBoxWindow : Window
         _buddyText.Text = string.IsNullOrEmpty(_state.LabelText) ? _state.Label.ToString() : _state.LabelText!;
         _buddyText.Foreground = new SolidColorBrush(color);
 
+        if (_state.Label == BuddyState.Listening && !string.IsNullOrEmpty(_state.LabelText))
+        {
+            _inputBox.PlaceholderText = _state.LabelText!;
+        }
+        else if (_state.Label != BuddyState.Listening)
+        {
+            _inputBox.PlaceholderText = "Ask VoxClick...";
+        }
+
         // Update mode selector
         _modeSelector.SelectedItem = Modes.FirstOrDefault(m => m.Value == _state.Mode).Key;
 
@@ -364,6 +373,11 @@ public sealed partial class CommandBoxWindow : Window
                         }
                     }
                 }
+            };
+            taskPanel.PointerPressed += (_, _) =>
+            {
+                _inputBox.Text = task.Title;
+                _inputBox.Focus(FocusState.Programmatic);
             };
             _recentTasks.Children.Add(taskPanel);
         }
