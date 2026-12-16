@@ -202,8 +202,9 @@ public sealed partial class CommandBoxWindow : Window
                     _buddyText.Text = "Didn't catch that. Try again.";
                 }
             }
-            catch
+            catch (Exception ex)
             {
+                _buddyText.Text = $"Mic: {ex.Message}";
                 _state.VoiceOn = !_state.VoiceOn;
             }
         };
