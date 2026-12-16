@@ -9,6 +9,7 @@
 <p align="center">
   <a href="https://github.com/Vansh-Sharmaa/voxclick/actions/workflows/ci.yml"><img src="https://github.com/Vansh-Sharmaa/voxclick/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
+  <img src="https://img.shields.io/badge/Windows-10%20%2F%2011-0078D6?logo=windows" alt="Windows 10 or 11">
   <img src="https://img.shields.io/badge/macOS-14%2B-black?logo=apple" alt="macOS 14 or later">
 </p>
 
@@ -20,7 +21,39 @@
   <img src="assets/VoxClick-hook-talk-small.gif" alt="VoxClick in motion: you say what you want, and the VoxClick companion flies to the right spot on screen and does it." width="420">
 </p>
 
-VoxClick is a voice and screen agent for macOS that works with any model: OpenAI, Anthropic, Google Gemini, OpenRouter or a model running on your own machine. It streams your screen and your voice, starts acting while you are still talking, and hands quick judgments to a fast decision model so the big model only plans.
+VoxClick is a voice and screen agent for Windows, macOS and Linux that works with any model: OpenAI, Anthropic, Google Gemini, OpenRouter or a model running on your own machine. It streams your screen and your voice, starts acting while you are still talking, and hands quick judgments to a fast decision model so the big model only plans.
+
+## Windows app (Freefall)
+
+On Windows, VoxClick runs as a native WinUI 3 app called **Freefall**. It lives in the system tray, opens a command box with <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Space</kbd>, and talks while you hold <kbd>Ctrl</kbd>+<kbd>Space</kbd>.
+
+**Requirements:** Windows 10 (build 19041 or later) or Windows 11, the [.NET 9 runtime](https://dotnet.microsoft.com/download/dotnet/9.0), Python 3.11 or newer, and the Rust engine.
+
+1. Install the Python brain once (from this folder):
+
+   ```bat
+   python -m pip install -e .
+   ```
+
+2. Build the Rust engine and the GUI:
+
+   ```bat
+   cargo build --release --locked --manifest-path clients\Cargo.toml -p freefall-windows
+   dotnet build clients\windows-gui\Freefall.Windows.csproj -c Release -r win-x64
+   ```
+
+3. Start the app by double-clicking **`run-voxclick.bat`**.
+
+On first launch, onboarding walks you through picking a model and pasting a key (stored in Windows Credential Manager). Pick **Demo** to try it with no key and no network. The brain and the engine are started for you; the app lives in the tray after that.
+
+| In the app | What it does |
+| --- | --- |
+| Command box | Type or speak a request. Switch between Dry-run, Background, Drive and Guide. |
+| Settings (7 tabs) | General, Models, Voice, Safety, Privacy, Shortcuts and Advanced. |
+| Overlay companion | Shows where Freefall will act and draws guide labels, circles and arrows. |
+| Hotkeys | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Space</kbd> opens the box, hold <kbd>Ctrl</kbd>+<kbd>Space</kbd> to talk, <kbd>Esc</kbd> twice stops everything. |
+
+See [clients/windows-gui/README.md](clients/windows-gui/README.md) for the architecture, and [clients/windows/README.md](clients/windows/README.md) for the engine, the end-to-end test and the MSI packaging.
 
 ## Install
 
