@@ -1112,8 +1112,12 @@ public sealed class AppState : INotifyPropertyChanged
         }
 
         SetCursorPos(cx, cy);
+        _dispatcher.TryEnqueue(() =>
+            _overlay?.DrawCircle(cx, cy, 18, Microsoft.UI.ColorHelper.FromArgb(255, 59, 130, 246), 3));
         mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, UIntPtr.Zero);
         mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, UIntPtr.Zero);
+        await Task.Delay(300);
+        _dispatcher.TryEnqueue(() => _overlay?.ClearDrawings());
 
         _dispatcher.TryEnqueue(() =>
         {
