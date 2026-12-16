@@ -973,7 +973,9 @@ public sealed class AppState : INotifyPropertyChanged
 
     private static bool TryLaunchSimpleApp(string text)
     {
-        if (!text.StartsWith("open ", StringComparison.OrdinalIgnoreCase))
+        if (!text.StartsWith("open ", StringComparison.OrdinalIgnoreCase) &&
+            !text.StartsWith("search ", StringComparison.OrdinalIgnoreCase) &&
+            !text.StartsWith("youtube ", StringComparison.OrdinalIgnoreCase))
             return false;
 
         var raw = text.Substring(5).Trim().Trim('"', '\'');
@@ -981,6 +983,18 @@ public sealed class AppState : INotifyPropertyChanged
             return false;
 
         var key = raw.ToLowerInvariant();
+        if (text.StartsWith("search ", StringComparison.OrdinalIgnoreCase))
+        {
+            var q = Uri.EscapeDataString(text.Substring(7).Trim());
+            Process.Start(new ProcessStartInfo { FileName = $"https://www.google.com/search?q={q}", UseShellExecute = true });
+            return true;
+        }
+        if (text.StartsWith("youtube ", StringComparison.OrdinalIgnoreCase))
+        {
+            var q = Uri.EscapeDataString(text.Substring(8).Trim());
+            Process.Start(new ProcessStartInfo { FileName = $"https://www.youtube.com/results?search_query={q}", UseShellExecute = true });
+            return true;
+        }
         var target = key switch
         {
             "notepad" => "notepad.exe",
@@ -1318,6 +1332,16 @@ public sealed class AppState : INotifyPropertyChanged
                 SendChord(VK_LWIN, VK_SHIFT, (byte)'S'); return true;
             case "switch window":
                 SendChord(VK_MENU, 0x09); return true; // Alt+Tab
+            case "minimize":
+                SendChord(VK_LWIN, 0x28); return true; // Win+Down
+            case "maximize":
+                SendChord(VK_LWIN, 0x26); return true; // Win+Up
+            case "snap left":
+                SendChord(VK_LWIN, 0x25); return true; // Win+Left
+            case "snap right":
+                SendChord(VK_LWIN, 0x27); return true; // Win+Right
+            case "close window":
+                SendChord(VK_MENU, 0x73); return true; // Alt+F4
             default:
                 if (key.StartsWith("tab ") && key.Length == 5 && key[4] >= '1' && key[4] <= '9')
                 {
