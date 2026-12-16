@@ -89,8 +89,17 @@ public sealed class OverlayManager : IDisposable
         RemoveElement("buddy");
         
         var buddy = CreateBuddyVisual(state, text);
-        Canvas.SetLeft(buddy, x - 24);
-        Canvas.SetTop(buddy, y - 24);
+        if (x == 0 && y == 0)
+        {
+            var bounds = Microsoft.UI.Windowing.DisplayArea.Primary?.WorkArea ?? new global::Windows.Graphics.RectInt32(0, 0, 1920, 1080);
+            Canvas.SetLeft(buddy, (bounds.Width - 180) / 2.0);
+            Canvas.SetTop(buddy, 16);
+        }
+        else
+        {
+            Canvas.SetLeft(buddy, x - 24);
+            Canvas.SetTop(buddy, y - 24);
+        }
         
         _canvas.Children.Add(buddy);
         _elements["buddy"] = buddy;
