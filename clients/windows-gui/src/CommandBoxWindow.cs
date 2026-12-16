@@ -157,7 +157,7 @@ public sealed partial class CommandBoxWindow : Window
         Grid.SetColumn(_modeSelector, 2);
         pillGrid.Children.Add(_modeSelector);
 
-        // Settings icon button
+        // Settings icon button (toggles inline settings inside the same window)
         var settingsButton = new Button
         {
             Content = new FontIcon { Glyph = "\uE713", FontSize = 15 },
@@ -167,8 +167,6 @@ public sealed partial class CommandBoxWindow : Window
             VerticalAlignment = VerticalAlignment.Center
         };
         ToolTipService.SetToolTip(settingsButton, "Settings");
-        settingsButton.Click += (s, e) =>
-            (Application.Current as App)?.GetOrCreateWindow("settings", () => new SettingsWindow(_state));
         Grid.SetColumn(settingsButton, 3);
         pillGrid.Children.Add(settingsButton);
 
@@ -219,6 +217,31 @@ public sealed partial class CommandBoxWindow : Window
         };
         Grid.SetRow(scrollViewer, 1);
         _mainGrid.Children.Add(scrollViewer);
+
+        // Inline Settings panel (toggled by gear icon)
+        var inlineSettings = new Pivot
+        {
+            Visibility = Visibility.Collapsed,
+            Items =
+            {
+                new PivotItem { Header = "Connection", Content = new ConnectionSettingsPage(_state) },
+                new PivotItem { Header = "Permissions", Content = new PermissionsSettingsPage(_state) },
+                new PivotItem { Header = "Preferences", Content = new PreferencesSettingsPage(_state) },
+                new PivotItem { Header = "History", Content = new HistorySettingsPage(_state) },
+                new PivotItem { Header = "App Notes", Content = new AppNotesSettingsPage() },
+                new PivotItem { Header = "Practice", Content = new PracticeSettingsPage(_state) },
+            }
+        };
+        Grid.SetRow(inlineSettings, 1);
+        _mainGrid.Children.Add(inlineSettings);
+
+        settingsButton.Click += (_, _) =>
+        {
+            bool show = inlineSettings.Visibility == Visibility.Collapsed;
+            inlineSettings.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+            scrollViewer.Visibility = show ? Visibility.Collapsed : Visibility.Visible;
+            this.SetSize(show ? 720 : WindowWidth, show ? 520 : WindowHeight);
+        };
 
         // Status bar
         var statusBar = new StackPanel
