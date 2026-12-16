@@ -78,6 +78,9 @@ public sealed partial class SettingsWindow : Window
 
         var footerGrid = new Grid
         {
+            Background = new SolidColorBrush(Microsoft.UI.ColorHelper.FromArgb(255, 17, 19, 24)),
+            BorderBrush = new SolidColorBrush(Microsoft.UI.ColorHelper.FromArgb(255, 42, 47, 58)),
+            BorderThickness = new Thickness(0, 1, 0, 0),
             Padding = new Thickness(24, 12, 24, 16),
             ColumnDefinitions =
             {

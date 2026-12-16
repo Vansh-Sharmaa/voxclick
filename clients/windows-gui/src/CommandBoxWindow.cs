@@ -62,11 +62,11 @@ public sealed partial class CommandBoxWindow : Window
         // Floating pill bar
         var pillBorder = new Border
         {
-            CornerRadius = new CornerRadius(24),
-            Background = new SolidColorBrush(Microsoft.UI.ColorHelper.FromArgb(250, 24, 26, 32)),
-            BorderBrush = new SolidColorBrush(Microsoft.UI.ColorHelper.FromArgb(255, 46, 51, 64)),
+            CornerRadius = new CornerRadius(16),
+            Background = new SolidColorBrush(Microsoft.UI.ColorHelper.FromArgb(255, 17, 19, 24)),
+            BorderBrush = new SolidColorBrush(Microsoft.UI.ColorHelper.FromArgb(255, 42, 47, 58)),
             BorderThickness = new Thickness(1),
-            Padding = new Thickness(12, 8, 10, 8),
+            Padding = new Thickness(14, 10, 12, 10),
             Margin = new Thickness(0, 0, 0, 10)
         };
 
