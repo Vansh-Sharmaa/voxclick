@@ -290,13 +290,6 @@ public sealed partial class CommandBoxWindow : Window
         var y = (bounds.Height - WindowHeight) / 2;
         AppWindow.MoveAndResize(new global::Windows.Graphics.RectInt32((int)x, (int)y, WindowWidth, WindowHeight));
 
-        try
-        {
-            var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
-            SetWindowDisplayAffinity(hwnd, 0x00000011); // WDA_EXCLUDEFROMCAPTURE
-        }
-        catch { }
-
         // Hide title bar
         AppWindow.TitleBar.ExtendsContentIntoTitleBar = true;
         AppWindow.TitleBar.ButtonBackgroundColor = Microsoft.UI.Colors.Transparent;
