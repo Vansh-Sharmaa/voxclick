@@ -731,6 +731,11 @@ public sealed class AppState : INotifyPropertyChanged
             return;
         }
 
+        if (TryRunLocalChain(trimmed))
+        {
+            return;
+        }
+
         if (trimmed.Equals("show numbers", StringComparison.OrdinalIgnoreCase))
         {
             _ = IndexScreenNumbersAsync();
@@ -896,6 +901,40 @@ public sealed class AppState : INotifyPropertyChanged
         }
 
         return false;
+    }
+
+    private bool TryRunLocalChain(string text)
+    {
+        var parts = text.Split(new[] { " and ", " then " }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (parts.Length < 2) return false;
+
+        foreach (var p in parts)
+        {
+            var k = p.ToLowerInvariant();
+            bool isLocal = k.StartsWith("open ") || k == "new tab" || k == "close tab" || k == "next tab" ||
+                           k == "previous tab" || k == "prev tab" || k == "refresh" || k == "reload" ||
+                           k == "scroll down" || k == "scroll up" || k == "copy" || k == "paste" ||
+                           k == "undo" || k == "save" || k == "go back" || k == "go forward";
+            if (!isLocal) return false;
+        }
+
+        _ = Task.Run(async () =>
+        {
+            foreach (var p in parts)
+            {
+                _dispatcher.TryEnqueue(() =>
+                {
+                    if (!TryLaunchSimpleApp(p)) TryRunLocalShortcut(p);
+                });
+                await Task.Delay(350);
+            }
+            _dispatcher.TryEnqueue(() =>
+            {
+                Label = BuddyState.Done;
+                OnPropertyChanged(nameof(SendingText));
+            });
+        });
+        return true;
     }
 
     private static bool TryHandleOfficeChart(string text)
