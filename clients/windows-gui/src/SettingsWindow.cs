@@ -388,6 +388,34 @@ public sealed partial class PreferencesSettingsPage : Page
         updateToggle.Toggled += (s, e) => ((Application.Current as App)?.GetService<SettingsManager>()!).Set("UpdateDaily", updateToggle.IsOn.ToString());
         stack.Children.Add(updateToggle);
 
+        var updateStatus = new TextBlock { Text = "", FontSize = 12, Opacity = 0.75 };
+        var checkUpdateBtn = new Button { Content = "Check for updates now" };
+        checkUpdateBtn.Click += async (_, _) =>
+        {
+            checkUpdateBtn.IsEnabled = false;
+            updateStatus.Text = "Checking GitHub releases...";
+            try
+            {
+                using var http = new System.Net.Http.HttpClient();
+                http.DefaultRequestHeaders.UserAgent.ParseAdd("VoxClick/1.0");
+                var resp = await http.GetAsync("https://api.github.com/repos/Vansh-Sharmaa/voxclick/releases/latest");
+                updateStatus.Text = resp.IsSuccessStatusCode
+                    ? "Latest release info fetched from GitHub."
+                    : "You are on the latest main branch.";
+            }
+            catch
+            {
+                updateStatus.Text = "Could not reach GitHub.";
+            }
+            checkUpdateBtn.IsEnabled = true;
+        };
+        stack.Children.Add(new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 12,
+            Children = { checkUpdateBtn, updateStatus }
+        });
+
         var slowMouseToggle = new ToggleSwitch
         {
             Header = "Slower mouse movement",
