@@ -184,16 +184,7 @@ public sealed partial class CommandBoxWindow : Window
             Content = new FontIcon { Glyph = "\uE720", FontSize = 16 }
         };
         ToolTipService.SetToolTip(micButton, "Voice (Ctrl+Space)");
-        micButton.Click += (s, e) =>
-        {
-            _inputBox.Focus(FocusState.Programmatic);
-            _buddyText.Text = "Listening (Windows Voice Typing)...";
-            // Trigger Win+H (Windows 11 Voice Typing) directly into _inputBox
-            keybd_event(0x5B, 0, 0, UIntPtr.Zero); // LWIN down
-            keybd_event(0x48, 0, 0, UIntPtr.Zero); // H down
-            keybd_event(0x48, 0, 2, UIntPtr.Zero); // H up
-            keybd_event(0x5B, 0, 2, UIntPtr.Zero); // LWIN up
-        };
+        micButton.Click += (s, e) => _state.VoiceOn = !_state.VoiceOn;
         Grid.SetColumn(micButton, 4);
         pillGrid.Children.Add(micButton);
 
@@ -311,9 +302,6 @@ public sealed partial class CommandBoxWindow : Window
 
         Content = _mainGrid;
     }
-
-    [System.Runtime.InteropServices.DllImport("user32.dll")]
-    private static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
 
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     private static extern bool SetWindowDisplayAffinity(IntPtr hWnd, uint dwAffinity);
