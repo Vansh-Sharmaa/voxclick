@@ -54,6 +54,22 @@ public sealed partial class App : Application
         }
     }
 
+    public void ParkWindow(string name)
+    {
+        if (_windows.TryGetValue(name, out var window))
+        {
+            window.HideWindow();
+        }
+    }
+
+    public void RestoreWindow(string name)
+    {
+        if (_windows.TryGetValue(name, out var window))
+        {
+            window.Activate();
+        }
+    }
+
     public T? GetService<T>() where T : class
     {
         return _services?.GetService<T>();

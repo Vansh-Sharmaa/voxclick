@@ -904,6 +904,9 @@ public sealed class AppState : INotifyPropertyChanged
     {
         try
         {
+            _dispatcher.TryEnqueue(() => (Microsoft.UI.Xaml.Application.Current as App)?.ParkWindow("commandBox"));
+            await Task.Delay(100);
+
             var ocrEngine = global::Windows.Media.Ocr.OcrEngine.TryCreateFromUserProfileLanguages();
             if (ocrEngine != null)
             {
@@ -947,6 +950,7 @@ public sealed class AppState : INotifyPropertyChanged
                             {
                                 Label = BuddyState.Done;
                                 OnPropertyChanged(nameof(SendingText));
+                                (Microsoft.UI.Xaml.Application.Current as App)?.RestoreWindow("commandBox");
                             });
                             return;
                         }
