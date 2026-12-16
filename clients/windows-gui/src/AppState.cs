@@ -955,6 +955,9 @@ public sealed class AppState : INotifyPropertyChanged
             "cmd" or "command prompt" => "cmd.exe",
             "powershell" => "powershell.exe",
             "explorer" or "file explorer" => "explorer.exe",
+            "youtube" => "https://www.youtube.com",
+            "google" => "https://www.google.com",
+            "github" => "https://github.com",
             _ => null
         };
 
