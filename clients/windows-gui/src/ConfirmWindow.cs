@@ -70,7 +70,7 @@ public sealed partial class ConfirmWindow : Window
         var stack = new StackPanel { Spacing = 12, Margin = new Thickness(24) };
         stack.Children.Add(new TextBlock
         {
-            Text = "Freefall wants to:",
+            Text = "VoxClick wants to:",
             FontSize = 13,
             Foreground = new SolidColorBrush(Microsoft.UI.Colors.Gray)
         });

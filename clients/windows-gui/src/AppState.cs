@@ -218,7 +218,15 @@ public sealed class AppState : INotifyPropertyChanged
     public bool DriveConsent
     {
         get => _driveConsent;
-        set { if (SetProperty(ref _driveConsent, value)) { _settingsManager.Set("driveConsent", value); if (!value && Mode == InputMode.Drive) Mode = InputMode.Background; } }
+        set
+        {
+            if (SetProperty(ref _driveConsent, value))
+            {
+                _settingsManager.Set("driveConsent", value);
+                if (!value && Mode == InputMode.Drive) Mode = InputMode.Background;
+                else if (value && Mode == InputMode.Drive) Reconnect();
+            }
+        }
     }
 
     public bool ConfirmRisky
@@ -651,6 +659,19 @@ public sealed class AppState : INotifyPropertyChanged
         }
     }
 
+    /// <summary>Picks a mode from the command box. Choosing Drive is the user's
+    /// explicit consent to real mouse and keyboard control, so it is recorded
+    /// instead of being silently downgraded to Background.</summary>
+    public void SelectMode(InputMode mode)
+    {
+        if (mode == InputMode.Drive && !DriveConsent)
+        {
+            DriveConsent = true;
+            RaiseNotice("Drive mode on", "VoxClick can now control the mouse and keyboard. Turn off 'Allow Drive mode' in Settings to stop it.");
+        }
+        Mode = mode;
+    }
+
     private void OnProviderChanged()
     {
         // Update default model for provider
@@ -725,9 +746,9 @@ public sealed class AppState : INotifyPropertyChanged
         catch (Exception ex)
         {
             StartupLog.Write("connect", ex);
-            BrainNote = $"Freefall could not start: {ex.Message}";
+            BrainNote = $"VoxClick could not start: {ex.Message}";
             Status = ConnectionStatus.Unreachable;
-            RaiseNotice("Freefall is not running", ex.Message);
+            RaiseNotice("VoxClick is not running", ex.Message);
         }
     }
 
@@ -786,296 +807,20 @@ public sealed class AppState : INotifyPropertyChanged
         StartupLog.Write("engine-connected");
     }
 
+    // Requests typed or spoken while the engine is still connecting (first
+    // launch, or right after a mode switch). Flushed when the session is up.
+    private readonly Queue<(string Text, double[]? Region, string? Reference)> _pendingInputs = new();
+
     /// <summary>
     /// Sends one typed or spoken line to the engine. Safe on the UI thread:
     /// the engine client queues the line and writes it from its own loop.
     /// </summary>
-    private readonly System.Collections.Generic.List<string> _recentContext = new();
-
-    private bool RunDynamicAiAction(string text)
-    {
-        var apiKey = CredentialManager.Read("GEMINI_API_KEY") ?? Environment.GetEnvironmentVariable("GEMINI_API_KEY");
-        if (string.IsNullOrWhiteSpace(apiKey)) return false;
-
-        _ = System.Threading.Tasks.Task.Run(async () =>
-        {
-            try
-            {
-                var bounds = SelectedRegion
-                    ?? Microsoft.UI.Windowing.DisplayArea.Primary?.OuterBounds
-                    ?? new global::Windows.Graphics.RectInt32(0, 0, 1920, 1080);
-
-                string imgB64 = "";
-                using (var bmp = new System.Drawing.Bitmap(bounds.Width, bounds.Height))
-                {
-                    using (var g = System.Drawing.Graphics.FromImage(bmp))
-                    {
-                        g.CopyFromScreen(bounds.X, bounds.Y, 0, 0, new System.Drawing.Size(bounds.Width, bounds.Height));
-                    }
-                    using var ms = new System.IO.MemoryStream();
-                    bmp.Save(ms, System.Drawing.Imaging.ImageFormat.Png);
-                    imgB64 = Convert.ToBase64String(ms.ToArray());
-                }
-
-                using var http = new System.Net.Http.HttpClient { Timeout = TimeSpan.FromSeconds(15) };
-                var historyBlock = _recentContext.Count > 0
-                    ? "Recent actions:\n" + string.Join("\n", _recentContext) + "\n\n"
-                    : "";
-                var payload = System.Text.Json.JsonSerializer.Serialize(new
-                {
-                    contents = new[]
-                    {
-                        new
-                        {
-                            parts = new object[]
-                            {
-                                new { text = $"You are a Windows 11 screen-aware desktop agent and assistant. The attached screenshot is {bounds.Width}x{bounds.Height} pixels (screen origin {bounds.X},{bounds.Y}).\n{historyBlock}Always reply with TWO lines:\nLine 1: REPLY: <short natural confirmation of what you are doing, e.g. 'Opening YouTube and searching for ASAP Rocky...'>\nLine 2: ONLY ONE of:\n1. CLICK x y  (exact pixel coordinates on the screenshot to click)\n2. TYPE text  (text to type into the focused field)\n3. SAY answer  (a concise spoken answer if the user is asking a question)\n4. A single raw PowerShell command (no markdown, no backticks, no explanation).\nUser request: {text}" },
-                                new { inlineData = new { mimeType = "image/png", data = imgB64 } }
-                            }
-                        }
-                    }
-                });
-                var resp = await http.PostAsync(
-                    $"https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite:generateContent?key={apiKey}",
-                    new System.Net.Http.StringContent(payload, System.Text.Encoding.UTF8, "application/json"));
-                if (!resp.IsSuccessStatusCode)
-                {
-                    var errBody = await resp.Content.ReadAsStringAsync();
-                    _dispatcher.TryEnqueue(() => RaiseNotice("AI Error", $"HTTP {(int)resp.StatusCode}: {errBody}"));
-                    return;
-                }
-                var json = await resp.Content.ReadAsStringAsync();
-                using var doc = System.Text.Json.JsonDocument.Parse(json);
-                var raw = doc.RootElement.GetProperty("candidates")[0].GetProperty("content").GetProperty("parts")[0].GetProperty("text").GetString()?.Trim() ?? "";
-                var lines = raw.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
-                string reply = "";
-                string cmd = raw;
-                if (lines.Length >= 2 && lines[0].StartsWith("REPLY:", StringComparison.OrdinalIgnoreCase))
-                {
-                    reply = lines[0].Substring(6).Trim();
-                    cmd = string.Join(" ", lines.Skip(1)).Trim();
-                    _dispatcher.TryEnqueue(() =>
-                    {
-                        LabelText = reply;
-                        RaiseNotice("VoxClick", reply);
-                    });
-                }
-                cmd = cmd.Trim('`').Trim();
-                if (cmd.StartsWith("powershell", StringComparison.OrdinalIgnoreCase))
-                    cmd = cmd.Substring(10).Trim();
-                if (string.IsNullOrWhiteSpace(cmd)) return;
-
-                _recentContext.Add($"- \"{text}\" -> {cmd}");
-                if (_recentContext.Count > 6) _recentContext.RemoveAt(0);
-
-                if (cmd.StartsWith("CLICK ", StringComparison.OrdinalIgnoreCase))
-                {
-                    var parts = cmd.Substring(6).Trim().Split(new[] { ' ', ',' }, StringSplitOptions.RemoveEmptyEntries);
-                    if (parts.Length >= 2 && int.TryParse(parts[0], out var rx) && int.TryParse(parts[1], out var ry))
-                    {
-                        int cx = bounds.X + rx;
-                        int cy = bounds.Y + ry;
-                        SetCursorPos(cx, cy);
-                        mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, UIntPtr.Zero);
-                        mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, UIntPtr.Zero);
-                        return;
-                    }
-                }
-                if (cmd.StartsWith("TYPE ", StringComparison.OrdinalIgnoreCase))
-                {
-                    var toType = cmd.Substring(5).Trim();
-                    if (!string.IsNullOrEmpty(toType))
-                    {
-                        _dispatcher.TryEnqueue(() => _ = TypeViaClipboardAsync(toType));
-                        return;
-                    }
-                }
-                if (cmd.StartsWith("SAY ", StringComparison.OrdinalIgnoreCase))
-                {
-                    var answer = cmd.Substring(4).Trim();
-                    if (!string.IsNullOrEmpty(answer))
-                    {
-                        _dispatcher.TryEnqueue(() =>
-                        {
-                            RaiseNotice("VoxClick", answer);
-                            _speech?.Speak(answer);
-                        });
-                        return;
-                    }
-                }
-
-                var psi = new ProcessStartInfo
-                {
-                    FileName = "powershell.exe",
-                    Arguments = $"-NoProfile -Command \"{cmd.Replace("\"", "\\\"")}\"",
-                    UseShellExecute = false,
-                    CreateNoWindow = true
-                };
-                using var p = Process.Start(psi);
-                p?.WaitForExit(10000);
-            }
-            catch (Exception ex)
-            {
-                _dispatcher.TryEnqueue(() => RaiseNotice("AI Error", ex.Message));
-            }
-        });
-        return true;
-    }
-
-    private bool TryDynamicFastPath(string text)
-    {
-        var steps = text.Split(new[] { " and ", " then " }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        if (steps.Length > 1)
-        {
-            _ = System.Threading.Tasks.Task.Run(async () =>
-            {
-                foreach (var step in steps)
-                {
-                    if (!TrySingleDynamicStep(step))
-                    {
-                        _dispatcher.TryEnqueue(() => Ask(step));
-                        return;
-                    }
-                    await System.Threading.Tasks.Task.Delay(2500);
-                }
-            });
-            return true;
-        }
-        return TrySingleDynamicStep(text);
-    }
-
-    private bool TrySingleDynamicStep(string step)
-    {
-        var s = step.Trim();
-        if (s.StartsWith("type ", StringComparison.OrdinalIgnoreCase) ||
-            s.StartsWith("write ", StringComparison.OrdinalIgnoreCase))
-        {
-            var payload = s.Substring(s.IndexOf(' ') + 1).Trim();
-            if (!string.IsNullOrEmpty(payload))
-            {
-                _dispatcher.TryEnqueue(() => _ = TypeViaClipboardAsync(payload));
-                return true;
-            }
-        }
-        if (s.StartsWith("open ", StringComparison.OrdinalIgnoreCase) ||
-            s.StartsWith("launch ", StringComparison.OrdinalIgnoreCase) ||
-            s.StartsWith("start ", StringComparison.OrdinalIgnoreCase))
-        {
-            var appQuery = s.Substring(s.IndexOf(' ') + 1).Replace(" application", "").Replace(" app", "").Replace(" browser", "").Trim();
-            if (!string.IsNullOrWhiteSpace(appQuery))
-            {
-                if (appQuery.Equals("youtube", StringComparison.OrdinalIgnoreCase))
-                {
-                    Process.Start(new ProcessStartInfo { FileName = "https://www.youtube.com", UseShellExecute = true });
-                    return true;
-                }
-                if (appQuery.Contains('.') && !appQuery.Contains(' '))
-                {
-                    var url = appQuery.StartsWith("http", StringComparison.OrdinalIgnoreCase) ? appQuery : $"https://{appQuery}";
-                    Process.Start(new ProcessStartInfo { FileName = url, UseShellExecute = true });
-                    return true;
-                }
-                return LaunchDynamicApp(appQuery);
-            }
-        }
-        if (s.Contains("youtube", StringComparison.OrdinalIgnoreCase) &&
-            (s.StartsWith("search", StringComparison.OrdinalIgnoreCase) || s.StartsWith("play", StringComparison.OrdinalIgnoreCase) || s.StartsWith("find", StringComparison.OrdinalIgnoreCase)))
-        {
-            var q = System.Text.RegularExpressions.Regex.Replace(s, @"\b(search|for|the|on|in|youtube|play|find|song|video)\b", "", System.Text.RegularExpressions.RegexOptions.IgnoreCase).Trim();
-            if (!string.IsNullOrWhiteSpace(q))
-            {
-                Process.Start(new ProcessStartInfo { FileName = $"https://www.youtube.com/results?search_query={Uri.EscapeDataString(q)}", UseShellExecute = true });
-                return true;
-            }
-        }
-        if (s.StartsWith("search ", StringComparison.OrdinalIgnoreCase) || s.StartsWith("google ", StringComparison.OrdinalIgnoreCase))
-        {
-            var q = System.Text.RegularExpressions.Regex.Replace(s, @"^(search\s+for|search|google)\s+", "", System.Text.RegularExpressions.RegexOptions.IgnoreCase).Trim();
-            if (!string.IsNullOrWhiteSpace(q))
-            {
-                Process.Start(new ProcessStartInfo { FileName = $"https://www.google.com/search?q={Uri.EscapeDataString(q)}", UseShellExecute = true });
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private static bool LaunchDynamicApp(string appQuery)
-    {
-        try
-        {
-            Process.Start(new ProcessStartInfo { FileName = appQuery, UseShellExecute = true });
-            return true;
-        }
-        catch { }
-
-        try
-        {
-            var startDirs = new[]
-            {
-                Environment.GetFolderPath(Environment.SpecialFolder.StartMenu),
-                Environment.GetFolderPath(Environment.SpecialFolder.CommonStartMenu)
-            };
-            foreach (var dir in startDirs)
-            {
-                if (string.IsNullOrEmpty(dir) || !System.IO.Directory.Exists(dir)) continue;
-                var match = System.IO.Directory.EnumerateFiles(dir, "*.lnk", System.IO.SearchOption.AllDirectories)
-                    .FirstOrDefault(f => System.IO.Path.GetFileNameWithoutExtension(f).Contains(appQuery, StringComparison.OrdinalIgnoreCase));
-                if (match != null)
-                {
-                    Process.Start(new ProcessStartInfo { FileName = match, UseShellExecute = true });
-                    return true;
-                }
-            }
-        }
-        catch { }
-
-        try
-        {
-            var safeQuery = appQuery.Replace("'", "''");
-            var psi = new ProcessStartInfo
-            {
-                FileName = "powershell.exe",
-                Arguments = $"-NoProfile -Command \"$a = Get-StartApps | Where-Object {{ $_.Name -like '*{safeQuery}*' }} | Select-Object -First 1; if ($a) {{ Start-Process ('shell:AppsFolder\\' + $a.AppID); exit 0 }} else {{ exit 1 }}\"",
-                UseShellExecute = false,
-                CreateNoWindow = true
-            };
-            using var p = Process.Start(psi);
-            p?.WaitForExit(3000);
-            if (p?.ExitCode == 0) return true;
-        }
-        catch { }
-
-        return false;
-    }
-
     public void Ask(string text)
     {
         var trimmed = CleanDictationText((text ?? "").Trim());
         if (trimmed.Length == 0)
         {
             return;
-        }
-
-        if (TryDynamicFastPath(trimmed))
-        {
-            return;
-        }
-
-        if (RunDynamicAiAction(trimmed))
-        {
-            return;
-        }
-
-        if (trimmed.StartsWith("type ", StringComparison.OrdinalIgnoreCase) ||
-            trimmed.StartsWith("write ", StringComparison.OrdinalIgnoreCase))
-        {
-            var payload = trimmed.Substring(trimmed.IndexOf(' ') + 1).Trim();
-            if (!string.IsNullOrEmpty(payload))
-            {
-                _ = TypeViaClipboardAsync(payload);
-                return;
-            }
         }
 
         if (trimmed.Equals("show numbers", StringComparison.OrdinalIgnoreCase))
@@ -1134,11 +879,6 @@ public sealed class AppState : INotifyPropertyChanged
             }
         }
 
-        if (Mode != InputMode.Drive && Mode != InputMode.Guide)
-        {
-            Mode = InputMode.Drive;
-        }
-
         Label = BuddyState.Thinking;
         OnPropertyChanged(nameof(SendingText));
 
@@ -1146,12 +886,34 @@ public sealed class AppState : INotifyPropertyChanged
         var reference = _pendingReferenceImage;
         if (!_engine.SendInputText(trimmed, region, reference))
         {
-            Label = BuddyState.Error;
-            RaiseNotice("Nothing was sent", "VoxClick is not connected to the engine.");
+            // Not connected yet: hold the request and send it as soon as the
+            // engine session is ready instead of dropping it.
+            _pendingInputs.Enqueue((trimmed, region, reference));
+            if (_engine.Status is ConnectionStatus.Off or ConnectionStatus.Unreachable)
+            {
+                Connect();
+            }
+            Label = BuddyState.Working;
+            LabelText = "Connecting to the engine...";
         }
         else
         {
             // One-shot context: the brain attaches it to this task's first turn.
+            ClearPendingContext();
+        }
+    }
+
+    /// <summary>Sends anything the user asked for while the engine was connecting.</summary>
+    private void FlushPendingInputs()
+    {
+        while (_pendingInputs.Count > 0)
+        {
+            var next = _pendingInputs.Peek();
+            if (!_engine.SendInputText(next.Text, next.Region, next.Reference))
+            {
+                return;
+            }
+            _pendingInputs.Dequeue();
             ClearPendingContext();
         }
     }
@@ -1171,58 +933,6 @@ public sealed class AppState : INotifyPropertyChanged
             System.Text.RegularExpressions.RegexOptions.IgnoreCase);
         return System.Text.RegularExpressions.Regex.Replace(cleaned, @"\s{2,}", " ").Trim();
     }
-
-    private async Task TypeViaClipboardAsync(string text)
-    {
-        try
-        {
-            string? previous = null;
-            var tcs = new TaskCompletionSource<bool>();
-            _dispatcher.TryEnqueue(async () =>
-            {
-                try
-                {
-                    var view = global::Windows.ApplicationModel.DataTransfer.Clipboard.GetContent();
-                    if (view.Contains(global::Windows.ApplicationModel.DataTransfer.StandardDataFormats.Text))
-                        previous = await view.GetTextAsync();
-                }
-                catch (Exception ex)
-            {
-                _dispatcher.TryEnqueue(() => RaiseNotice("AI Error", ex.Message));
-            }
-
-                var pkg = new global::Windows.ApplicationModel.DataTransfer.DataPackage();
-                pkg.SetText(text);
-                global::Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(pkg);
-                tcs.TrySetResult(true);
-            });
-            await tcs.Task;
-            await Task.Delay(50);
-
-            SendChord(VK_CONTROL, (byte)'V');
-            await Task.Delay(120);
-
-            if (previous != null)
-            {
-                _dispatcher.TryEnqueue(() =>
-                {
-                    var restore = new global::Windows.ApplicationModel.DataTransfer.DataPackage();
-                    restore.SetText(previous);
-                    global::Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(restore);
-                });
-            }
-
-            _dispatcher.TryEnqueue(() =>
-            {
-                Label = BuddyState.Done;
-                OnPropertyChanged(nameof(SendingText));
-            });
-        }
-        catch { }
-    }
-
-    [System.Runtime.InteropServices.DllImport("user32.dll")]
-    private static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
 
     [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
     private struct POINT { public int X; public int Y; }
@@ -1496,18 +1206,6 @@ public sealed class AppState : INotifyPropertyChanged
         });
     }
 
-    private const uint KEYEVENTF_KEYUP = 0x0002;
-    private const byte VK_CONTROL = 0x11;
-    private const byte VK_SHIFT = 0x10;
-    private const byte VK_MENU = 0x12;
-    private const byte VK_LWIN = 0x5B;
-
-    private static void SendChord(params byte[] keys)
-    {
-        foreach (var k in keys) keybd_event(k, 0, 0, UIntPtr.Zero);
-        for (int i = keys.Length - 1; i >= 0; i--) keybd_event(keys[i], 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
-    }
-
     public void StopSession()
     {
         _engine.SendSessionStop();
@@ -1668,7 +1366,7 @@ public sealed class AppState : INotifyPropertyChanged
             }
 
             var stream = await synthesizer.SynthesizeTextToStreamAsync(
-                "Freefall is ready. This is what a spoken reply sounds like.");
+                "VoxClick is ready. This is what a spoken reply sounds like.");
 
             _testPlayer?.Dispose();
             _testStream?.Dispose();
@@ -1813,6 +1511,7 @@ public sealed class AppState : INotifyPropertyChanged
             SendMemory();
             StartStateTimer();
             SendState(force: true);
+            FlushPendingInputs();
             // The agent may speak at any moment of a session; open the output
             // now so its first words are not lost to a starting graph.
             _ = EnsureVoiceAsync();
@@ -1842,7 +1541,7 @@ public sealed class AppState : INotifyPropertyChanged
         {
             BrainNote = $"{error.Code}: {error.Message}";
             Label = BuddyState.Error;
-            RaiseNotice("Freefall error", error.Message);
+            RaiseNotice("VoxClick error", error.Message);
         };
 
         _engine.AudioOut += pcm => _voice?.Play(pcm);
@@ -2116,7 +1815,7 @@ public sealed class AppState : INotifyPropertyChanged
         EndLive(notify: false);
         Label = reason == "error" ? BuddyState.Error : BuddyState.Paused;
         StopNote = StopReasonText(reason);
-        RaiseNotice("Freefall stopped", StopNote!);
+        RaiseNotice("VoxClick stopped", StopNote!);
     }
 
     private static string StopReasonText(string reason) => reason switch
@@ -2145,7 +1844,7 @@ public sealed class AppState : INotifyPropertyChanged
 
         _pendingConfirms.Enqueue((
             id!,
-            JsonString(data, "summary") ?? "Freefall wants to do something.",
+            JsonString(data, "summary") ?? "VoxClick wants to do something.",
             JsonNumber(data, "countdown_s")));
         ShowNextConfirm();
     }

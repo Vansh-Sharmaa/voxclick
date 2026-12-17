@@ -100,7 +100,7 @@ public static class Disclosure
 
     public static string MenuBarTitle(string captureMode, string? targetApp, string[] recipients, bool active)
     {
-        if (!active) return "Freefall";
+        if (!active) return "VoxClick";
         
         var capture = captureMode == "app" && !string.IsNullOrEmpty(targetApp) 
             ? targetApp 
