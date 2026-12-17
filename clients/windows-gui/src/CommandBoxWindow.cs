@@ -443,29 +443,81 @@ public sealed partial class CommandBoxWindow : Window
         }
     }
 
+    [System.Runtime.InteropServices.DllImport("winmm.dll", EntryPoint = "mciSendStringA", CharSet = System.Runtime.InteropServices.CharSet.Ansi)]
+    private static extern int mciSendString(string lpstrCommand, System.Text.StringBuilder lpstrReturnString, int uReturnLength, IntPtr hwndCallback);
+
     private void StartLocalVoice()
     {
-        _ = System.Threading.Tasks.Task.Run(() =>
+        _ = System.Threading.Tasks.Task.Run(async () =>
         {
+            var wavPath = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "voxclick_voice.wav");
             try
             {
+                if (System.IO.File.Exists(wavPath)) System.IO.File.Delete(wavPath);
+
                 DispatcherQueue.TryEnqueue(() =>
                 {
-                    _buddyText.Text = "Listening (Local Speech)...";
+                    _buddyText.Text = "Listening (5s)... Speak now!";
                     _inputBox.PlaceholderText = "Speak now...";
                 });
 
-                var psi = new System.Diagnostics.ProcessStartInfo
+                mciSendString("open new Type waveaudio Alias voxrec", null, 0, IntPtr.Zero);
+                mciSendString("set voxrec time format ms bitspersample 16 channels 1 samplespersec 16000", null, 0, IntPtr.Zero);
+                mciSendString("record voxrec", null, 0, IntPtr.Zero);
+                await System.Threading.Tasks.Task.Delay(5000);
+                mciSendString("stop voxrec", null, 0, IntPtr.Zero);
+                mciSendString($"save voxrec \"{wavPath}\"", null, 0, IntPtr.Zero);
+                mciSendString("close voxrec", null, 0, IntPtr.Zero);
+
+                DispatcherQueue.TryEnqueue(() => _buddyText.Text = "Transcribing...");
+
+                string text = "";
+                var apiKey = CredentialManager.Read("GEMINI_API_KEY") ?? Environment.GetEnvironmentVariable("GEMINI_API_KEY");
+                if (!string.IsNullOrWhiteSpace(apiKey) && System.IO.File.Exists(wavPath))
                 {
-                    FileName = "powershell.exe",
-                    Arguments = "-NoProfile -Command \"Add-Type -AssemblyName System.Speech; $r = New-Object System.Speech.Recognition.SpeechRecognitionEngine; $r.LoadGrammar((New-Object System.Speech.Recognition.DictationGrammar)); $r.SetInputToDefaultAudioDevice(); $res = $r.Recognize([TimeSpan]::FromSeconds(8)); if ($res) { Write-Output $res.Text }\"",
-                    RedirectStandardOutput = true,
-                    UseShellExecute = false,
-                    CreateNoWindow = true
-                };
-                using var proc = System.Diagnostics.Process.Start(psi);
-                var text = proc?.StandardOutput.ReadToEnd().Trim() ?? "";
-                proc?.WaitForExit();
+                    var bytes = await System.IO.File.ReadAllBytesAsync(wavPath);
+                    var b64 = Convert.ToBase64String(bytes);
+                    using var http = new System.Net.Http.HttpClient { Timeout = TimeSpan.FromSeconds(15) };
+                    var payload = System.Text.Json.JsonSerializer.Serialize(new
+                    {
+                        contents = new[]
+                        {
+                            new
+                            {
+                                parts = new object[]
+                                {
+                                    new { text = "Transcribe the spoken command in this audio. Return ONLY the exact words spoken, with no quotes or extra text. If there is no speech, return an empty string." },
+                                    new { inlineData = new { mimeType = "audio/wav", data = b64 } }
+                                }
+                            }
+                        }
+                    });
+                    var resp = await http.PostAsync(
+                        $"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={apiKey}",
+                        new System.Net.Http.StringContent(payload, System.Text.Encoding.UTF8, "application/json"));
+                    var json = await resp.Content.ReadAsStringAsync();
+                    using var doc = System.Text.Json.JsonDocument.Parse(json);
+                    if (doc.RootElement.TryGetProperty("candidates", out var cands) && cands.GetArrayLength() > 0)
+                    {
+                        var parts = cands[0].GetProperty("content").GetProperty("parts");
+                        if (parts.GetArrayLength() > 0 && parts[0].TryGetProperty("text", out var t))
+                            text = t.GetString()?.Trim() ?? "";
+                    }
+                }
+                else if (System.IO.File.Exists(wavPath))
+                {
+                    var psi = new System.Diagnostics.ProcessStartInfo
+                    {
+                        FileName = "powershell.exe",
+                        Arguments = $"-NoProfile -Command \"Add-Type -AssemblyName System.Speech; $r = New-Object System.Speech.Recognition.SpeechRecognitionEngine; $r.LoadGrammar((New-Object System.Speech.Recognition.DictationGrammar)); $r.SetInputToWaveFile('{wavPath}'); $res = $r.Recognize(); if ($res) {{ Write-Output $res.Text }}\"",
+                        RedirectStandardOutput = true,
+                        UseShellExecute = false,
+                        CreateNoWindow = true
+                    };
+                    using var proc = System.Diagnostics.Process.Start(psi);
+                    text = proc?.StandardOutput.ReadToEnd().Trim() ?? "";
+                    proc?.WaitForExit();
+                }
 
                 DispatcherQueue.TryEnqueue(() =>
                 {
@@ -483,6 +535,7 @@ public sealed partial class CommandBoxWindow : Window
             }
             catch (Exception ex)
             {
+                mciSendString("close voxrec", null, 0, IntPtr.Zero);
                 DispatcherQueue.TryEnqueue(() => _buddyText.Text = $"Mic: {ex.Message}");
             }
         });
