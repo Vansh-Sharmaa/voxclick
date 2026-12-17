@@ -467,7 +467,6 @@ public sealed partial class CommandBoxWindow : Window
 
                 int err = mciSendString("open new Type waveaudio Alias voxrec", null, 0, IntPtr.Zero);
                 if (err != 0) throw new Exception($"Mic open failed (MCI {err})");
-                mciSendString("set voxrec time format ms bitspersample 16 channels 1 samplespersec 16000", null, 0, IntPtr.Zero);
                 err = mciSendString("record voxrec", null, 0, IntPtr.Zero);
                 if (err != 0) throw new Exception($"Mic record failed (MCI {err})");
                 await System.Threading.Tasks.Task.Delay(5000);
