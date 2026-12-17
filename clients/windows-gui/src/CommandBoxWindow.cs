@@ -184,50 +184,7 @@ public sealed partial class CommandBoxWindow : Window
             Content = new FontIcon { Glyph = "\uE720", FontSize = 16 }
         };
         ToolTipService.SetToolTip(micButton, "Voice (Ctrl+Space)");
-        micButton.Click += (s, e) =>
-        {
-            _ = System.Threading.Tasks.Task.Run(() =>
-            {
-                try
-                {
-                    DispatcherQueue.TryEnqueue(() =>
-                    {
-                        _buddyText.Text = "Listening (Local Speech)...";
-                        _inputBox.PlaceholderText = "Speak now...";
-                    });
-
-                    var psi = new System.Diagnostics.ProcessStartInfo
-                    {
-                        FileName = "powershell.exe",
-                        Arguments = "-NoProfile -Command \"Add-Type -AssemblyName System.Speech; $r = New-Object System.Speech.Recognition.SpeechRecognitionEngine; $r.LoadGrammar((New-Object System.Speech.Recognition.DictationGrammar)); $r.SetInputToDefaultAudioDevice(); $res = $r.Recognize([TimeSpan]::FromSeconds(8)); if ($res) { Write-Output $res.Text }\"",
-                        RedirectStandardOutput = true,
-                        UseShellExecute = false,
-                        CreateNoWindow = true
-                    };
-                    using var proc = System.Diagnostics.Process.Start(psi);
-                    var text = proc?.StandardOutput.ReadToEnd().Trim() ?? "";
-                    proc?.WaitForExit();
-
-                    DispatcherQueue.TryEnqueue(() =>
-                    {
-                        _inputBox.PlaceholderText = "Ask VoxClick...";
-                        if (!string.IsNullOrWhiteSpace(text))
-                        {
-                            _inputBox.Text = text;
-                            SendCommand();
-                        }
-                        else
-                        {
-                            _buddyText.Text = "Didn't catch that. Try again.";
-                        }
-                    });
-                }
-                catch (Exception ex)
-                {
-                    DispatcherQueue.TryEnqueue(() => _buddyText.Text = $"Mic: {ex.Message}");
-                }
-            });
-        };
+        micButton.Click += (s, e) => StartLocalVoice();
         Grid.SetColumn(micButton, 4);
         pillGrid.Children.Add(micButton);
 
@@ -479,6 +436,56 @@ public sealed partial class CommandBoxWindow : Window
             e.Handled = true;
             this.HideWindow();
         }
+        else if (e.Key == VirtualKey.Space && Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(global::Windows.System.VirtualKey.Control).HasFlag(global::Windows.UI.Core.CoreVirtualKeyStates.Down))
+        {
+            e.Handled = true;
+            StartLocalVoice();
+        }
+    }
+
+    private void StartLocalVoice()
+    {
+        _ = System.Threading.Tasks.Task.Run(() =>
+        {
+            try
+            {
+                DispatcherQueue.TryEnqueue(() =>
+                {
+                    _buddyText.Text = "Listening (Local Speech)...";
+                    _inputBox.PlaceholderText = "Speak now...";
+                });
+
+                var psi = new System.Diagnostics.ProcessStartInfo
+                {
+                    FileName = "powershell.exe",
+                    Arguments = "-NoProfile -Command \"Add-Type -AssemblyName System.Speech; $r = New-Object System.Speech.Recognition.SpeechRecognitionEngine; $r.LoadGrammar((New-Object System.Speech.Recognition.DictationGrammar)); $r.SetInputToDefaultAudioDevice(); $res = $r.Recognize([TimeSpan]::FromSeconds(8)); if ($res) { Write-Output $res.Text }\"",
+                    RedirectStandardOutput = true,
+                    UseShellExecute = false,
+                    CreateNoWindow = true
+                };
+                using var proc = System.Diagnostics.Process.Start(psi);
+                var text = proc?.StandardOutput.ReadToEnd().Trim() ?? "";
+                proc?.WaitForExit();
+
+                DispatcherQueue.TryEnqueue(() =>
+                {
+                    _inputBox.PlaceholderText = "Ask VoxClick...";
+                    if (!string.IsNullOrWhiteSpace(text))
+                    {
+                        _inputBox.Text = text;
+                        SendCommand();
+                    }
+                    else
+                    {
+                        _buddyText.Text = "Didn't catch that. Try again.";
+                    }
+                });
+            }
+            catch (Exception ex)
+            {
+                DispatcherQueue.TryEnqueue(() => _buddyText.Text = $"Mic: {ex.Message}");
+            }
+        });
     }
 
     private void SendButton_Click(object sender, RoutedEventArgs e)
