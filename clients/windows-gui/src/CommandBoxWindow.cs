@@ -184,7 +184,47 @@ public sealed partial class CommandBoxWindow : Window
             Content = new FontIcon { Glyph = "\uE720", FontSize = 16 }
         };
         ToolTipService.SetToolTip(micButton, "Voice (Ctrl+Space)");
-        micButton.Click += (s, e) => _state.VoiceOn = !_state.VoiceOn;
+        micButton.Click += (s, e) =>
+        {
+            _ = System.Threading.Tasks.Task.Run(() =>
+            {
+                try
+                {
+                    DispatcherQueue.TryEnqueue(() =>
+                    {
+                        _buddyText.Text = "Listening (Local Speech)...";
+                        _inputBox.PlaceholderText = "Speak now...";
+                    });
+
+                    using var engine = new System.Speech.Recognition.SpeechRecognitionEngine();
+                    engine.LoadGrammar(new System.Speech.Recognition.DictationGrammar());
+                    engine.SetInputToDefaultAudioDevice();
+                    engine.SpeechHypothesized += (_, args) =>
+                    {
+                        DispatcherQueue.TryEnqueue(() => _inputBox.PlaceholderText = args.Result.Text);
+                    };
+
+                    var result = engine.Recognize(TimeSpan.FromSeconds(8));
+                    DispatcherQueue.TryEnqueue(() =>
+                    {
+                        _inputBox.PlaceholderText = "Ask VoxClick...";
+                        if (result != null && !string.IsNullOrWhiteSpace(result.Text))
+                        {
+                            _inputBox.Text = result.Text;
+                            SendCommand();
+                        }
+                        else
+                        {
+                            _buddyText.Text = "Didn't catch that. Try again.";
+                        }
+                    });
+                }
+                catch (Exception ex)
+                {
+                    DispatcherQueue.TryEnqueue(() => _buddyText.Text = $"Mic: {ex.Message}");
+                }
+            });
+        };
         Grid.SetColumn(micButton, 4);
         pillGrid.Children.Add(micButton);
 
