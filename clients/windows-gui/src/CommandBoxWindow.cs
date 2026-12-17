@@ -448,7 +448,7 @@ public sealed partial class CommandBoxWindow : Window
 
     private bool _isRecording;
 
-    private void StartLocalVoice()
+    public void StartLocalVoice()
     {
         if (_isRecording) return;
         _isRecording = true;

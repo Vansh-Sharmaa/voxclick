@@ -378,18 +378,9 @@ public sealed class SystemTrayManager : IDisposable
     /// </summary>
     private void BeginTalk()
     {
-        _state?.StartListening();
-
-        if (_talkKey == 0)
-        {
-            return;
-        }
-
-        _talkTimer ??= _dispatcher.CreateTimer();
-        _talkTimer.Interval = TimeSpan.FromMilliseconds(50);
-        _talkTimer.Tick -= OnTalkTick;
-        _talkTimer.Tick += OnTalkTick;
-        _talkTimer.Start();
+        var app = App.Current as App;
+        var win = app?.GetOrCreateWindow("commandBox", () => new CommandBoxWindow(_state!)) as CommandBoxWindow;
+        win?.StartLocalVoice();
     }
 
     private void OnTalkTick(DispatcherQueueTimer sender, object args)
