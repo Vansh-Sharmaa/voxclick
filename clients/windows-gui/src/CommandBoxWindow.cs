@@ -649,7 +649,7 @@ public sealed partial class CommandBoxWindow : Window
                 if (!string.IsNullOrWhiteSpace(text))
                 {
                     await System.Threading.Tasks.Task.Delay(1500);
-                    DispatcherQueue.TryEnqueue(() => overlay?.Close());
+                    DispatcherQueue.TryEnqueue(() => { try { overlay?.Close(); } catch { } });
                 }
             }
             catch (Exception ex)

@@ -829,7 +829,7 @@ public sealed class AppState : INotifyPropertyChanged
                         {
                             parts = new object[]
                             {
-                                new { text = $"You are a Windows 11 screen-aware desktop agent and assistant. The attached screenshot is {bounds.Width}x{bounds.Height} pixels (screen origin {bounds.X},{bounds.Y}).\n{historyBlock}Respond with ONLY ONE of:\n1. CLICK x y  (exact pixel coordinates on the screenshot to click)\n2. TYPE text  (text to type into the focused field)\n3. SAY answer  (a concise spoken answer if the user is asking a question)\n4. A single raw PowerShell command (no markdown, no backticks, no explanation).\nUser request: {text}" },
+                                new { text = $"You are a Windows 11 screen-aware desktop agent and assistant. The attached screenshot is {bounds.Width}x{bounds.Height} pixels (screen origin {bounds.X},{bounds.Y}).\n{historyBlock}Always reply with TWO lines:\nLine 1: REPLY: <short natural confirmation of what you are doing, e.g. 'Opening YouTube and searching for ASAP Rocky...'>\nLine 2: ONLY ONE of:\n1. CLICK x y  (exact pixel coordinates on the screenshot to click)\n2. TYPE text  (text to type into the focused field)\n3. SAY answer  (a concise spoken answer if the user is asking a question)\n4. A single raw PowerShell command (no markdown, no backticks, no explanation).\nUser request: {text}" },
                                 new { inlineData = new { mimeType = "image/png", data = imgB64 } }
                             }
                         }
@@ -838,10 +838,24 @@ public sealed class AppState : INotifyPropertyChanged
                 var resp = await http.PostAsync(
                     $"https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite:generateContent?key={apiKey}",
                     new System.Net.Http.StringContent(payload, System.Text.Encoding.UTF8, "application/json"));
-                if (!resp.IsSuccessStatusCode) return;
+                if (!resp.IsSuccessStatusCode)
+                {
+                    var errBody = await resp.Content.ReadAsStringAsync();
+                    _dispatcher.TryEnqueue(() => RaiseNotice("AI Error", $"HTTP {(int)resp.StatusCode}: {errBody}"));
+                    return;
+                }
                 var json = await resp.Content.ReadAsStringAsync();
                 using var doc = System.Text.Json.JsonDocument.Parse(json);
-                var cmd = doc.RootElement.GetProperty("candidates")[0].GetProperty("content").GetProperty("parts")[0].GetProperty("text").GetString()?.Trim() ?? "";
+                var raw = doc.RootElement.GetProperty("candidates")[0].GetProperty("content").GetProperty("parts")[0].GetProperty("text").GetString()?.Trim() ?? "";
+                var lines = raw.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+                string reply = "";
+                string cmd = raw;
+                if (lines.Length >= 2 && lines[0].StartsWith("REPLY:", StringComparison.OrdinalIgnoreCase))
+                {
+                    reply = lines[0].Substring(6).Trim();
+                    cmd = string.Join(" ", lines.Skip(1)).Trim();
+                    _dispatcher.TryEnqueue(() => RaiseNotice("VoxClick", reply));
+                }
                 cmd = cmd.Trim('`').Trim();
                 if (cmd.StartsWith("powershell", StringComparison.OrdinalIgnoreCase))
                     cmd = cmd.Substring(10).Trim();
@@ -896,7 +910,10 @@ public sealed class AppState : INotifyPropertyChanged
                 using var p = Process.Start(psi);
                 p?.WaitForExit(10000);
             }
-            catch { }
+            catch (Exception ex)
+            {
+                _dispatcher.TryEnqueue(() => RaiseNotice("AI Error", ex.Message));
+            }
         });
         return true;
     }
@@ -915,7 +932,7 @@ public sealed class AppState : INotifyPropertyChanged
                         _dispatcher.TryEnqueue(() => Ask(step));
                         return;
                     }
-                    await System.Threading.Tasks.Task.Delay(900);
+                    await System.Threading.Tasks.Task.Delay(2500);
                 }
             });
             return true;
@@ -1165,7 +1182,10 @@ public sealed class AppState : INotifyPropertyChanged
                     if (view.Contains(global::Windows.ApplicationModel.DataTransfer.StandardDataFormats.Text))
                         previous = await view.GetTextAsync();
                 }
-                catch { }
+                catch (Exception ex)
+            {
+                _dispatcher.TryEnqueue(() => RaiseNotice("AI Error", ex.Message));
+            }
 
                 var pkg = new global::Windows.ApplicationModel.DataTransfer.DataPackage();
                 pkg.SetText(text);
