@@ -196,21 +196,24 @@ public sealed partial class CommandBoxWindow : Window
                         _inputBox.PlaceholderText = "Speak now...";
                     });
 
-                    using var engine = new System.Speech.Recognition.SpeechRecognitionEngine();
-                    engine.LoadGrammar(new System.Speech.Recognition.DictationGrammar());
-                    engine.SetInputToDefaultAudioDevice();
-                    engine.SpeechHypothesized += (_, args) =>
+                    var psi = new System.Diagnostics.ProcessStartInfo
                     {
-                        DispatcherQueue.TryEnqueue(() => _inputBox.PlaceholderText = args.Result.Text);
+                        FileName = "powershell.exe",
+                        Arguments = "-NoProfile -Command \"Add-Type -AssemblyName System.Speech; $r = New-Object System.Speech.Recognition.SpeechRecognitionEngine; $r.LoadGrammar((New-Object System.Speech.Recognition.DictationGrammar)); $r.SetInputToDefaultAudioDevice(); $res = $r.Recognize([TimeSpan]::FromSeconds(8)); if ($res) { Write-Output $res.Text }\"",
+                        RedirectStandardOutput = true,
+                        UseShellExecute = false,
+                        CreateNoWindow = true
                     };
+                    using var proc = System.Diagnostics.Process.Start(psi);
+                    var text = proc?.StandardOutput.ReadToEnd().Trim() ?? "";
+                    proc?.WaitForExit();
 
-                    var result = engine.Recognize(TimeSpan.FromSeconds(8));
                     DispatcherQueue.TryEnqueue(() =>
                     {
                         _inputBox.PlaceholderText = "Ask VoxClick...";
-                        if (result != null && !string.IsNullOrWhiteSpace(result.Text))
+                        if (!string.IsNullOrWhiteSpace(text))
                         {
-                            _inputBox.Text = result.Text;
+                            _inputBox.Text = text;
                             SendCommand();
                         }
                         else
