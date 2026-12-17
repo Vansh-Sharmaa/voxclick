@@ -112,7 +112,7 @@ public sealed partial class CommandBoxWindow : Window
             Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
             Padding = new Thickness(0, 2, 0, 2)
         };
-        _inputBox.KeyDown += InputBox_KeyDown;
+        _inputBox.PreviewKeyDown += InputBox_KeyDown;
 
         _buddyIndicator = new Border
         {
@@ -446,8 +446,12 @@ public sealed partial class CommandBoxWindow : Window
     [System.Runtime.InteropServices.DllImport("winmm.dll", EntryPoint = "mciSendStringA", CharSet = System.Runtime.InteropServices.CharSet.Ansi)]
     private static extern int mciSendString(string lpstrCommand, System.Text.StringBuilder lpstrReturnString, int uReturnLength, IntPtr hwndCallback);
 
+    private bool _isRecording;
+
     private void StartLocalVoice()
     {
+        if (_isRecording) return;
+        _isRecording = true;
         _ = System.Threading.Tasks.Task.Run(async () =>
         {
             var wavPath = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "voxclick_voice.wav");
@@ -461,13 +465,16 @@ public sealed partial class CommandBoxWindow : Window
                     _inputBox.PlaceholderText = "Speak now...";
                 });
 
-                mciSendString("open new Type waveaudio Alias voxrec", null, 0, IntPtr.Zero);
+                int err = mciSendString("open new Type waveaudio Alias voxrec", null, 0, IntPtr.Zero);
+                if (err != 0) throw new Exception($"Mic open failed (MCI {err})");
                 mciSendString("set voxrec time format ms bitspersample 16 channels 1 samplespersec 16000", null, 0, IntPtr.Zero);
-                mciSendString("record voxrec", null, 0, IntPtr.Zero);
+                err = mciSendString("record voxrec", null, 0, IntPtr.Zero);
+                if (err != 0) throw new Exception($"Mic record failed (MCI {err})");
                 await System.Threading.Tasks.Task.Delay(5000);
                 mciSendString("stop voxrec", null, 0, IntPtr.Zero);
-                mciSendString($"save voxrec \"{wavPath}\"", null, 0, IntPtr.Zero);
+                err = mciSendString($"save voxrec \"{wavPath}\"", null, 0, IntPtr.Zero);
                 mciSendString("close voxrec", null, 0, IntPtr.Zero);
+                if (err != 0) throw new Exception($"Mic save failed (MCI {err})");
 
                 DispatcherQueue.TryEnqueue(() => _buddyText.Text = "Transcribing...");
 
@@ -537,6 +544,10 @@ public sealed partial class CommandBoxWindow : Window
             {
                 mciSendString("close voxrec", null, 0, IntPtr.Zero);
                 DispatcherQueue.TryEnqueue(() => _buddyText.Text = $"Mic: {ex.Message}");
+            }
+            finally
+            {
+                _isRecording = false;
             }
         });
     }
