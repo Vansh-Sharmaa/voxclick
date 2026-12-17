@@ -103,4 +103,14 @@ public sealed class VoiceOverlayWindow : Window
             _transcriptPill.Visibility = Visibility.Visible;
         });
     }
+
+    public void ShowStatus(string header, string message)
+    {
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            _waveText.Text = header;
+            _transcriptText.Text = message;
+            _transcriptPill.Visibility = Visibility.Visible;
+        });
+    }
 }

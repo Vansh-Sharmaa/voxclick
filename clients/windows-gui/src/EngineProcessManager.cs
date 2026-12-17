@@ -21,6 +21,7 @@ public sealed class EngineProcessManager : IDisposable
     private const int TailLines = 12;
 
     private readonly object _lock = new();
+    private readonly SemaphoreSlim _startGate = new(1, 1);
     private readonly List<string> _stderrTail = new();
     private Process? _process;
     private bool _disposed;
@@ -138,6 +139,21 @@ public sealed class EngineProcessManager : IDisposable
     /// </summary>
     public async Task<EngineEndpoint> StartAsync(CancellationToken cancellationToken = default)
     {
+        // Only one start at a time: two overlapping reconnects must not spawn
+        // two engines and orphan the first one.
+        await _startGate.WaitAsync(cancellationToken);
+        try
+        {
+            return await StartCoreAsync(cancellationToken);
+        }
+        finally
+        {
+            _startGate.Release();
+        }
+    }
+
+    private async Task<EngineEndpoint> StartCoreAsync(CancellationToken cancellationToken)
+    {
         lock (_lock)
         {
             if (_process is { HasExited: false })
@@ -204,34 +220,71 @@ public sealed class EngineProcessManager : IDisposable
             _process = process;
         }
 
-        var deadline = DateTime.UtcNow + StartupTimeout;
-        while (DateTime.UtcNow < deadline)
+        try
         {
-            cancellationToken.ThrowIfCancellationRequested();
-
-            if (process.HasExited)
+            var deadline = DateTime.UtcNow + StartupTimeout;
+            while (DateTime.UtcNow < deadline)
             {
-                // HasExited flips before the async ErrorDataReceived callbacks have
-                // necessarily run. Wait for the process to finish flushing those
-                // pipes, otherwise the reason it died is lost and all we can say
-                // is "no output captured" -- which hides the actual failure.
-                try { process.WaitForExit(TimeSpan.FromSeconds(1)); } catch { }
-                await Task.Delay(100, cancellationToken);
-                throw new InvalidOperationException(
-                    $"The engine exited with code {process.ExitCode} before it was ready. {StderrTail()}");
+                cancellationToken.ThrowIfCancellationRequested();
+
+                if (process.HasExited)
+                {
+                    // HasExited flips before the async ErrorDataReceived callbacks have
+                    // necessarily run. Wait for the process to finish flushing those
+                    // pipes, otherwise the reason it died is lost and all we can say
+                    // is "no output captured" -- which hides the actual failure.
+                    try { process.WaitForExit(TimeSpan.FromSeconds(1)); } catch { }
+                    await Task.Delay(100, cancellationToken);
+                    throw new InvalidOperationException(
+                        $"The engine exited with code {process.ExitCode} before it was ready. {StderrTail()}");
+                }
+
+                var endpoint = ReadHandshake(process.Id);
+                if (endpoint != null)
+                {
+                    return endpoint;
+                }
+
+                await Task.Delay(PollInterval, cancellationToken);
             }
 
-            var endpoint = ReadHandshake(process.Id);
-            if (endpoint != null)
-            {
-                return endpoint;
-            }
-
-            await Task.Delay(PollInterval, cancellationToken);
+            throw new TimeoutException(
+                $"The engine did not write engine.json within {StartupTimeout.TotalSeconds:0} seconds. {StderrTail()}");
         }
+        catch
+        {
+            // A superseded reconnect (cancellation) or a failed start must not
+            // leave an orphaned engine running in the background.
+            lock (_lock)
+            {
+                if (ReferenceEquals(_process, process))
+                {
+                    _process = null;
+                }
+            }
 
-        throw new TimeoutException(
-            $"The engine did not write engine.json within {StartupTimeout.TotalSeconds:0} seconds. {StderrTail()}");
+            try
+            {
+                if (!process.HasExited)
+                {
+                    process.Kill(true);
+                    process.WaitForExit(3000);
+                }
+            }
+            catch (InvalidOperationException)
+            {
+            }
+            catch (System.ComponentModel.Win32Exception)
+            {
+            }
+            finally
+            {
+                process.Dispose();
+                DeleteHandshake();
+            }
+
+            throw;
+        }
     }
 
     /// <summary>The handshake of the running child, or null when it is not serving.</summary>

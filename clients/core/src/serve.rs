@@ -346,6 +346,18 @@ impl<T: Transport> Engine<T> {
             Some(Value::String(s)) => Some(s.clone()),
             Some(_) => return self.error("bad_request", "reference_image must be a base64 string"),
         };
+        // Take a fresh frame before handing the request over: a question about
+        // "right now" must see the screen as it is when the user asks, not a
+        // frame up to one cadence interval old. The frame goes first, so the
+        // brain's newest frame is the one captured for this request.
+        if let Some(mut live) = self.live.take() {
+            self.last_frame = Instant::now();
+            let captured = live.client.capture_once();
+            self.live = Some(live);
+            if let Err(e) = captured {
+                self.error("capture", &e);
+            }
+        }
         self.with_client("input.text", |c| {
             c.send_text_with_context(&text, region, reference_image.as_deref())
         });

@@ -533,11 +533,17 @@ public sealed partial class CommandBoxWindow : Window
     private static extern int mciSendString(string lpstrCommand, System.Text.StringBuilder lpstrReturnString, int uReturnLength, IntPtr hwndCallback);
 
     private bool _isRecording;
+    private volatile bool _stopRecordingRequested;
 
     public void StartLocalVoice()
     {
-        if (_isRecording) return;
+        if (_isRecording)
+        {
+            _stopRecordingRequested = true;
+            return;
+        }
         _isRecording = true;
+        _stopRecordingRequested = false;
         _ = System.Threading.Tasks.Task.Run(async () =>
         {
             var wavPath = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "voxclick_voice.wav");
@@ -558,8 +564,8 @@ public sealed partial class CommandBoxWindow : Window
                 if (err != 0) throw new Exception($"Mic open failed (MCI {err})");
                 err = mciSendString("record voxrec", null, 0, IntPtr.Zero);
                 if (err != 0) throw new Exception($"Mic record failed (MCI {err})");
-                var frames = new[] { "● ○ ○  Listening...", "○ ● ○  Listening...", "○ ○ ●  Listening...", "○ ● ○  Listening..." };
-                for (int i = 0; i < 20; i++)
+                var frames = new[] { "● ○ ○  Listening (press again to stop)...", "○ ● ○  Listening (press again to stop)...", "○ ○ ●  Listening (press again to stop)...", "○ ● ○  Listening (press again to stop)..." };
+                for (int i = 0; i < 80 && !_stopRecordingRequested; i++)
                 {
                     var f = frames[i % frames.Length];
                     DispatcherQueue.TryEnqueue(() =>
@@ -677,7 +683,7 @@ public sealed partial class CommandBoxWindow : Window
     {
         if (_modeSelector.SelectedItem is string modeLabel && Modes.TryGetValue(modeLabel, out var mode))
         {
-            _state.Mode = mode;
+            _state.SelectMode(mode);
         }
     }
 

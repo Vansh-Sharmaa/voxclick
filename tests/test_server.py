@@ -508,6 +508,22 @@ def test_inspect_overlay_and_say():
     asyncio.run(run())
 
 
+def test_answer_emits_floating_card_event():
+    """A question answer becomes an ink.draw card for the GUI overlay, and the
+    client still acknowledges the line as a no-op instead of an unknown verb."""
+    line = r'answer "## Window\nIt shows a Notepad document."'
+
+    async def run():
+        async with client(capabilities=["draw"]) as (ws, s):
+            result = asyncio.create_task(s.call("act", lines=[line]))
+            ink = await until(ws, "ink.draw", shape="answer")
+            assert ink["params"]["text"] == "## Window\nIt shows a Notepad document."
+            await ack(ws, (await until(ws, "computer.commands"))["cmds"][0])
+            assert len(await result) == 1
+
+    asyncio.run(run())
+
+
 def test_port_probes_do_not_log_handshake_tracebacks(monkeypatch):
     """The app checks the port with a bare connect-and-close; plain HTTP
     clients send Connection: close. Neither is worth a traceback in

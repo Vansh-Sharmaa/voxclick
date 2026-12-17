@@ -171,10 +171,16 @@ def normalize_key(name: str) -> str | None:
         return None
     if len(k) == 1 and k in KEY_CODES:
         return k
-    # Keep the internal Quartz names stable across platforms. On Windows
-    # the literal Delete key is forward delete, while Backspace remains 0x08.
-    if sys.platform == "win32" and k == "delete":
-        return "forwarddelete"
+    # Keep the internal Quartz names stable across platforms. On Windows the
+    # literal Delete key is forward delete, while Backspace remains 0x08. The
+    # Windows client maps "forwarddelete"/"delete"/"del" to VK_DELETE (0x2E)
+    # and "backspace"/"bksp" to VK_BACK (0x08), so canonicalize here the same
+    # way instead of turning Backspace into "delete".
+    if sys.platform == "win32":
+        if k in {"delete", "del", "forwarddelete"}:
+            return "forwarddelete"
+        if k in {"backspace", "bksp"}:
+            return "backspace"
     k = ALIASES.get(k, k)
     return k if k in KEY_CODES else None
 

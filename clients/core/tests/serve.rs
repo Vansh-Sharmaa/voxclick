@@ -52,9 +52,17 @@ impl Brain {
         }
     }
     fn expect(&mut self, kind: &str) -> Value {
-        let (k, d) = self.next();
-        assert_eq!(k, kind, "{d}");
-        d
+        loop {
+            let (k, d) = self.next();
+            // Screen frames ride alongside the protocol; unless a test asks
+            // for one, skip them so a fresh capture at ask time does not look
+            // like a missing message.
+            if (k == "media" || k == "media.frame.meta") && kind != "media" && kind != "media.frame.meta" {
+                continue;
+            }
+            assert_eq!(k, kind, "{d}");
+            return d;
+        }
     }
     fn idle(&mut self) -> bool {
         self.0.recv(Duration::from_millis(20)).unwrap().is_none()
@@ -231,6 +239,24 @@ fn text_from_the_gui_reaches_the_brain() {
     r.send(r#"{"type":"input.text","text":"  "}"#);
     assert_eq!(r.find("error")[0]["code"], json!("bad_request"));
     assert!(r.brain.idle());
+}
+
+#[test]
+fn a_request_captures_a_fresh_frame_before_its_text() {
+    let mut r = rig();
+    r.start("dry-run", None, false);
+    r.brain.expect("session.create");
+    r.brain.drain();
+    r.send(r#"{"type":"input.text","text":"what is on my screen right now?"}"#);
+    // The screen as it is at ask time goes to the brain first, so its newest
+    // frame belongs to this request instead of an older cadence frame.
+    let (kind, frame) = r.brain.next();
+    assert_eq!(kind, "media", "a fresh screen frame precedes the text");
+    assert_eq!(frame["kind"], json!(MediaKind::ScreenFrame as u8));
+    assert_eq!(
+        r.brain.expect("input.text.append")["text"],
+        json!("what is on my screen right now?")
+    );
 }
 
 #[test]

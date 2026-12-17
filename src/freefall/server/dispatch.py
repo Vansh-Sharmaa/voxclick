@@ -235,6 +235,19 @@ class WireSink(Executor):
             return ExecResult(cmd, error="guide_mode: Guide never acts")
         if cmd.verb == "say":
             await s.emit("say", text=cmd.args["text"])
+        if cmd.verb in ("answer", "el_answer"):
+            # The answer card is drawn by the GUI's overlay. The line itself is
+            # still acknowledged by the client as a no-op, so the brain gets a
+            # clean result instead of an unknown-verb error.
+            text = cmd.args.get("text") or ""
+            if text:
+                await s.emit(
+                    "ink.draw",
+                    shape="answer",
+                    params={"text": text},
+                    color="#60a5fa",
+                    ttl_ms=0,
+                )
         if cmd.verb == "task":
             await s.publish_tasks()
         if s.local:

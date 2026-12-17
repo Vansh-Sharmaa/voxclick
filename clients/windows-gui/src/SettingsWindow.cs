@@ -259,8 +259,11 @@ public sealed partial class ConnectionSettingsPage : Page
         var models = new[]
         {
             "gemini-3.1-flash-lite",
+            "gemini-2.5-flash",
+            "gemini-2.5-pro",
             "gemini-4-live · Voice",
             "gemini-3.8-live · Voice",
+            "gpt-4o",
             "gpt-4o-realtime",
             "claude-3-7-sonnet"
         };

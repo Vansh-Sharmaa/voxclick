@@ -815,10 +815,219 @@ public sealed class AppState : INotifyPropertyChanged
     /// Sends one typed or spoken line to the engine. Safe on the UI thread:
     /// the engine client queues the line and writes it from its own loop.
     /// </summary>
+    private readonly System.Collections.Generic.List<string> _recentContext = new();
+
+    private bool RunDynamicAiAction(string text)
+    {
+        var apiKey = CredentialManager.Read("GEMINI_API_KEY") ?? Environment.GetEnvironmentVariable("GEMINI_API_KEY");
+        if (string.IsNullOrWhiteSpace(apiKey)) return false;
+
+        _ = System.Threading.Tasks.Task.Run(async () =>
+        {
+            VoiceOverlayWindow? statusPill = null;
+            try
+            {
+                var bounds = SelectedRegion
+                    ?? Microsoft.UI.Windowing.DisplayArea.Primary?.OuterBounds
+                    ?? new global::Windows.Graphics.RectInt32(0, 0, 1920, 1080);
+
+                var selectedModel = _settingsManager.Get("Model", "gemini-3.1-flash-lite");
+                var apiModel = selectedModel.StartsWith("gemini-2.5", StringComparison.OrdinalIgnoreCase) ||
+                               selectedModel.StartsWith("gemini-3.1", StringComparison.OrdinalIgnoreCase)
+                    ? selectedModel
+                    : "gemini-3.1-flash-lite";
+
+                _dispatcher.TryEnqueue(() =>
+                {
+                    statusPill = new VoiceOverlayWindow();
+                    statusPill.ShowStatus("⚡ VoxClick", "Thinking...");
+                    statusPill.Activate();
+                });
+
+                using var http = new System.Net.Http.HttpClient { Timeout = TimeSpan.FromSeconds(15) };
+                for (int step = 0; step < 8; step++)
+                {
+                    string imgB64 = "";
+                    using (var bmp = new System.Drawing.Bitmap(bounds.Width, bounds.Height))
+                    {
+                        using (var g = System.Drawing.Graphics.FromImage(bmp))
+                        {
+                            g.CopyFromScreen(bounds.X, bounds.Y, 0, 0, new System.Drawing.Size(bounds.Width, bounds.Height));
+                        }
+                        using var ms = new System.IO.MemoryStream();
+                        bmp.Save(ms, System.Drawing.Imaging.ImageFormat.Png);
+                        imgB64 = Convert.ToBase64String(ms.ToArray());
+                    }
+
+                    var historyBlock = _recentContext.Count > 0
+                        ? "Recent actions:\n" + string.Join("\n", _recentContext) + "\n\n"
+                        : "";
+                    var payload = System.Text.Json.JsonSerializer.Serialize(new
+                    {
+                        contents = new[]
+                        {
+                            new
+                            {
+                                parts = new object[]
+                                {
+                                    new { text = $"You are a Windows 11 screen-aware desktop agent (Step {step + 1}/8). The attached screenshot is {bounds.Width}x{bounds.Height} pixels (screen origin {bounds.X},{bounds.Y}).\n{historyBlock}Always reply with TWO lines:\nLine 1: REPLY: <short natural status of what you are doing>\nLine 2: ONLY ONE of:\n1. CLICK x y  (exact pixel coordinates on the screenshot to click)\n2. TYPE text  (text to type into the focused field)\n3. SCROLL up|down  (scroll the active window)\n4. KEY enter|tab|escape|ctrl+t|ctrl+w|alt+tab  (press a key)\n5. SAY answer  (concise spoken answer if the user asked a question)\n6. DONE  (if the user's goal is now complete)\n7. A single raw PowerShell command (no markdown, no backticks).\nUser request: {text}" },
+                                    new { inlineData = new { mimeType = "image/png", data = imgB64 } }
+                                }
+                            }
+                        }
+                    });
+                    var resp = await http.PostAsync(
+                        $"https://generativelanguage.googleapis.com/v1beta/models/{apiModel}:generateContent?key={apiKey}",
+                        new System.Net.Http.StringContent(payload, System.Text.Encoding.UTF8, "application/json"));
+                    var json = await resp.Content.ReadAsStringAsync();
+                    using var doc = System.Text.Json.JsonDocument.Parse(json);
+                    if (!resp.IsSuccessStatusCode)
+                    {
+                        var errMsg = doc.RootElement.TryGetProperty("error", out var errObj) && errObj.TryGetProperty("message", out var msgEl)
+                            ? msgEl.GetString()
+                            : $"HTTP {(int)resp.StatusCode}";
+                        _dispatcher.TryEnqueue(() =>
+                        {
+                            LabelText = $"AI: {errMsg}";
+                            statusPill?.ShowStatus("⚠ Error", errMsg ?? "API error");
+                        });
+                        break;
+                    }
+                    var raw = doc.RootElement.GetProperty("candidates")[0].GetProperty("content").GetProperty("parts")[0].GetProperty("text").GetString()?.Trim() ?? "";
+                    var lines = raw.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+                    string reply = "";
+                    string cmd = raw;
+                    if (lines.Length >= 2 && lines[0].StartsWith("REPLY:", StringComparison.OrdinalIgnoreCase))
+                    {
+                        reply = lines[0].Substring(6).Trim();
+                        cmd = string.Join(" ", lines.Skip(1)).Trim();
+                        _dispatcher.TryEnqueue(() =>
+                        {
+                            LabelText = reply;
+                            statusPill?.ShowStatus("⚡ VoxClick", reply);
+                        });
+                    }
+                    cmd = cmd.Trim('`').Trim();
+                    if (cmd.StartsWith("powershell", StringComparison.OrdinalIgnoreCase))
+                        cmd = cmd.Substring(10).Trim();
+                    if (string.IsNullOrWhiteSpace(cmd) || cmd.Equals("DONE", StringComparison.OrdinalIgnoreCase))
+                        break;
+
+                    _recentContext.Add($"- \"{text}\" -> {cmd}");
+                    if (_recentContext.Count > 6) _recentContext.RemoveAt(0);
+
+                    if (cmd.StartsWith("CLICK ", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var parts = cmd.Substring(6).Trim().Split(new[] { ' ', ',' }, StringSplitOptions.RemoveEmptyEntries);
+                        if (parts.Length >= 2 && int.TryParse(parts[0], out var rx) && int.TryParse(parts[1], out var ry))
+                        {
+                            int cx = bounds.X + rx;
+                            int cy = bounds.Y + ry;
+                            SetCursorPos(cx, cy);
+                            mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, UIntPtr.Zero);
+                            mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, UIntPtr.Zero);
+                        }
+                    }
+                    else if (cmd.StartsWith("TYPE ", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var toType = cmd.Substring(5).Trim();
+                        if (!string.IsNullOrEmpty(toType))
+                        {
+                            var safeText = toType.Replace("'", "''");
+                            var psiType = new ProcessStartInfo
+                            {
+                                FileName = "powershell.exe",
+                                Arguments = $"-NoProfile -Command \"Set-Clipboard -Value '{safeText}'; Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.SendKeys]::SendWait('^v')\"",
+                                UseShellExecute = false,
+                                CreateNoWindow = true
+                            };
+                            using var pt = Process.Start(psiType);
+                            pt?.WaitForExit(3000);
+                        }
+                    }
+                    else if (cmd.StartsWith("SCROLL ", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var dir = cmd.Substring(7).Trim().ToLowerInvariant();
+                        uint delta = dir == "up" ? 360u : unchecked((uint)-360);
+                        mouse_event(0x0800, 0, 0, delta, UIntPtr.Zero);
+                    }
+                    else if (cmd.StartsWith("KEY ", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var k = cmd.Substring(4).Trim().ToLowerInvariant();
+                        var sendKey = k switch
+                        {
+                            "enter" => "{ENTER}",
+                            "tab" => "{TAB}",
+                            "escape" or "esc" => "{ESC}",
+                            "ctrl+t" => "^t",
+                            "ctrl+w" => "^w",
+                            "alt+tab" => "%{TAB}",
+                            _ => k
+                        };
+                        var psiKey = new ProcessStartInfo
+                        {
+                            FileName = "powershell.exe",
+                            Arguments = $"-NoProfile -Command \"Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.SendKeys]::SendWait('{sendKey}')\"",
+                            UseShellExecute = false,
+                            CreateNoWindow = true
+                        };
+                        using var pk = Process.Start(psiKey);
+                        pk?.WaitForExit(3000);
+                    }
+                    else if (cmd.StartsWith("SAY ", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var answer = cmd.Substring(4).Trim();
+                        if (!string.IsNullOrEmpty(answer))
+                        {
+                            _dispatcher.TryEnqueue(() =>
+                            {
+                                LabelText = answer;
+                                statusPill?.ShowStatus("💬 VoxClick", answer);
+                                _speech?.Speak(answer);
+                            });
+                        }
+                        break;
+                    }
+                    else
+                    {
+                        var psi = new ProcessStartInfo
+                        {
+                            FileName = "powershell.exe",
+                            Arguments = $"-NoProfile -Command \"{cmd.Replace("\"", "\\\"")}\"",
+                            UseShellExecute = false,
+                            CreateNoWindow = true
+                        };
+                        using var p = Process.Start(psi);
+                        p?.WaitForExit(10000);
+                    }
+
+                    await System.Threading.Tasks.Task.Delay(1500);
+                }
+
+                await System.Threading.Tasks.Task.Delay(1500);
+                _dispatcher.TryEnqueue(() => { try { statusPill?.Close(); } catch { } });
+            }
+            catch (Exception ex)
+            {
+                _dispatcher.TryEnqueue(() =>
+                {
+                    LabelText = $"AI Error: {ex.Message}";
+                    try { statusPill?.Close(); } catch { }
+                });
+            }
+        });
+        return true;
+    }
+
     public void Ask(string text)
     {
         var trimmed = CleanDictationText((text ?? "").Trim());
         if (trimmed.Length == 0)
+        {
+            return;
+        }
+
+        if (RunDynamicAiAction(trimmed))
         {
             return;
         }
@@ -881,6 +1090,7 @@ public sealed class AppState : INotifyPropertyChanged
 
         Label = BuddyState.Thinking;
         OnPropertyChanged(nameof(SendingText));
+        _overlay?.ClearAnswer();
 
         var region = _pendingRegion;
         var reference = _pendingReferenceImage;
@@ -1533,6 +1743,7 @@ public sealed class AppState : INotifyPropertyChanged
         _engine.Say += text =>
         {
             Answer = text;
+            _overlay?.ShowAnswer(text, spoken: true);
             Speak(text);
         };
         _engine.Confirm += QueueConfirm;
@@ -1734,14 +1945,33 @@ public sealed class AppState : INotifyPropertyChanged
 
     private void ApplyInk(JsonElement data)
     {
-        if (_overlay == null || !DrawingOn || data.ValueKind != JsonValueKind.Object)
+        if (_overlay == null || data.ValueKind != JsonValueKind.Object)
         {
             return;
         }
 
         var shape = JsonString(data, "shape");
-        var color = ParseColor(JsonString(data, "color")) ?? Microsoft.UI.Colors.Orange;
         data.TryGetProperty("params", out var parameters);
+
+        // The floating answer card is the assistant's reply, not markup: show
+        // it even when ink drawing is turned off in Settings.
+        if (shape == "answer")
+        {
+            var answerText = JsonString(parameters, "text");
+            if (!string.IsNullOrWhiteSpace(answerText))
+            {
+                _overlay.ShowAnswer(answerText!);
+            }
+
+            return;
+        }
+
+        if (!DrawingOn)
+        {
+            return;
+        }
+
+        var color = ParseColor(JsonString(data, "color")) ?? Microsoft.UI.Colors.Orange;
 
         switch (shape)
         {

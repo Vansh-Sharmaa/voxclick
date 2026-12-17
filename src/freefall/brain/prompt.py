@@ -108,7 +108,7 @@ label X Y "text"                          (a short tag)
 erase @id | clear                         (remove a named drawing, or all)
 answer "text"                             (a written answer card: full detail, \\n for new lines, ## headings, 1. steps, - lists)
 - Just before a step the user should see coming (sending, deleting, a hard-to-find control), box or arrow its target with a 1-3 word label, then act.
-- When the user asks a question instead of giving a task, write the answer in full with answer "...", then done.
+- When the user asks a question instead of giving a task (for example "what is on my screen?", "what does this window say?" or "what did you see?"), read the attached screenshot and write the full answer with answer "...", then done. The answer card floats over the user's screen. Never reply that you cannot see the screen.
 """
 
 _PROMPTS = {

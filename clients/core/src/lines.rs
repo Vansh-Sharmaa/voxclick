@@ -7,7 +7,7 @@
 //! press KEY[+KEY]     hold KEY | release KEY                 wait MS
 //! press #N            type #N "text"                         focus #N
 //! open "App or folder"
-//! inspect/say/done/note/task/point ...   (no input: acknowledged as noop)
+//! inspect/say/done/note/task/point/answer ...   (no input: acknowledged as noop)
 //! ```
 //!
 //! The brain strips bullets, backticks and `click(...)` brackets, then sends
@@ -16,10 +16,11 @@
 //! Element lines always arrive in the form above.
 //!
 //! TODO(draw): drawing on screen (box, circle, arrow, step, label, card, pen,
-//! marker, erase, clear, answer; `x-draw` in protocol/freefall-protocol.v1.json
-//! and docs/draw.md) is not implemented on Windows and Linux yet. These clients
-//! do not send the `draw` capability, so the brain sends them only `point` and
-//! the v1 ink lines; an overlay per display, the checks and `draw.event` come later.
+//! marker, erase, clear; `x-draw` in protocol/freefall-protocol.v1.json
+//! and docs/draw.md) is not implemented on Windows and Linux yet. The `answer`
+//! card is the exception: the brain also sends it as an `ink.draw` event that
+//! the GUI overlay renders, and the command line is acknowledged here as a
+//! no-op so the brain does not see an unknown-verb error.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Button {
@@ -335,7 +336,9 @@ pub fn parse(line: &str) -> Result<Line, String> {
             }
             Line::Open { target }
         }
-        "inspect" | "say" | "done" | "note" | "task" | "point" => Line::NoInput { verb: verb.into() },
+        "inspect" | "say" | "done" | "note" | "task" | "point" | "answer" | "el_answer" => {
+            Line::NoInput { verb: verb.into() }
+        }
         "" => return Err("empty line".into()),
         other => return Err(format!("unknown verb {other}")),
     })
@@ -404,6 +407,18 @@ mod tests {
         assert_eq!(
             parse(r#"say "This is a dry run.""#).unwrap(),
             Line::NoInput { verb: "say".into() }
+        );
+        // The brain sends question answers as `answer "..."` (and `answer #N
+        // "..."` for an element); the GUI renders them from the ink.draw event.
+        assert_eq!(
+            parse("answer \"## Window\\nIt shows a document.\"").unwrap(),
+            Line::NoInput { verb: "answer".into() }
+        );
+        assert_eq!(
+            parse(r#"answer #2 "This button saves.""#).unwrap(),
+            Line::NoInput {
+                verb: "answer".into()
+            }
         );
         assert_eq!(parse("drag 1 2 3 4").unwrap().point(), Some((1, 2)));
         assert_eq!(parse("hold Control").unwrap(), Line::Hold { key: "control".into() });

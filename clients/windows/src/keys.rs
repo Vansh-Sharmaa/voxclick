@@ -34,8 +34,13 @@ pub const WHEEL_DELTA: i64 = 120;
 pub const MODIFIER_VKS: [u16; 8] = [0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0x5B, 0x5C];
 
 const NAMED: &[(&str, u16)] = &[
-    ("delete", 0x08),
+    // Windows naming: Delete (forward delete, VK_DELETE 0x2E) and Backspace
+    // (0x08) are different keys. The model writes `press del` / `press delete`
+    // / `press backspace`; accept all spellings and keep them distinct.
+    ("delete", 0x2E),
+    ("del", 0x2E),
     ("backspace", 0x08),
+    ("bksp", 0x08),
     ("tab", 0x09),
     ("return", 0x0D),
     ("enter", 0x0D),
@@ -78,6 +83,8 @@ const EXTENDED: &[&str] = &[
     "up",
     "right",
     "down",
+    "delete",
+    "del",
     "forwarddelete",
     "cmd",
     "win",
@@ -488,6 +495,13 @@ mod tests {
         assert!(virtual_key("f13").is_err());
         assert!(virtual_key("hyper").is_err());
         assert!(is_extended("left") && !is_extended("a"));
+        // Delete (forward delete) and Backspace are different keys on Windows.
+        assert_eq!(virtual_key("delete").unwrap(), Vk::Code(0x2E));
+        assert_eq!(virtual_key("del").unwrap(), Vk::Code(0x2E));
+        assert_eq!(virtual_key("forwarddelete").unwrap(), Vk::Code(0x2E));
+        assert_eq!(virtual_key("backspace").unwrap(), Vk::Code(0x08));
+        assert_eq!(virtual_key("bksp").unwrap(), Vk::Code(0x08));
+        assert!(is_extended("delete") && is_extended("del") && !is_extended("backspace"));
         for k in EXTENDED {
             let Vk::Code(vk) = virtual_key(k).unwrap() else {
                 panic!("{k}")
