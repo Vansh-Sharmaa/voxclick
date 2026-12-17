@@ -854,7 +854,11 @@ public sealed class AppState : INotifyPropertyChanged
                 {
                     reply = lines[0].Substring(6).Trim();
                     cmd = string.Join(" ", lines.Skip(1)).Trim();
-                    _dispatcher.TryEnqueue(() => RaiseNotice("VoxClick", reply));
+                    _dispatcher.TryEnqueue(() =>
+                    {
+                        LabelText = reply;
+                        RaiseNotice("VoxClick", reply);
+                    });
                 }
                 cmd = cmd.Trim('`').Trim();
                 if (cmd.StartsWith("powershell", StringComparison.OrdinalIgnoreCase))
