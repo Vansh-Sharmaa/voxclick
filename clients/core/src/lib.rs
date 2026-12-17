@@ -9,6 +9,7 @@
 pub mod backend;
 pub mod base64;
 pub mod fakes;
+pub mod launch;
 pub mod lines;
 pub mod media;
 pub mod plan;

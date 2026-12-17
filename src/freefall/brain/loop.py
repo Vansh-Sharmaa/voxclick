@@ -489,7 +489,7 @@ class Brain:
             else:
                 self._refused_turn = True
                 self.confirmed.append(f"{cmd.as_written} (refused: background mode)")
-                can_open = self.cfg.app_client and resolve_platform(self.cfg.platform) == "macos"
+                can_open = self.cfg.app_client
                 how = (
                     'To launch or switch to an app write open "App Name".'
                     if can_open
@@ -1732,6 +1732,50 @@ class Brain:
         return p
 
     # -------------------------------------------------------------------- run
+    async def run_lines(self, lines: list[str], *, title: str = "Workflow") -> RunResult:
+        """Run a fixed list of command lines (a saved workflow, a scripted
+        sequence) through the same gate, executor and modes as planner lines.
+        No model is called. Each line is dispatched in order; a denied or
+        failed line stops the run, like a refused line in a planner turn."""
+        self.task = title
+        self._run_started = self.clock.now()
+        first = await self.ring.wait_first(timeout=5.0)
+        if first is None:
+            return RunResult("error", error="no frames captured (Screen Recording permission?)")
+        frame = self.ring.newest() or first
+        result = RunResult("done")
+        try:
+            for i, line in enumerate(lines, 1):
+                if self.killswitch.stopped:
+                    result.status, result.summary = "stopped", self.killswitch.reason or "stopped"
+                    break
+                if self.clock.now() - self._run_started > self.cfg.max_seconds:
+                    result.status = "timeout"
+                    break
+                table = self.elements.for_frame(frame.width, frame.height) if self.elements else None
+                cmd = parse_line(line, width=frame.width, height=frame.height, elements=table)
+                if not isinstance(cmd, Command) or "\n" in line or "\r" in line:
+                    result.status, result.error = "error", f"invalid workflow line {i}: {line[:80]}"
+                    break
+                t = self.clock.now()
+                timing = ActionTiming(1, i, cmd.raw, frame.t, t, t, t, t)
+                await self._dispatch(cmd, timing, frame)
+                result.commands += 1
+                extra = timing.extra
+                if extra.get("error") or extra.get("verdict") == "deny":
+                    result.status = "stopped" if self.killswitch.stopped else "error"
+                    result.error = extra.get("error") or f"line {i} denied: {extra.get('verdict')}"
+                    break
+            else:
+                result.summary = f"{len(lines)} step(s) ran"
+        finally:
+            await self._let_go_bounded("workflow ended")
+            released = self.executor.release_all()
+            if released:
+                self.print(f"released held input: {' '.join(e.describe() for e in released)}")
+        result.timings = self.timings
+        return result
+
     async def run(self, task: str) -> RunResult:
         """Run a task. Held keys and buttons are released however it ends,
         including a cancel (user stop, session closed) or an unexpected error."""

@@ -193,6 +193,18 @@ pub struct SessionCreate {
     /// macos, windows or linux; absent: the brain assumes its own OS.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub platform: Option<String>,
+    /// smart, every or never; absent: the brain's configured default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub approval_mode: Option<String>,
+    /// Reply and command language (ISO 639-1); absent: the brain's config.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
+    /// User-selected crop [x, y, w, h] in frame pixels for the first task.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub region: Option<[f64; 4]>,
+    /// One-shot base64 reference image for the first task.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reference_image: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

@@ -375,6 +375,7 @@ class LocalTranscription:
     def __init__(self, spec: str, language_hint: str = ""):
         self.name = spec
         self.language_hint = language_hint
+        self.vocabulary = ""  # dictation prompt line (not used by onnx-asr itself)
         self.last_ms = 0.0
 
     async def warm(self) -> None:

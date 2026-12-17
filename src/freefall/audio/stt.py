@@ -128,6 +128,7 @@ class OpenAITranscription:
         self._key = api_key
         self.base_url = base_url
         self.language = normalize_language(language)
+        self.vocabulary = ""  # dictation prompt line (names/terms), set by dictation.py
         self.last_ms = 0.0
         self.last_request: dict[str, str] = {}  # form fields of the last call (tests, logs); never the key
 
@@ -135,6 +136,8 @@ class OpenAITranscription:
         data = {"model": self.model, "response_format": "json"}
         if self.language:
             data["language"] = self.language
+        if self.vocabulary:
+            data["prompt"] = self.vocabulary
         return data
 
     @property
@@ -169,13 +172,17 @@ class GeminiTranscription:
         self._key = api_key
         self.base_url = base_url
         self.language = normalize_language(language)
+        self.vocabulary = ""
         self.last_ms = 0.0
 
     @property
     def prompt(self) -> str:
-        if not self.language:
-            return self._PROMPT
-        return f"The speaker uses {language_name(self.language)}. " + self._PROMPT
+        base = self._PROMPT
+        if self.language:
+            base = f"The speaker uses {language_name(self.language)}. " + base
+        if self.vocabulary:
+            base = f"{self.vocabulary} " + base
+        return base
 
     @property
     def key_missing(self) -> bool:
@@ -365,6 +372,7 @@ class FakeSTT:
     def __init__(self, text: str = ""):
         self.text = text
         self.name = "fake"
+        self.vocabulary = ""
         self.calls = 0
 
     async def transcribe(self, pcm: bytes, rate: int) -> str:

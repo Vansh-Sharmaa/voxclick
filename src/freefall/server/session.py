@@ -18,6 +18,7 @@ from PIL import Image
 from .. import draw, instant
 from ..app_notes import AppNotes
 from ..audio.local_speech import LocalSpeechError, is_local
+from .. import local_mode
 from ..audio.early import EarlyTranscriber, early_enabled
 from ..audio.stt import AudioTooLong, MissingSTTKey, make_stt, voice_stays_local
 from ..audio.utterance import clean_transcript, heard_speech, is_stop
@@ -200,6 +201,128 @@ def failure_note(result, message: str) -> str:
 
 # Longest push to talk transcribed (24 kHz PCM16 in the buffer); also DeepSeek's cap.
 MAX_TALK_S = 120
+# One-shot reference image attached from the command box (decoded bytes).
+MAX_REFERENCE_BYTES = 8_000_000
+MAX_IMAGE_PIXELS = 16_000_000
+
+
+def decode_reference_image(value, t):
+    """Decode `reference_image` from session.create: base64 JPEG or PNG (a
+    `data:` URL is accepted) into a Frame. Raises ValueError for anything
+    else, so a malformed attachment never reaches a model."""
+    import base64
+
+    if not isinstance(value, str):
+        raise ValueError("invalid reference_image")
+    text = value.strip()
+    if text.startswith("data:"):
+        head, sep, text = text.partition(",")
+        if not sep or ";base64" not in head:
+            raise ValueError("invalid reference_image")
+    try:
+        raw = base64.b64decode(text, validate=True)
+    except Exception:
+        raise ValueError("invalid reference_image") from None
+    if not raw or len(raw) > MAX_REFERENCE_BYTES:
+        raise ValueError("invalid reference_image")
+    try:
+        with Image.open(BytesIO(raw), formats=["JPEG", "PNG"]) as im:
+            if im.width * im.height > MAX_IMAGE_PIXELS or im.width < 1 or im.height < 1:
+                raise ValueError("reference image too large")
+            im.load()
+            w, h = im.size
+            if im.format == "JPEG":
+                jpeg = raw
+            else:
+                buf = BytesIO()
+                im.convert("RGB").save(buf, "JPEG", quality=85)
+                jpeg = buf.getvalue()
+    except ValueError:
+        raise
+    except Exception:
+        raise ValueError("invalid reference_image") from None
+    return Frame(jpeg=jpeg, width=w, height=h, t=t, label="the user's reference image")
+
+
+def parse_region(value):
+    """Validate a user-selected crop [x, y, w, h] in frame pixels."""
+    if (
+        not isinstance(value, list)
+        or len(value) != 4
+        or not all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for v in value)
+    ):
+        raise ValueError("invalid region")
+    x, y, w, h = (float(v) for v in value)
+    if x < 0 or y < 0 or w <= 0 or h <= 0:
+        raise ValueError("invalid region")
+    return [x, y, w, h]
+
+
+def region_crop(frame, region):
+    """A zoomed JPEG crop of `region` [x, y, w, h] in frame pixels, as a Frame
+    for Brain.extra_images; None when nothing of it is inside the frame."""
+    x, y, w, h = region
+    left, top = max(0, int(round(x))), max(0, int(round(y)))
+    right, bottom = min(frame.width, int(round(x + w))), min(frame.height, int(round(y + h)))
+    if right <= left or bottom <= top:
+        return None
+    try:
+        img = Image.open(BytesIO(frame.jpeg))
+        crop = img.crop((left, top, right, bottom))
+        scale = min(4.0, 640 / max(crop.width, crop.height, 1))
+        if scale > 1:
+            crop = crop.resize((int(crop.width * scale), int(crop.height * scale)))
+        buf = BytesIO()
+        crop.convert("RGB").save(buf, "JPEG", quality=80)
+    except Exception:
+        return None
+    return Frame(
+        jpeg=buf.getvalue(),
+        width=crop.width,
+        height=crop.height,
+        t=frame.t,
+        label=f"the selected region ({left}, {top}, {right}, {bottom}) at {scale:.1f}x zoom",
+    )
+
+
+def region_in_frame(frame, region, displays=None):
+    """Map a user region [x, y, w, h] in display points to pixels of `frame`.
+
+    The app reports the region relative to the captured display's origin in
+    physical pixels (display points on Windows). A frame may be downscaled
+    (max width 1920) or, in Private mode, show a crop of the target app's
+    windows, so the region is scaled through the display info from
+    session.create when it is known.
+    """
+    x, y, w, h = (float(v) for v in region)
+    displays = displays or {}
+    meta = frame.meta if isinstance(frame.meta, dict) else {}
+    d = displays.get(meta.get("display")) if isinstance(displays, dict) else None
+    crop = meta.get("region")
+    if (
+        isinstance(crop, list)
+        and len(crop) == 4
+        and all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in crop)
+    ):
+        ox, oy, rw, rh = (float(v) for v in crop)
+        if rw > 0 and rh > 0:
+            dx = dy = 0.0
+            if isinstance(d, dict):
+                try:
+                    dx, dy = float(d["origin"][0]), float(d["origin"][1])
+                except (KeyError, IndexError, TypeError, ValueError):
+                    dx = dy = 0.0
+            sx, sy = frame.width / rw, frame.height / rh
+            return [(dx + x - ox) * sx, (dy + y - oy) * sy, w * sx, h * sy]
+    if isinstance(d, dict):
+        try:
+            w_pt, h_pt = float(d["width_pt"]), float(d["height_pt"])
+        except (KeyError, TypeError, ValueError):
+            w_pt = h_pt = 0.0
+        if w_pt > 0 and h_pt > 0:
+            sx, sy = frame.width / w_pt, frame.height / h_pt
+            return [x * sx, y * sy, w * sx, h * sy]
+    return [x, y, w, h]
 
 
 class Session:
@@ -260,6 +383,17 @@ class Session:
         # display.
         self.capture_mode = "screen"
         self.confirmations = getattr(cfg, "confirmations", True)
+        # Approval preset from config or session.create: smart | every | never.
+        self.approval_mode = getattr(cfg, "approval_mode", "smart")
+        # Reply and command language from session.create (ISO 639-1); ""
+        # = the brain's configured language, else stt_language.
+        self.language = ""
+        # User-selected crop [x, y, w, h] in frame pixels: the next turn gets a
+        # zoomed copy of it as an extra image (coordinates stay full-frame).
+        self.region = None
+        # One-shot reference image (Frame) attached from the command box; sent
+        # with the next task's first turn only, never stored.
+        self.reference_image = None
         # The client's OS from session.create (macos, windows, linux); None
         # until a client names one: the brain's own OS (platforms.py).
         self.platform = None
@@ -396,6 +530,28 @@ class Session:
         self.capture_mode = capture or ("app" if self.target_app else "screen")
         if data.get("confirmations") is False:
             self.confirmations = False
+        approval = data.get("approval_mode")
+        if approval is not None:
+            if approval not in ("smart", "every", "never"):
+                raise ValueError("invalid approval_mode")
+            self.approval_mode = approval
+        language = data.get("language")
+        if language is not None:
+            from ..audio.stt import normalize_language
+
+            if not isinstance(language, str):
+                raise ValueError("invalid language")
+            try:
+                self.language = normalize_language(language)
+            except ValueError:
+                raise ValueError("invalid language") from None
+        region = data.get("region")
+        self.region = parse_region(region) if region is not None else None
+        reference = data.get("reference_image")
+        if reference is not None:
+            self.reference_image = decode_reference_image(reference, self.clock.now())
+        else:
+            self.reference_image = None
         platform = data.get("platform")
         if platform is not None and platform not in PLATFORMS:
             raise ValueError("invalid platform")
@@ -656,7 +812,21 @@ class Session:
                     raise ValueError("unknown routine")
                 # Typed by the user, unless it is a History replay: a replayed
                 # title may be model text, so it never becomes a user task.
-                await self.start(d["text"], user=not replay)
+                # One-shot context for this request: a user-selected region
+                # and/or reference image (session.create carries the same).
+                region, reference = self.region, self.reference_image
+                if "region" in d:
+                    region = parse_region(d["region"]) if d["region"] is not None else None
+                if "reference_image" in d:
+                    value = d["reference_image"]
+                    reference = decode_reference_image(value, self.clock.now()) if value is not None else None
+                old_region, old_reference = self.region, self.reference_image
+                self.region, self.reference_image = region, reference
+                try:
+                    await self.start(d["text"], user=not replay)
+                except Exception:
+                    self.region, self.reference_image = old_region, old_reference
+                    raise
             case "client.state":
                 held = d.get("held", [])
                 if not isinstance(held, list) or not all(isinstance(k, str) for k in held):
@@ -835,7 +1005,7 @@ class Session:
                 frames_per_turn=cfg.frames_per_turn,
                 app_response_timeout_s=cfg.app_response_timeout_s,
                 coordinate_space=cfg.coordinate_space,
-                language=cfg.stt_language,
+                language=self.language or cfg.language or cfg.stt_language,
                 guide=guide,
                 platform=self.platform,
                 app_client=not self.local,
@@ -871,6 +1041,22 @@ class Session:
                 + "\n".join(f"- User asked: {q!r}; you answered: {a}" for q, a in self.guide_history[-GUIDE_HISTORY:])
             )
         return b
+
+    def attach_context_images(self, b):
+        """Give the next planned task's first turn the one-shot user context:
+        the reference image attached from the command box and/or a zoomed crop
+        of the user-selected region. Both are consumed here, never stored."""
+        if self.reference_image is not None:
+            ref = self.reference_image
+            self.reference_image = None
+            b.extra_images.append(ref)
+        region = self.region
+        if region is not None:
+            self.region = None
+            frame = self.ring.newest()
+            crop = region_crop(frame, region_in_frame(frame, region, self.displays)) if frame is not None else None
+            if crop is not None:
+                b.extra_images.append(crop)
 
     @property
     def history(self):
@@ -928,6 +1114,11 @@ class Session:
         # A task re-activated from the list or sent to a named provider is
         # always planned by the model.
         if routine is None and key is None and provider is None:
+            # Saved workflows: "save workflow ...", "run workflow ... with ...",
+            # "delete workflow ...", "list workflows" (src/freefall/workflows.py).
+            handled = await self.maybe_workflow(text, mode, decider, user=user)
+            if handled is not None:
+                return handled
             # Browser shortcuts need the app input goes to: the target, else
             # the app the client reports in front (None when it does not say).
             front = self.state.get("frontmost_app")
@@ -937,6 +1128,23 @@ class Session:
             )
             if intent is not None:
                 return self.start_instant(text, intent, mode, decider, user=user)
+        # Local-only mode: no key, no network, no model. Instant commands
+        # (already tried above when provider is None), workflows and local
+        # element commands run; anything else reports that local mode has no
+        # model instead of calling one (src/freefall/local_mode.py).
+        if routine is None and key is None and local_mode.is_local(provider or self.cfg.provider):
+            if provider is not None:
+                front = self.state.get("frontmost_app")
+                app = self.target_app or (front if isinstance(front, str) else None)
+                intent = instant.match(
+                    text, last_scroll=self.last_scroll, now=self.clock.now(), platform=self.platform, app=app
+                )
+                if intent is not None:
+                    return self.start_instant(text, intent, mode, decider, user=user)
+            lines = await self.local_lines(text)
+            if lines is not None:
+                return self.start_local(text, lines, mode, decider, user=user)
+            return await self.local_unavailable(text, user=user)
         self.require_key(provider or self.cfg.provider)
         # A scripted planner (fake:demo and friends) replays fixed clicks and
         # keys without looking at the screen: never let them reach a real app.
@@ -989,6 +1197,7 @@ class Session:
                 self.planning = b
                 try:
                     if routine is None:
+                        self.attach_context_images(b)
                         result = await b.run(t.title)
                     else:
                         result = await routines.replay(b, routine)
@@ -999,6 +1208,7 @@ class Session:
                             b = self.planning = self.brain(planning=True)
                             b.hints.append(hint)
                             b.private_hints.append(hint)
+                            self.attach_context_images(b)
                             result = await b.run(routine.request)
                 finally:
                     self.planning = None
@@ -1052,11 +1262,215 @@ class Session:
         log(f"task {t.id} failed: {message}")
         await self.emit("error", code="task", message=message)
 
+    # ----------------------------------------------------------- workflows
+    async def maybe_workflow(self, text, mode=None, decider=None, user=False):
+        """Handle "save/run/delete/list workflow ..." without a model.
+        Returns the task description when the text was a workflow command,
+        else None (the text goes on to instant matching or the planner)."""
+        from ..workflows import WorkflowError, WorkflowStore, parse_command
+
+        parsed = parse_command(text)
+        if parsed is None:
+            return None
+        action, name, value = parsed
+        store = WorkflowStore(self.cfg.data_dir)
+        try:
+            if action == "save":
+                key = store.save(name, value)
+                return await self._workflow_notice(
+                    text, f'Workflow "{key}" saved. Run it with: run workflow {key}', user=user
+                )
+            if action == "delete":
+                if not store.delete(name):
+                    raise WorkflowError(f'no workflow named "{name}"')
+                return await self._workflow_notice(text, f'Workflow "{name}" deleted', user=user)
+            if action == "list":
+                items = store.list()
+                note = "; ".join(f"{k}: {v}" for k, v in items) if items else "no workflows saved"
+                return await self._workflow_notice(text, note, user=user)
+            lines = store.expand(name, value)
+        except WorkflowError as exc:
+            t = self.tasks.add(text, activate=True)
+            if user:
+                self.user_tasks.add(t.id)
+            self.tasks.note(str(exc), t.id)
+            self.tasks.done(t.id)
+            await self.publish_tasks()
+            await self.emit("error", code="workflow", message=str(exc)[:300])
+            return self.describe(t)
+        self.validate_mode(mode or self.mode)
+        self.mode = mode or self.mode
+        t = self.tasks.add(text, activate=True)
+        if user:
+            self.user_tasks.add(t.id)
+        if self.telemetry:
+            self.telemetry.event("task_start", task_id=t.id, mode=self.mode, workflow=name)
+        self.stopped.discard(t.id)
+        self.current = t.id
+        self.job = asyncio.create_task(self.run_workflow(t, name, lines, decider))
+        return self.describe(t)
+
+    async def _workflow_notice(self, text, note, user=False):
+        t = self.tasks.add(text, activate=True)
+        if user:
+            self.user_tasks.add(t.id)
+        self.tasks.note(note, t.id)
+        self.tasks.done(t.id)
+        await self.publish_tasks(t.id)
+        return self.describe(t)
+
+    async def run_workflow(self, t, name, lines, decider=None):
+        """Run the expanded workflow lines through the same gate and client
+        as planner lines; no model is called (src/freefall/workflows.py)."""
+        b = None
+        status = "stopped"
+        try:
+            async with asyncio.timeout(self.cfg.max_seconds):
+                await self.fresh()
+                b = self.brain(decider=decider, model=NoModel())
+                await self.publish_tasks()
+                await b.raw(lines)
+            failed = [m for m in b.timings if m.extra.get("error") or m.extra.get("verdict") == "deny"]
+            self.tasks.note(f"workflow {name}: " + ("; ".join(b.confirmed) or "nothing ran"), t.id)
+            if failed or len(b.timings) < len(lines):
+                self.stopped.add(t.id)
+                why = (
+                    failed[0].extra.get("error")
+                    if failed and failed[0].extra.get("error")
+                    else (
+                        "guide_mode"
+                        if failed and b.cfg.guide
+                        else "blocked by the safety gate"
+                        if failed
+                        else "stopped"
+                    )
+                )
+                why = self.INSTANT_ERRORS.get(why.split(":")[0], why)
+                await self.emit("error", code="workflow", message=f"Workflow “{name}” did not finish: {why}"[:300])
+            else:
+                status = "done"
+        except TimeoutError:
+            status = "timeout"
+            self.stopped.add(t.id)
+            self.tasks.note("Task exceeded its time limit", t.id)
+            await self.emit("error", code="timeout", message="Task exceeded its time limit")
+        except asyncio.CancelledError:
+            await self._cancelled_job(t)
+            raise
+        except Exception as exc:
+            status = "error"
+            await self.task_crashed(t, exc)
+        finally:
+            if self.telemetry:
+                self._log_instant(f"workflow:{name}", status, b.timings if b else ())
+        self.tasks.done(t.id)
+        self.current = None
+        await self.publish_tasks()
+        await self.label("Listening")
+
+    # ----------------------------------------------------------- local-only
+    async def local_lines(self, text):
+        """Command lines for a local-only request from the latest element
+        table (show numbers, click <name>, type ... into <name>), or None."""
+        frame = self.ring.newest()
+        if frame is None:
+            try:
+                async with asyncio.timeout(1.0):
+                    frame = await self.ring.wait_first()
+            except TimeoutError:
+                frame = None
+        table = None
+        # The brain only receives the element table in a target-app session.
+        if self.target_app and not self.local and self.elements is not None:
+            if frame is not None:
+                table = self.elements.for_frame(frame.width, frame.height)
+            else:
+                table = self.elements.latest
+        return local_mode.plan_local(text, table)
+
+    def start_local(self, text, lines, mode=None, decider=None, user=False):
+        """Run a local-only command as a task of its own; no model is called."""
+        self.validate_mode(mode or self.mode)
+        self.mode = mode or self.mode
+        t = self.tasks.add(text, activate=True)
+        if user:
+            self.user_tasks.add(t.id)
+        if self.telemetry:
+            self.telemetry.event("task_start", task_id=t.id, mode=self.mode, local=True)
+        self.stopped.discard(t.id)
+        self.current = t.id
+        self.job = asyncio.create_task(self.run_local(t, lines, decider))
+        return self.describe(t)
+
+    async def run_local(self, t, lines, decider=None):
+        """Local-only lines go through the same safety gate and client as
+        planner lines; no model is called."""
+        b = None
+        status = "stopped"
+        try:
+            async with asyncio.timeout(self.cfg.max_seconds):
+                await self.fresh()
+                b = self.brain(decider=decider, model=NoModel())
+                await self.publish_tasks()
+                await b.raw(lines)
+            failed = [m for m in b.timings if m.extra.get("error") or m.extra.get("verdict") == "deny"]
+            self.tasks.note("local: " + ("; ".join(b.confirmed) or "nothing ran"), t.id)
+            if failed or len(b.timings) < len(lines):
+                self.stopped.add(t.id)
+                why = (
+                    failed[0].extra.get("error")
+                    if failed and failed[0].extra.get("error")
+                    else (
+                        "guide_mode"
+                        if failed and b.cfg.guide
+                        else "blocked by the safety gate"
+                        if failed
+                        else "stopped"
+                    )
+                )
+                why = self.INSTANT_ERRORS.get(why.split(":")[0], why)
+                await self.emit("error", code="local", message=f"Local mode could not run “{t.title[:80]}”: {why}"[:300])
+            else:
+                status = "done"
+        except TimeoutError:
+            status = "timeout"
+            self.stopped.add(t.id)
+            self.tasks.note("Task exceeded its time limit", t.id)
+            await self.emit("error", code="timeout", message="Task exceeded its time limit")
+        except asyncio.CancelledError:
+            await self._cancelled_job(t)
+            raise
+        except Exception as exc:
+            status = "error"
+            await self.task_crashed(t, exc)
+        finally:
+            if self.telemetry:
+                self._log_instant("local", status, b.timings if b else ())
+        self.tasks.done(t.id)
+        self.current = None
+        await self.publish_tasks()
+        await self.label("Listening")
+
+    async def local_unavailable(self, text, user=False):
+        """Local mode has no model: say so plainly, call nothing, touch nothing."""
+        message = (
+            "Local mode has no model: it runs instant commands (scroll, click, type, open, press, "
+            "show numbers) and click <element> with a target app. Pick a model for anything else."
+        )
+        t = self.tasks.add(text, activate=True)
+        if user:
+            self.user_tasks.add(t.id)
+        self.tasks.note(message, t.id)
+        self.tasks.done(t.id)
+        await self.publish_tasks(t.id)
+        await self.emit("error", code="local", message=message[:300])
+        return self.describe(t)
+
     # ------------------------------------------------------- instant commands
     INSTANT_ERRORS = {
         "open_scheme_refused": "only HTTP, HTTPS and mailto drafts are supported",
         "open_invalid_url": "check the link or mail address",
-        "open_not_found": "no app or folder by that name",
+        "open_not_found": "no app, file, folder or address by that name",
         "off_target_app": "this session only acts in its target app",
         "stale_target": "the screen changed; try again",
         "mode_unavailable": "that mode is not available",
@@ -1161,7 +1575,8 @@ class Session:
         if provider is not None and not isinstance(provider, str):
             raise ValueError("invalid live provider")
         spec = provider or cfg.live_provider
-        if voice_stays_local(cfg) and split_spec(spec)[0] != "fake":
+        vendor = split_spec(spec)[0].lower()
+        if voice_stays_local(cfg) and vendor not in ("fake", "local", "local-live"):
             # Live streams the microphone to its model; "voice stays on this
             # Mac" (stt = whisper-local) rules that out, so refuse in code.
             await self.emit(
@@ -1200,7 +1615,14 @@ class Session:
         self.live = agent
         self.drop_audio()
         self.audio_overflow = False
-        await self.emit("live.state", on=True, provider=backend.name, fps=backend.max_fps, audio_rate=24000)
+        await self.emit(
+            "live.state",
+            on=True,
+            provider=backend.name,
+            fps=backend.max_fps,
+            audio_rate=24000,
+            local=bool(getattr(backend, "local", False)),
+        )
         # Listening tells clients to drop pending commands and release held input.
         if not self.turn_busy():
             await self.label("Listening")

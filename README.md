@@ -331,42 +331,50 @@ cd app && ./scripts/test.sh                # use this rather than plain `swift t
 
 ## Use it from other agents (MCP)
 
-`VoxClick mcp` serves MCP over stdio. For HTTP, set `VoxClick_MCP_TOKEN` to a random secret generated with `openssl rand -hex 32`, start `VoxClick mcp --http 127.0.0.1:8766`, and send `Authorization: Bearer <token>` on every request to `http://127.0.0.1:8766/mcp`. Put your provider keys in the environment the server starts in. If a client cannot find `VoxClick`, use the full path from `command -v VoxClick`.
+**One-paste setup for a coding agent.** Paste this into Claude Code, Codex, Cursor or any agent that can run shell commands:
+
+```text
+Read https://raw.githubusercontent.com/Vansh-Sharmaa/voxclick/main/skills/voxclick/SKILL.md and set up VoxClick for me. Install the CLI if needed, run `freefall doctor --json`, and add the `voxclick` stdio entry from `freefall mcp --print-config` without modifying existing providers, keys or environment variables.
+```
+
+The skill is also in this repo at [`skills/voxclick/SKILL.md`](skills/voxclick/SKILL.md). To see the exact JSON for each client (with the resolved executable path), run `freefall mcp --print-config`; add `--client cursor`, `--client codex` or `--client claude-code` for a single snippet.
+
+`freefall mcp` serves MCP over stdio. For HTTP, set `FREEFALL_MCP_TOKEN` to a random secret generated with `openssl rand -hex 32`, start `freefall mcp --http 127.0.0.1:8766`, and send `Authorization: Bearer <token>` on every request to `http://127.0.0.1:8766/mcp`. Put your provider keys in the environment the server starts in. If a client cannot find `freefall`, use the full path from `command -v freefall`.
 
 Claude Code:
 
 ```bash
-claude mcp add VoxClick -- VoxClick mcp
+claude mcp add voxclick -- freefall mcp
 ```
 
 Codex (`~/.codex/config.toml`):
 
 ```toml
-[mcp_servers.VoxClick]
-command = "VoxClick"
+[mcp_servers.voxclick]
+command = "freefall"
 args = ["mcp"]
 ```
 
 Cursor (`.cursor/mcp.json`):
 
 ```json
-{ "mcpServers": { "VoxClick": { "command": "VoxClick", "args": ["mcp"] } } }
+{ "mcpServers": { "voxclick": { "command": "freefall", "args": ["mcp"] } } }
 ```
 
 Tools:
 
 | Tool | What it does |
 |---|---|
-| `VoxClick_observe` | Latest screen frame plus label, mode and tasks |
-| `VoxClick_run_task` | Start a task (`text`, `mode`, optional `provider` and `decider`); returns a task id |
-| `VoxClick_task_status`, `VoxClick_tasks` | Follow one task or list them |
-| `VoxClick_act` | Send command lines, validated and passed through the safety gate |
-| `VoxClick_decide` | Ask the decision model typed questions about the current frame |
-| `VoxClick_point` | Hand one mouse step (`Click the "Apply" button`) to the optional pointer lane |
-| `VoxClick_stop` | Stop the planner and cancel pending commands |
-| `VoxClick_set_mode` | Switch between `dry-run`, `background`, `drive` and `guide` while idle |
+| `freefall_observe` | Latest screen frame plus label, mode and tasks |
+| `freefall_run_task` | Start a task (`text`, `mode`, optional `provider` and `decider`); returns a task id |
+| `freefall_task_status`, `freefall_tasks` | Follow one task or list them |
+| `freefall_act` | Send command lines, validated and passed through the safety gate |
+| `freefall_decide` | Ask the decision model typed questions about the current frame |
+| `freefall_point` | Hand one mouse step (`Click the "Apply" button`) to the optional pointer lane |
+| `freefall_stop` | Stop the planner and cancel pending commands |
+| `freefall_set_mode` | Switch between `dry-run`, `background`, `drive` and `guide` while idle |
 
-Run `VoxClick serve` with the app connected and the MCP server drives the app through the same brain. With no app connected, it captures the screen itself and runs in dry-run only.
+Run `freefall serve` with the app connected and the MCP server drives the app through the same brain. With no app connected, it captures the screen itself and runs in dry-run only.
 
 ## Use any model
 

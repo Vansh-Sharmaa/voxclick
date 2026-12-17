@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Linq;
+using System.Threading.Tasks;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
@@ -25,6 +26,7 @@ public sealed partial class SettingsWindow : Window
         _state = state;
         InitializeComponent();
         SetupWindow();
+        CaptureExclusion.Apply(this);
     }
 
     private void InitializeComponent()
@@ -216,6 +218,7 @@ public sealed partial class ConnectionSettingsPage : Page
         var providerCombo = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
         var providers = new[]
         {
+            "Google Gemini",
             "Gemini Live · Google AI Studio",
             "OpenAI",
             "Anthropic",
@@ -229,7 +232,10 @@ public sealed partial class ConnectionSettingsPage : Page
         providerCombo.SelectionChanged += (s, e) =>
         {
             if (providerCombo.SelectedItem is string val)
+            {
                 ((Application.Current as App)?.GetService<SettingsManager>()!).Set("Provider", val);
+                if (_state != null) _state.Provider = val;
+            }
         };
         stack.Children.Add(CreateLabeledControl("Provider", providerCombo));
 
@@ -252,6 +258,7 @@ public sealed partial class ConnectionSettingsPage : Page
         var modelCombo = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
         var models = new[]
         {
+            "gemini-3.1-flash-lite",
             "gemini-4-live · Voice",
             "gemini-3.8-live · Voice",
             "gpt-4o-realtime",
@@ -263,7 +270,10 @@ public sealed partial class ConnectionSettingsPage : Page
         modelCombo.SelectionChanged += (s, e) =>
         {
             if (modelCombo.SelectedItem is string val)
+            {
                 ((Application.Current as App)?.GetService<SettingsManager>()!).Set("Model", val);
+                if (_state != null) _state.Model = val;
+            }
         };
         stack.Children.Add(CreateLabeledControl("Model", modelCombo));
 
@@ -398,41 +408,137 @@ public sealed partial class PreferencesSettingsPage : Page
         startAtLoginToggle.Toggled += (s, e) => ((Application.Current as App)?.GetService<SettingsManager>()!).Set("AutoStartBrain", startAtLoginToggle.IsOn.ToString());
         stack.Children.Add(startAtLoginToggle);
 
+        var preferencesState = App.Current.GetService<AppState>();
+        var settings = App.Current.GetService<SettingsManager>()!;
         var updateToggle = new ToggleSwitch
         {
             Header = "Check GitHub daily for updates",
-            IsOn = ((Application.Current as App)?.GetService<SettingsManager>()!).GetBool("UpdateDaily", true)
+            IsOn = preferencesState?.UpdateDaily ?? settings.GetBool("updateDaily", true)
         };
-        updateToggle.Toggled += (s, e) => ((Application.Current as App)?.GetService<SettingsManager>()!).Set("UpdateDaily", updateToggle.IsOn.ToString());
+        updateToggle.Toggled += (s, e) =>
+        {
+            if (preferencesState != null)
+            {
+                preferencesState.UpdateDaily = updateToggle.IsOn;
+            }
+            else
+            {
+                settings.Set("updateDaily", updateToggle.IsOn);
+            }
+        };
         stack.Children.Add(updateToggle);
 
-        var updateStatus = new TextBlock { Text = "", FontSize = 12, Opacity = 0.75 };
+        var updateStatus = new TextBlock { Text = "", FontSize = 12, Opacity = 0.75, TextWrapping = TextWrapping.Wrap };
+        var downloadUpdateBtn = new Button
+        {
+            Content = "Download and install update",
+            Visibility = Visibility.Collapsed
+        };
         var checkUpdateBtn = new Button { Content = "Check for updates now" };
         checkUpdateBtn.Click += async (_, _) =>
         {
             checkUpdateBtn.IsEnabled = false;
+            downloadUpdateBtn.Visibility = Visibility.Collapsed;
             updateStatus.Text = "Checking GitHub releases...";
             try
             {
-                using var http = new System.Net.Http.HttpClient();
-                http.DefaultRequestHeaders.UserAgent.ParseAdd("VoxClick/1.0");
-                var resp = await http.GetAsync("https://api.github.com/repos/Vansh-Sharmaa/voxclick/releases/latest");
-                updateStatus.Text = resp.IsSuccessStatusCode
-                    ? "Latest release info fetched from GitHub."
-                    : "You are on the latest main branch.";
+                var check = await UpdateService.CheckAsync();
+                switch (check.Status)
+                {
+                    case "available":
+                        updateStatus.Text = $"VoxClick {check.Version} is available (you have {check.Current}).";
+                        downloadUpdateBtn.Visibility = Visibility.Visible;
+                        downloadUpdateBtn.IsEnabled = true;
+                        break;
+                    case "up_to_date":
+                        updateStatus.Text = "VoxClick is up to date.";
+                        break;
+                    default:
+                        updateStatus.Text = check.Message ?? "Could not check for updates.";
+                        break;
+                }
             }
-            catch
+            catch (Exception ex)
             {
-                updateStatus.Text = "Could not reach GitHub.";
+                updateStatus.Text = $"Could not check for updates: {ex.Message}";
             }
             checkUpdateBtn.IsEnabled = true;
+        };
+        downloadUpdateBtn.Click += async (_, _) =>
+        {
+            downloadUpdateBtn.IsEnabled = false;
+            updateStatus.Text = "Downloading and verifying the signed update...";
+            try
+            {
+                var download = await UpdateService.DownloadAsync();
+                updateStatus.Text = download.Message;
+                if (download.Ok && !string.IsNullOrEmpty(download.Path))
+                {
+                    try
+                    {
+                        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                        {
+                            FileName = download.Path,
+                            UseShellExecute = true
+                        });
+                    }
+                    catch (Exception ex)
+                    {
+                        updateStatus.Text = $"{download.Message} Open it yourself: {download.Path} ({ex.Message})";
+                    }
+                }
+                else
+                {
+                    downloadUpdateBtn.IsEnabled = true;
+                }
+            }
+            catch (Exception ex)
+            {
+                updateStatus.Text = $"Could not download the update: {ex.Message}";
+                downloadUpdateBtn.IsEnabled = true;
+            }
         };
         stack.Children.Add(new StackPanel
         {
             Orientation = Orientation.Horizontal,
             Spacing = 12,
-            Children = { checkUpdateBtn, updateStatus }
+            Children = { checkUpdateBtn, downloadUpdateBtn, updateStatus }
         });
+
+        // Reply and command language (session language).
+        if (preferencesState != null)
+        {
+            var replyCombo = new ComboBox
+            {
+                Width = 220,
+                ItemsSource = BrainLaunch.SpeechLanguages.Keys.ToArray()
+            };
+            replyCombo.SelectedItem = BrainLaunch.SpeechLanguageLabel(preferencesState.ReplyLanguage);
+            replyCombo.SelectionChanged += (_, _) =>
+            {
+                if (replyCombo.SelectedItem is string label &&
+                    BrainLaunch.SpeechLanguages.TryGetValue(label, out var code))
+                {
+                    preferencesState.ReplyLanguage = code;
+                }
+            };
+            stack.Children.Add(new StackPanel
+            {
+                Spacing = 6,
+                Children =
+                {
+                    new TextBlock { Text = "Reply language", FontWeight = Microsoft.UI.Text.FontWeights.SemiBold },
+                    replyCombo,
+                    new TextBlock
+                    {
+                        Text = "The language VoxClick replies and plans instant commands in. Auto follows your speech language.",
+                        FontSize = 12,
+                        Foreground = new SolidColorBrush(Microsoft.UI.Colors.Gray),
+                        TextWrapping = TextWrapping.Wrap
+                    }
+                }
+            });
+        }
 
         var slowMouseToggle = new ToggleSwitch
         {
@@ -902,7 +1008,7 @@ public sealed partial class ModelsSettingsPage : Page
         _providerCombo = new ComboBox
         {
             Width = 280,
-            ItemsSource = new[] { "OpenRouter", "OpenAI", "Anthropic", "Gemini", "DeepSeek", "Vercel", "Ollama", "LM Studio", "vLLM", "ChatGPT", "Demo" },
+            ItemsSource = new[] { "OpenRouter", "OpenAI", "Anthropic", "Gemini", "DeepSeek", "Vercel", "Ollama", "LM Studio", "vLLM", "ChatGPT", "Demo", "Local only (no key, no network)" },
             SelectedItem = "OpenRouter"
         };
         _providerCombo.SetBinding(ComboBox.SelectedItemProperty, new Microsoft.UI.Xaml.Data.Binding
@@ -978,6 +1084,7 @@ public sealed partial class ModelsSettingsPage : Page
             "vLLM" => new[] { "local-model" },
             "ChatGPT" => new[] { "chatgpt" },
             "Demo" => new[] { "demo" },
+            "Local only (no key, no network)" => new[] { "local" },
             _ => new[] { "custom" }
         };
     }
@@ -1152,7 +1259,7 @@ public sealed partial class VoiceSettingsPage : Page
             CreateToggleSetting("Voice stays on this PC (local Whisper)", "VoiceLocal"),
             languageRow,
             engineRow,
-            new TextBlock { Text = "Cloud engines need their key in Settings > Models (OpenAI, DeepSeek or Gemini). The local Whisper engine needs a Whisper server on 127.0.0.1:8178. When 'Voice stays on this PC' is on, the local Whisper server is always used.", FontSize = 12, Foreground = new SolidColorBrush(Microsoft.UI.Colors.Gray), TextWrapping = TextWrapping.Wrap },
+            new TextBlock { Text = "Cloud engines need their key in Settings > Models (OpenAI, DeepSeek or Gemini). The local Whisper server needs a Whisper server on 127.0.0.1:8178. On-device models (Parakeet, Canary, Whisper) need no key and no server. When 'Voice stays on this PC' is on, the local Whisper server is always used.", FontSize = 12, Foreground = new SolidColorBrush(Microsoft.UI.Colors.Gray), TextWrapping = TextWrapping.Wrap },
         }));
 
         stack.Children.Add(CreateSection("Spoken Replies", new UIElement[]
@@ -1169,21 +1276,102 @@ public sealed partial class VoiceSettingsPage : Page
             }.Also(b => b.Click += (s, e) => App.Current.GetService<AppState>()?.PlayTestReply())
         }));
 
+        var modelsPanel = new StackPanel { Spacing = 8 };
+        var modelsStatus = new TextBlock
+        {
+            Text = "Checking installed models...",
+            FontSize = 11,
+            Foreground = new SolidColorBrush(Microsoft.UI.Colors.Gray),
+            TextWrapping = TextWrapping.Wrap
+        };
         stack.Children.Add(CreateSection("Speech Models (Local)", new UIElement[]
         {
-            new TextBlock { Text = "Download models for offline speech-to-text. Models stay on this PC.", FontSize = 13, Foreground = new SolidColorBrush(Microsoft.UI.Colors.Gray), TextWrapping = TextWrapping.Wrap },
-            new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children =
-            {
-                new Button { Content = "Parakeet v3 (670 MB, 25 langs)", Padding = new Thickness(12, 6, 12, 6) },
-                new Button { Content = "Canary 180M Flash (580 MB, EN/FR/DE/ES)", Padding = new Thickness(12, 6, 12, 6) },
-                new Button { Content = "Whisper Small (250 MB, 99 langs)", Padding = new Thickness(12, 6, 12, 6) },
-                new Button { Content = "Whisper Turbo (1.1 GB, 99 langs)", Padding = new Thickness(12, 6, 12, 6) },
-            }},
-            new TextBlock { Text = "Models download from Hugging Face. After download, select in STT Engine above.", FontSize = 11, Foreground = new SolidColorBrush(Microsoft.UI.Colors.Gray) }
+            new TextBlock { Text = "Download models for offline speech-to-text. Models stay on this PC and need no API key.", FontSize = 13, Foreground = new SolidColorBrush(Microsoft.UI.Colors.Gray), TextWrapping = TextWrapping.Wrap },
+            modelsPanel,
+            modelsStatus
         }));
 
         scrollViewer.Content = stack;
         Content = scrollViewer;
+
+        Loaded += async (_, _) => await RefreshModelsAsync(modelsPanel, modelsStatus);
+    }
+
+    private static async Task RefreshModelsAsync(StackPanel panel, TextBlock status)
+    {
+        var result = await SpeechModels.StatusAsync();
+        panel.Children.Clear();
+        if (result == null)
+        {
+            status.Text = "The brain's Python was not found; local models cannot be managed.";
+            return;
+        }
+
+        status.Text = result.Runtime
+            ? "Models download from Hugging Face and stay on this PC."
+            : result.Error ?? "The local speech runtime is not installed with this brain.";
+
+        foreach (var (spec, label, detail) in SpeechModels.Catalog)
+        {
+            var state = result.Models.TryGetValue(spec, out var value) ? value : "missing";
+            var ready = state == "ready";
+
+            var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+            row.Children.Add(new TextBlock { Text = label, Width = 150, VerticalAlignment = VerticalAlignment.Center });
+            row.Children.Add(new TextBlock { Text = detail, Width = 190, FontSize = 12, Opacity = 0.75, VerticalAlignment = VerticalAlignment.Center });
+
+            var stateText = new TextBlock
+            {
+                Text = ready ? "Ready" : "Not downloaded",
+                Width = 110,
+                VerticalAlignment = VerticalAlignment.Center,
+                Foreground = new SolidColorBrush(ready ? Microsoft.UI.Colors.Green : Microsoft.UI.Colors.Gray)
+            };
+            row.Children.Add(stateText);
+
+            var actionButton = new Button
+            {
+                Content = ready ? "Remove" : "Download",
+                Padding = new Thickness(12, 6, 12, 6),
+                IsEnabled = result.Runtime
+            };
+            actionButton.Click += async (_, _) =>
+            {
+                actionButton.IsEnabled = false;
+                stateText.Text = ready ? "Removing..." : "Downloading...";
+                var (ok, message) = ready
+                    ? await SpeechModels.RemoveAsync(spec)
+                    : await SpeechModels.InstallAsync(spec);
+                if (ok && !ready && App.Current.GetService<AppState>() is { } voiceState)
+                {
+                    voiceState.VoiceEngine = spec;
+                    status.Text = $"{label} ready. Selected as STT engine.";
+                }
+                else
+                {
+                    status.Text = ok ? $"{label} removed." : message;
+                }
+
+                await RefreshModelsAsync(panel, status);
+            };
+            row.Children.Add(actionButton);
+
+            if (ready)
+            {
+                var useButton = new Button { Content = "Use", Padding = new Thickness(12, 6, 12, 6) };
+                useButton.Click += (_, _) =>
+                {
+                    if (App.Current.GetService<AppState>() is { } voiceState)
+                    {
+                        voiceState.VoiceEngine = spec;
+                        status.Text = $"{label} selected as STT engine.";
+                    }
+                };
+                row.Children.Add(useButton);
+            }
+
+            panel.Children.Add(row);
+        }
     }
 
     private Border CreateSection(string title, UIElement[] children)
@@ -1288,6 +1476,52 @@ public sealed partial class SafetySettingsPage : Page
         };
 
         var stack = new StackPanel { Spacing = 24 };
+
+        // Approval presets (brain-side safety gate): smart | every | never.
+        var safetyState = App.Current.GetService<AppState>();
+        if (safetyState != null)
+        {
+            var approvalLabels = new Dictionary<string, string>
+            {
+                ["Smart — confirm risky actions only"] = "smart",
+                ["Every command — confirm before each action"] = "every",
+                ["Never — no confirmations (deny rules still apply)"] = "never"
+            };
+            var approvalCombo = new ComboBox
+            {
+                Width = 420,
+                ItemsSource = approvalLabels.Keys.ToArray()
+            };
+            var currentLabel = approvalLabels.Keys.First();
+            foreach (var pair in approvalLabels)
+            {
+                if (pair.Value == safetyState.ApprovalMode)
+                {
+                    currentLabel = pair.Key;
+                    break;
+                }
+            }
+            approvalCombo.SelectedItem = currentLabel;
+            approvalCombo.SelectionChanged += (_, _) =>
+            {
+                if (approvalCombo.SelectedItem is string label &&
+                    approvalLabels.TryGetValue(label, out var mode))
+                {
+                    safetyState.ApprovalMode = mode;
+                }
+            };
+            stack.Children.Add(CreateSection("Approval Mode", new UIElement[]
+            {
+                approvalCombo,
+                new TextBlock
+                {
+                    Text = "Smart asks before risky actions (send, delete, pay, credentials). Every asks before any action. Never turns confirmations off; blocked actions and quit/close shortcuts still ask.",
+                    FontSize = 13,
+                    Foreground = new SolidColorBrush(Microsoft.UI.Colors.Gray),
+                    TextWrapping = TextWrapping.Wrap
+                }
+            }));
+        }
 
         stack.Children.Add(CreateSection("Confirmations", new UIElement[]
         {
@@ -1460,8 +1694,20 @@ public sealed partial class PrivacySettingsPage : Page
 
     private string[] GetRunningApps()
     {
-        // Return list of running apps with windows
-        return new[] { "Notepad", "Calculator", "Settings", "File Explorer", "Terminal", "Browser" };
+        // Discover running apps from the OS at runtime; nothing is hardcoded.
+        try
+        {
+            return System.Diagnostics.Process.GetProcesses()
+                .Where(p => p.MainWindowHandle != IntPtr.Zero && !string.IsNullOrWhiteSpace(p.ProcessName))
+                .Select(p => p.ProcessName)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .OrderBy(n => n, StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+        }
+        catch
+        {
+            return Array.Empty<string>();
+        }
     }
 
     private Border CreateSection(string title, UIElement[] children)

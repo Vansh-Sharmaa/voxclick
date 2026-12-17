@@ -460,6 +460,7 @@ class SafetyGate:
         confirm: Callable[[Command, Verdict], Awaitable[bool]] | None = None,
         live: bool = False,
         confirmations: bool = True,
+        approval_mode: str = "smart",
         platform: str | None = None,
         fast_path: bool = True,
     ):
@@ -475,6 +476,8 @@ class SafetyGate:
         self.confirm = confirm
         self.live = live
         self.confirmations = confirmations
+        mode = str(approval_mode or "smart").strip().lower()
+        self.approval_mode = mode if mode in ("smart", "every", "never") else "smart"
         self.held: set[str] = set()
         pc = self.platform != "macos"
         self.confirm_combos = CONFIRM_COMBOS + WINDOWS_CONFIRM_COMBOS if pc else CONFIRM_COMBOS
@@ -708,6 +711,13 @@ class SafetyGate:
         v = self.rule_check(cmd, held)
         if v is not None and v.action == "deny":
             return v
+        if self.approval_mode == "every":
+            # Approval preset "every": ask before every action that changes
+            # something, without spending a decider call on the risk score.
+            # Pure reads and waits (move, scroll, say, done, inspect) still run.
+            if (v is not None and v.action == "confirm") or self.needs_risk_check(cmd, held):
+                return Verdict("confirm", "approval mode: ask for every action")
+            return v or Verdict("allow")
         if v is None and self.needs_risk_check(cmd, held):
             why = self.fast_allow(cmd, held) if allow_fast else None
             if why is not None:
@@ -757,7 +767,7 @@ class SafetyGate:
             v = Verdict(
                 "confirm", "a key or mouse button is held (fast path withdrawn)", None, v.decision_ms, v.backend
             )
-        if v.action == "confirm" and not self.confirmations:
+        if v.action == "confirm" and (not self.confirmations or self.approval_mode == "never"):
             closes = self.closes(cmd)
             if closes:
                 # Quit and close shortcuts ask even with confirmations off.

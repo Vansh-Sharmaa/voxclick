@@ -234,6 +234,43 @@ fn text_from_the_gui_reaches_the_brain() {
 }
 
 #[test]
+fn session_settings_and_one_shot_context_reach_the_brain() {
+    let mut r = rig();
+    r.brain.say(
+        "session.created",
+        json!({"session": "s_1", "brain": "freefall/0.2", "provider": "fake:demo"}),
+    );
+    r.send(
+        &json!({
+            "type": "session.start", "brain": BRAIN, "mode": "dry-run",
+            "drive_consent": false, "approval_mode": "every", "language": "es"
+        })
+        .to_string(),
+    );
+    let create = r.brain.expect("session.create");
+    assert_eq!(create["approval_mode"], json!("every"));
+    assert_eq!(create["language"], json!("es"));
+    r.brain.drain();
+
+    r.send(
+        &json!({
+            "type": "input.text", "text": "look here",
+            "region": [10.0, 20.0, 30.0, 40.0], "reference_image": "aGVsbG8="
+        })
+        .to_string(),
+    );
+    let sent = r.brain.expect("input.text.append");
+    assert_eq!(sent["text"], json!("look here"));
+    assert_eq!(sent["region"], json!([10.0, 20.0, 30.0, 40.0]));
+    assert_eq!(sent["reference_image"], json!("aGVsbG8="));
+
+    // A malformed region is refused before anything reaches the brain.
+    r.send(r#"{"type":"input.text","text":"bad","region":[1,2]}"#);
+    assert_eq!(r.find("error")[0]["code"], json!("bad_request"));
+    assert!(r.brain.idle());
+}
+
+#[test]
 fn a_confirmation_waits_for_the_gui_and_never_is_accepted_alone() {
     let mut r = rig();
     r.start("dry-run", None, false);

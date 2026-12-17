@@ -558,7 +558,12 @@ public final class Executor {
                                       list: { (try? fm.contentsOfDirectory(atPath: $0)) ?? [] }) {
             return t
         }
-        if !name.hasPrefix("/"), !name.hasPrefix("~"), let url = Apps.find(name)?.bundleURL { return .app(path: url.path) }
+        if !name.hasPrefix("/"), !name.hasPrefix("~") {
+            if let url = Apps.find(name)?.bundleURL { return .app(path: url.path) }
+            // Not running yet: resolve against installed apps discovered at runtime.
+            let index = AppIndex.scan(home: fm.homeDirectoryForCurrentUser.path)
+            if let hit = index.resolve(name) { return .app(path: hit.path) }
+        }
         return nil
     }
 

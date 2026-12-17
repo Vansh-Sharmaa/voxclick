@@ -163,6 +163,26 @@ pub fn check_mode(session_mode: Mode, cmd_mode: Option<Mode>, drive_consent: boo
     }
 }
 
+/// The mode gate for `open`: it launches an app/folder/URL without posting
+/// input to a target, so Background mode may run it even when no app is bound.
+/// Dry-run plans it, Guide never acts, and Drive still needs the user's consent.
+pub fn check_open_mode(session_mode: Mode, cmd_mode: Option<Mode>, drive_consent: bool) -> Result<(), String> {
+    if let Some(m) = cmd_mode
+        && m != session_mode
+    {
+        return Err(format!(
+            "bad_command: mode {} in a {} session",
+            m.as_str(),
+            session_mode.as_str()
+        ));
+    }
+    match session_mode {
+        Mode::Guide => Err("bad_command: guide mode never acts".into()),
+        Mode::Drive if !drive_consent => Err("bad_command: drive needs consent".into()),
+        Mode::DryRun | Mode::Background | Mode::Drive => Ok(()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

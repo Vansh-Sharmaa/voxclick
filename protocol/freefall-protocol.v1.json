@@ -132,7 +132,7 @@
 
     "SessionCreate": {
       "x-events": ["session.create"], "x-direction": "client-to-brain", "x-swift": "SessionCreate",
-      "description": "First event of every session. capture \"screen\" (the default) sends the full display; \"app\" (Private mode) only target_app's windows. Without capture, a client that names target_app is treated as \"app\" (older clients). confirmations false: the brain never asks for confirmation (deny rules still apply). app_notes false: the user's per-app notes are never sent to the model in this session. Guide explains and points, never acts.",
+      "description": "First event of every session. capture \"screen\" (the default) sends the full display; \"app\" (Private mode) only target_app's windows. Without capture, a client that names target_app is treated as \"app\" (older clients). confirmations false: the brain never asks for confirmation (deny rules still apply). app_notes false: the user's per-app notes are never sent to the model in this session. Guide explains and points, never acts. approval_mode selects how much the safety gate asks: smart (risky actions only), every (every acting line), never (no confirmations; deny rules still apply). language sets the reply and command language. region is a user-selected crop in frame pixels sent as a zoomed extra image with the next task's first turn. reference_image is a one-shot base64 JPEG/PNG attached to the next task's first turn, never stored.",
       "type": "object",
       "required": ["mode", "modes"],
       "additionalProperties": false,
@@ -148,7 +148,11 @@
         "capture": {"enum": ["screen", "app"]},
         "confirmations": {"type": "boolean"},
         "platform": {"enum": ["macos", "windows", "linux"], "description": "The keyboard the planner writes for: ctrl shortcuts on windows and linux, cmd on macos. Absent: the brain assumes its own OS."},
-        "app_notes": {"type": "boolean"}
+        "app_notes": {"type": "boolean"},
+        "approval_mode": {"enum": ["smart", "every", "never"], "description": "How much the safety gate asks: smart = risky actions only, every = every acting line, never = no confirmations (deny rules and quit/close shortcuts still apply)."},
+        "language": {"type": ["string", "null"], "maxLength": 16, "description": "Reply and command language (ISO 639-1, e.g. es); \"\" or null follows the brain's configured language."},
+        "region": {"type": ["array", "null"], "items": {"type": "number"}, "minItems": 4, "maxItems": 4, "description": "User-selected crop [x, y, w, h] in frame pixels: the next task's first turn gets a zoomed copy as an extra image; coordinates stay full-frame."},
+        "reference_image": {"type": ["string", "null"], "maxLength": 12000000, "description": "One-shot reference image (base64 JPEG or PNG, optionally a data: URL) attached to the next task's first turn only; never stored."}
       },
       "examples": [{"client": "Freefall.app/0.2", "displays": [{"id": 1, "width_pt": 1512, "height_pt": 982, "scale": 2, "origin": [0, 0]}], "modes": ["dry-run"], "mode": "dry-run", "input_backend": "dry-run", "capabilities": ["ax.query", "ax.elements", "live", "voice.out"]}]
     },
@@ -172,7 +176,9 @@
       "properties": {
         "text": {"type": "string"},
         "routine_only": {"type": "boolean", "description": "Explicit Run button. Reject if the named routine is absent. Never treat the name as a new planner prompt."},
-        "replay": {"type": "boolean", "description": "true: a History replay. The title may be model text, so the task starts with origin model and is never remembered. Absent or false: typed by the user."}
+        "replay": {"type": "boolean", "description": "true: a History replay. The title may be model text, so the task starts with origin model and is never remembered. Absent or false: typed by the user."},
+        "region": {"type": ["array", "null"], "items": {"type": "number"}, "minItems": 4, "maxItems": 4, "description": "One-shot user-selected crop [x, y, w, h] in frame pixels for this request's first turn; null clears it."},
+        "reference_image": {"type": ["string", "null"], "maxLength": 12000000, "description": "One-shot reference image (base64 JPEG or PNG, optionally a data: URL) for this request's first turn; null clears it."}
       },
       "examples": [{"text": "show me a dry run"}, {"text": "show me a dry run", "replay": true}, {"text": "run weekly report", "routine_only": true}]
     },
@@ -504,6 +510,7 @@
         "provider": {"type": ["string", "null"]},
         "fps": {"type": ["number", "null"]},
         "audio_rate": {"type": "integer"},
+        "local": {"type": "boolean", "description": "True when Live runs entirely on this machine (local STT and a local vision model)."},
         "error": {"type": "string"}
       },
       "examples": [{"on": true, "provider": "fake-live", "fps": 1, "audio_rate": 24000}]

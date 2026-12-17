@@ -60,6 +60,8 @@ public static class BrainLaunch
             "vllm" => new ProviderInfo("vLLM (local)", "vllm", null, "local-model"),
             "chatgpt" => new ProviderInfo("ChatGPT Plan", "chatgpt", null, "chatgpt"),
             "demo" => new ProviderInfo("Demo", "fake", null, "demo"),
+            "local" or "local only" or "local-only" or "offline" or "local only (no key, no network)" =>
+                new ProviderInfo("Local only", "local", null, ""),
             _ => null
         };
     }
@@ -136,7 +138,11 @@ public static class BrainLaunch
         ["OpenAI · whisper-1"] = "openai:whisper-1",
         ["DeepSeek · asr"] = "deepseek:asr",
         ["Gemini · gemini-3.5-flash-lite"] = "gemini:gemini-3.5-flash-lite",
-        ["Local Whisper server (127.0.0.1:8178)"] = "whisper-local"
+        ["Local Whisper server (127.0.0.1:8178)"] = "whisper-local",
+        ["Parakeet v3 (on-device)"] = "parakeet:v3",
+        ["Canary 180M Flash (on-device)"] = "canary:180m-flash",
+        ["Whisper Small (on-device)"] = "whisper:small",
+        ["Whisper Turbo (on-device)"] = "whisper:turbo"
     };
 
     public const string DefaultSpeechEngine = "openai:gpt-4o-mini-transcribe";

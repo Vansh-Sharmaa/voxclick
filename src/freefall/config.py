@@ -83,6 +83,7 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         "risk_timeout_s",
         "risk_fast_path",
         "confirmations",
+        "approval_mode",
         "pointer",
         "dexter_url",
         "dexter_allow_cleartext",
@@ -210,6 +211,11 @@ class Config:
     # credentials). False: never ask; deny rules still apply. A client can
     # turn it off per session (session.create `confirmations: false`).
     confirmations: bool = True
+    # Approval preset: "smart" (default: ask only before risky actions),
+    # "every" (ask before every action that changes anything: click, type,
+    # press, drag, open, hold/release mouse), "never" (like confirmations
+    # off: deny rules and quit/close shortcuts still ask).
+    approval_mode: str = "smart"
 
     # pointer lane: the planner writes `point "Click the Apply button"` and a
     # pointer model does the mouse work. Off unless set. FREEFALL_POINTER and
@@ -231,6 +237,10 @@ class Config:
     # Spoken language as an ISO 639-1 code ("es", "fr", "pt-BR" -> "pt"); ""
     # = detect. Sent to the transcription call and named in the planner prompt.
     stt_language: str = ""
+    # Reply and command language (ISO 639-1, "" = same as stt_language, else
+    # the task's own language). Replies and instant commands follow it while
+    # command lines stay English.
+    language: str = ""
     partial_every_s: float = 1.0
     # Start transcribing in the pause before push to talk is released (or the
     # VAD closes an utterance), so the transcript is ready sooner
@@ -497,6 +507,19 @@ def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None
             f"stt_early must be auto, on or off, not {cfg.stt_early!r} (check FREEFALL_STT_EARLY or the config file)"
         )
     cfg.stt_early = early
+    from .audio.stt import normalize_language
+
+    try:
+        cfg.language = normalize_language(cfg.language)
+    except ValueError as exc:
+        raise ConfigError(f"{exc} (check FREEFALL_LANGUAGE or the config file)") from exc
+    approval = str(cfg.approval_mode or "smart").strip().lower()
+    if approval not in ("smart", "every", "never"):
+        raise ConfigError(
+            f"approval_mode must be smart, every or never, not {cfg.approval_mode!r} "
+            "(check FREEFALL_APPROVAL_MODE or the config file)"
+        )
+    cfg.approval_mode = approval
     return cfg
 
 

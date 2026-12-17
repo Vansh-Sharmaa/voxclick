@@ -43,8 +43,10 @@ def _config_from_args(args) -> Config:
         "display": getattr(args, "display", None),
         "stt": getattr(args, "stt", None),
         "stt_language": getattr(args, "stt_language", None),
+        "language": getattr(args, "language", None),
         "runs_dir": getattr(args, "runs_dir", None),
         "pointer": getattr(args, "pointer", None),
+        "approval_mode": getattr(args, "approval", None),
     }
     cfg = load_config(getattr(args, "config", None), overrides)
     from .audio.stt import normalize_language
@@ -64,6 +66,9 @@ def _key_vendor(spec: str) -> str | None:
     vendor, rest = split_spec(spec)
     if vendor in {
         "local",
+        "local-only",
+        "local-live",
+        "offline",
         "heuristic",
         "none",
         "fake",
@@ -606,26 +611,69 @@ def _port_open(host: str, port: int) -> bool:
 
 def cmd_doctor(args) -> int:
     cfg = _config_from_args(args)
-    print(f"freefall {__version__} doctor\n")
-    print("Permissions (granted to the app that runs this terminal):")
+    as_json = bool(getattr(args, "json", False))
+    report: dict = {
+        "version": __version__,
+        "platform": sys.platform,
+        "permissions": [],
+        "displays": None,
+        "keys": {},
+        "local_servers": {},
+        "configured": {"provider": cfg.provider, "decider": cfg.decider, "stt": cfg.stt},
+        "selected_key": [],
+        "brain": {"host": "127.0.0.1", "port": 8765, "running": False},
+        "ping": [],
+        "pointer": {},
+        "voice": {},
+        "chatgpt_plan": {},
+        "agent_accounts": [],
+        "notes": [],
+        "fixes": [],
+        "ok": True,
+    }
+    if not as_json:
+        print(f"freefall {__version__} doctor\n")
+        print("Permissions (granted to the app that runs this terminal):")
     perms = _perm_checks()
     for name, status, why in perms:
-        print(f"  {name:<17} {status:<14} {why}")
+        report["permissions"].append({"name": name, "status": status, "detail": why})
+        if not as_json:
+            print(f"  {name:<17} {status:<14} {why}")
+    displays: dict = {"displays": [], "cursor": None}
     try:
         from .capture.displays import cursor_position, list_displays
 
-        print("\nDisplays:")
         unit = "px" if sys.platform == "win32" else "pt"
+        if not as_json:
+            print("\nDisplays:")
         for d in list_displays():
-            main = " main" if d.is_main else ""
-            print(
-                f"  id {d.display_id}{main}: origin ({d.x:.0f},{d.y:.0f}) {d.width_pt:.0f}x{d.height_pt:.0f} {unit} @{d.scale:g}x"
+            displays["displays"].append(
+                {
+                    "id": d.display_id,
+                    "main": bool(d.is_main),
+                    "origin": [d.x, d.y],
+                    "width": d.width_pt,
+                    "height": d.height_pt,
+                    "unit": unit,
+                    "scale": d.scale,
+                }
             )
+            if not as_json:
+                main = " main" if d.is_main else ""
+                print(
+                    f"  id {d.display_id}{main}: origin ({d.x:.0f},{d.y:.0f}) {d.width_pt:.0f}x{d.height_pt:.0f} {unit} @{d.scale:g}x"
+                )
         cx, cy = cursor_position()
-        print(f"  cursor at ({cx:.0f},{cy:.0f})")
+        displays["cursor"] = [cx, cy]
+        if not as_json:
+            print(f"  cursor at ({cx:.0f},{cy:.0f})")
     except Exception as exc:
-        print(f"\nDisplays: error {exc}")
-    print("\nProvider keys (env var names only, values never printed):")
+        displays["error"] = str(exc)
+        if not as_json:
+            print(f"\nDisplays: error {exc}")
+    report["displays"] = displays
+    if not as_json:
+        print("\nProvider keys (env var names only, values never printed):")
     for vendor in (
         "openai",
         "anthropic",
@@ -638,40 +686,62 @@ def cmd_doctor(args) -> int:
         "deepgram",
     ):
         src = cfg.api_key_source(vendor)
-        status = f"found in ${src}" if src else "missing (" + " | ".join(cfg.key_envs.get(vendor, [])) + ")"
-        print(f"  {vendor:<18} {status}")
-    print("\nLocal OpenAI-compatible servers:")
+        envs = list(cfg.key_envs.get(vendor, []))
+        report["keys"][vendor] = {"present": bool(src), "source": src, "env_vars": envs}
+        if not as_json:
+            status = f"found in ${src}" if src else "missing (" + " | ".join(envs) + ")"
+            print(f"  {vendor:<18} {status}")
+    if not as_json:
+        print("\nLocal OpenAI-compatible servers:")
     local = asyncio.run(_local_servers(cfg))
     for vendor, status in local:
-        print(f"  {vendor:<18} {status}")
-    print(f"\nConfigured: provider={cfg.provider} decider={cfg.decider} stt={cfg.stt}")
+        report["local_servers"][vendor] = status
+        if not as_json:
+            print(f"  {vendor:<18} {status}")
+    if not as_json:
+        print(f"\nConfigured: provider={cfg.provider} decider={cfg.decider} stt={cfg.stt}")
     selection = (None, None) if sys.platform == "win32" else app_selection()
-    for line in selected_key_report(cfg, *selection):
-        print(line)
+    report["selected_key"] = selected_key_report(cfg, *selection)
+    if not as_json:
+        for line in report["selected_key"]:
+            print(line)
     brain_up = _port_open("127.0.0.1", 8765)
-    if sys.platform == "win32":
-        how = "start with freefall serve"
-    else:
-        how = "Freefall.app starts one by itself; by hand: freefall serve"
-    print("Brain on 127.0.0.1:8765: " + ("running" if brain_up else f"not running ({how})"))
+    report["brain"]["running"] = bool(brain_up)
+    if not as_json:
+        if sys.platform == "win32":
+            how = "start with freefall serve"
+        else:
+            how = "Freefall.app starts one by itself; by hand: freefall serve"
+        print("Brain on 127.0.0.1:8765: " + ("running" if brain_up else f"not running ({how})"))
     failed_pings = []
     if args.ping:
-        print("\nPing (tiny text requests, provider charges may apply):")
+        if not as_json:
+            print("\nPing (tiny text requests, provider charges may apply):")
         specs = args.ping_spec or _ping_specs(cfg)
         for spec in specs:
             ok, message = asyncio.run(_ping(spec, cfg))
-            print(f"  {spec:<40} {message}")
+            report["ping"].append({"spec": spec, "ok": bool(ok), "message": message})
+            if not as_json:
+                print(f"  {spec:<40} {message}")
             if not ok:
                 failed_pings.append(spec)
     point_line, point_fix = pointer_check(cfg)
-    print(f"Pointer lane: {point_line}")
+    report["pointer"] = {"line": point_line, "fix": point_fix}
+    if not as_json:
+        print(f"Pointer lane: {point_line}")
     voice_line, voice_fix = voice_check(cfg)
-    print(f"Voice (speech-to-text): {voice_line}")
+    report["voice"] = {"line": voice_line, "fix": voice_fix}
+    if not as_json:
+        print(f"Voice (speech-to-text): {voice_line}")
     plan_line, plan_fix = chatgpt_plan_check(cfg)
-    print(f"ChatGPT plan: {plan_line}")
-    print("Agent CLIs signed in on this Mac (their own status command only):")
-    for line in agent_accounts_check():
-        print(f"  {line}")
+    report["chatgpt_plan"] = {"line": plan_line, "fix": plan_fix}
+    if not as_json:
+        print(f"ChatGPT plan: {plan_line}")
+        print("Agent CLIs signed in on this Mac (their own status command only):")
+    report["agent_accounts"] = agent_accounts_check()
+    if not as_json:
+        for line in report["agent_accounts"]:
+            print(f"  {line}")
     keys = {v for v in KEY_ENV_FOR if cfg.api_key(v)}
     up = _local_up(local)
     if "signed in with ChatGPT" in plan_line:
@@ -685,7 +755,14 @@ def cmd_doctor(args) -> int:
         fixes.append(voice_fix)
     if plan_fix:
         fixes.append(plan_fix)
-    for note in doctor_notes(cfg):
+    notes = doctor_notes(cfg)
+    report["fixes"] = list(fixes)
+    report["notes"] = list(notes)
+    report["ok"] = not fixes
+    if as_json:
+        print(json.dumps(report, indent=1))
+        return 0
+    for note in notes:
         print(f"\nNote: {note}")
     if not fixes:
         print('\nAll good. Try a safe dry run: freefall run --text "open the Downloads folder"')
@@ -799,6 +876,7 @@ async def _run_async(args, cfg: Config) -> int:
         confirm=terminal_confirm,
         live=live,
         confirmations=cfg.confirmations and not getattr(args, "no_confirm", False),
+        approval_mode=cfg.approval_mode,
         fast_path=cfg.risk_fast_path,
     )
     tasks = TaskStore(Path(cfg.data_dir) / "tasks.sqlite", session=tele.session_id)
@@ -824,7 +902,7 @@ async def _run_async(args, cfg: Config) -> int:
             frames_per_turn=cfg.frames_per_turn,
             app_response_timeout_s=cfg.app_response_timeout_s,
             coordinate_space=cfg.coordinate_space,
-            language=cfg.stt_language,
+            language=cfg.language or cfg.stt_language,
             dry_run=not live,
             show_events=not args.quiet,
         ),
@@ -889,10 +967,47 @@ async def _run_async(args, cfg: Config) -> int:
             return 2
         # The database outlives this process. A new request owns its notes,
         # even if a previous command left an unfinished task active.
-        request = tasks.add(task_text, activate=True)
-        brain.note_task_id = request.id
-        out(f"task: {task_text}")
-        result = await brain.run(task_text)
+        from .workflows import WorkflowError, WorkflowStore, parse_command
+
+        wf = parse_command(task_text)
+        if wf is not None:
+            action, name, value = wf
+            store = WorkflowStore(cfg.data_dir)
+            try:
+                if action == "save":
+                    key = store.save(name, value)
+                    out(f'workflow "{key}" saved. Run it with: run workflow {key}')
+                    tele.close()
+                    tasks.close()
+                    return 0
+                if action == "delete":
+                    if not store.delete(name):
+                        raise WorkflowError(f'no workflow named "{name}"')
+                    out(f'workflow "{name}" deleted')
+                    tele.close()
+                    tasks.close()
+                    return 0
+                if action == "list":
+                    items = store.list()
+                    out("; ".join(f"{k}: {v}" for k, v in items) if items else "no workflows saved")
+                    tele.close()
+                    tasks.close()
+                    return 0
+                lines = store.expand(name, value)
+            except WorkflowError as exc:
+                out(f"error: {exc}")
+                tele.close()
+                tasks.close()
+                return 2
+            request = tasks.add(task_text, activate=True)
+            brain.note_task_id = request.id
+            out(f"workflow {name}: {len(lines)} step(s)")
+            result = await brain.run_lines(lines, title=f"Workflow: {name}")
+        else:
+            request = tasks.add(task_text, activate=True)
+            brain.note_task_id = request.id
+            out(f"task: {task_text}")
+            result = await brain.run(task_text)
     except KeyboardInterrupt:
         killswitch.trigger("Ctrl+C")
         raise
@@ -1177,14 +1292,42 @@ def cmd_bench(args) -> int:
         encs.append((t2 - t1) * 1000)
         sizes.append(len(jpeg))
     med = lambda xs: sorted(xs)[len(xs) // 2]  # noqa: E731
+
+    def stats(xs):
+        ordered = sorted(xs)
+        return {
+            "min": round(ordered[0], 3),
+            "median": round(ordered[len(ordered) // 2], 3),
+            "max": round(ordered[-1], 3),
+        }
+
+    pings = []
+    if args.provider:
+        for _ in range(args.provider_n):
+            ok, message = asyncio.run(_ping(args.provider, cfg))
+            pings.append({"spec": args.provider, "ok": bool(ok), "message": message})
+    if args.json is not None:
+        report = {
+            "kind": "capture",
+            "backend": backend.name,
+            "platform": sys.platform,
+            "width": img.width,
+            "height": img.height,
+            "runs": args.n,
+            "grab_ms": stats(grabs),
+            "jpeg_ms": stats(encs),
+            "jpeg_quality": cfg.jpeg_quality,
+            "jpeg_bytes": stats(sizes),
+            "provider": pings,
+        }
+        print(json.dumps(report, indent=1))
+        return 0
     print(
         f"capture {backend.name}: {img.width}x{img.height}, grab median {med(grabs):.1f} ms, "
         f"jpeg q{cfg.jpeg_quality} median {med(encs):.1f} ms, {med(sizes) // 1024} KB"
     )
-    if args.provider:
-        for _ in range(args.provider_n):
-            _, message = asyncio.run(_ping(args.provider, cfg))
-            print(f"{args.provider}: {message}")
+    for p in pings:
+        print(f"{p['spec']}: {p['message']}")
     return 0
 
 
@@ -1259,6 +1402,12 @@ def build_parser() -> argparse.ArgumentParser:
         "whisper-local to keep the audio on this Mac (setup: the README section Voice that stays on your Mac)",
     )
     r.add_argument("--stt-language", metavar="CODE", help=STT_LANGUAGE_HELP)
+    r.add_argument(
+        "--language",
+        metavar="CODE",
+        help="reply and command language (ISO 639-1, e.g. hi, es, zh, fr): replies and instant commands "
+        "follow it; default: same as --stt-language, else the task's own language",
+    )
     mode = r.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true", default=True, help="print commands, inject nothing (default)")
     mode.add_argument("--live", action="store_true", help="inject real input")
@@ -1270,6 +1419,11 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument(
         "--no-confirm", action="store_true", help="never ask before sending, deleting, paying or entering credentials"
     )
+    r.add_argument(
+        "--approval",
+        choices=["smart", "every", "never"],
+        help="approval preset: smart (default: ask before risky actions), every (ask before every action), never",
+    )
     r.add_argument("--quiet", action="store_true", help="hide mapped OS events")
     r.set_defaults(func=cmd_run)
 
@@ -1279,6 +1433,7 @@ def build_parser() -> argparse.ArgumentParser:
     d.add_argument("--ping-spec", action="append", help="provider spec to ping (repeatable)")
     d.add_argument("--stt", help="check this speech-to-text spec instead of the configured one (e.g. whisper-local)")
     d.add_argument("--stt-language", metavar="CODE", help=STT_LANGUAGE_HELP)
+    d.add_argument("--json", action="store_true", help="machine-readable JSON report on stdout")
     d.set_defaults(func=cmd_doctor)
 
     m = sub.add_parser("models", help="list a provider's public models (OpenRouter, Vercel AI Gateway); no key is sent")
@@ -1320,7 +1475,13 @@ def build_parser() -> argparse.ArgumentParser:
     lb.add_argument("--timeout", type=float, default=40.0, help="seconds per run")
     lb.add_argument("--pause", type=float, default=2.0, help="seconds between runs")
     lb.add_argument("--out-dir", help="logs and results.json (default: a temp dir)")
-    lb.add_argument("--json", help="also copy results.json here")
+    lb.add_argument(
+        "--json",
+        nargs="?",
+        const="",
+        metavar="PATH",
+        help="machine-readable JSON on stdout, or copy results.json to PATH (bench live)",
+    )
     b.set_defaults(func=cmd_bench)
     serve = sub.add_parser("serve", help="listen for v1 app sessions")
     serve.add_argument("--host", default="127.0.0.1")
@@ -1328,8 +1489,14 @@ def build_parser() -> argparse.ArgumentParser:
     for key in ("provider", "decider", "stt", "config"):
         serve.add_argument("--" + key)
     serve.add_argument("--stt-language", metavar="CODE", help=STT_LANGUAGE_HELP)
+    serve.add_argument(
+        "--language", metavar="CODE", help="reply and command language (ISO 639-1); default: same as --stt-language"
+    )
     serve.add_argument("--runs-dir", help="write a JSONL timing log per app session here (local only)")
     serve.add_argument("--pointer", help="pointer lane for `point` lines: dexter or dexter:ws://host:port/ws")
+    serve.add_argument(
+        "--approval", choices=["smart", "every", "never"], help="approval preset (default from config: smart)"
+    )
     serve.set_defaults(func=cmd_serve)
     speech = sub.add_parser("speech-model", help="on-device speech-to-text: download, check or remove the model")
     speech.add_argument("action", choices=["install", "status", "remove"])
@@ -1339,9 +1506,62 @@ def build_parser() -> argparse.ArgumentParser:
         default="parakeet:v3",
         choices=["parakeet:v3", "canary:180m-flash", "whisper:small", "whisper:turbo"],
     )
+    speech.add_argument("--json", action="store_true", help="machine-readable status (status action)")
     speech.set_defaults(func=cmd_speech_model)
+    wf = sub.add_parser("workflow", help="saved workflows: list, save, delete, or print the steps of one to run")
+    wf.add_argument("--config", help="TOML config path")
+    wsub = wf.add_subparsers(dest="action", required=True)
+    wl = wsub.add_parser("list", help="show saved workflows")
+    wl.add_argument("--json", action="store_true", help="machine-readable output")
+    ws = wsub.add_parser("save", help='save a workflow: workflow save <name> "<step 1>; <step 2>"')
+    ws.add_argument("name")
+    ws.add_argument("body", nargs="+")
+    wd = wsub.add_parser("delete", help="delete a saved workflow")
+    wd.add_argument("name")
+    wr = wsub.add_parser("run", help="print the expanded steps (execute with: run --text 'run workflow ...')")
+    wr.add_argument("name")
+    wr.add_argument("--arg", default="", help="value for {{arg}} in the workflow")
+    wr.add_argument("--json", action="store_true", help="machine-readable output")
+    wf.set_defaults(func=cmd_workflow)
+    dc = sub.add_parser("dictate", help="dictation mode: transcribe audio or text, apply vocabulary, paste at the cursor")
+    dc.add_argument("text", nargs="?", help="text to normalize and store (no audio)")
+    dc.add_argument("--config", help="TOML config path")
+    dc.add_argument("--stt", help="speech-to-text spec (e.g. whisper-local, parakeet:v3, openai:...)")
+    dc.add_argument("--stt-language", metavar="CODE", help=STT_LANGUAGE_HELP)
+    dc.add_argument("--provider", help="provider used by --cleanup (default from config)")
+    dc.add_argument("--voice-file", metavar="WAV", help="16-bit PCM WAV file to transcribe")
+    dc.add_argument("--record", type=float, metavar="SECONDS", help="record from the microphone for SECONDS")
+    dc.add_argument("--app", default="", help="app name recorded in history")
+    dc.add_argument("--cleanup", action="store_true", help="fix punctuation with the configured model (off by default)")
+    dc.add_argument("--paste", action="store_true", help="type the result at the cursor")
+    dc.add_argument("--last", action="store_true", help="use the last dictation again (with --paste: paste it again)")
+    dc.add_argument("--history", nargs="?", const="", metavar="QUERY", help="show or search transcript history")
+    dc.add_argument("--clear-history", action="store_true", help="delete transcript history")
+    dc.add_argument("--json", action="store_true", help="machine-readable output")
+    dc.set_defaults(func=cmd_dictate)
+    voc = sub.add_parser("vocabulary", help="dictation vocabulary: terms speech-to-text should spell right")
+    voc.add_argument("--config", help="TOML config path")
+    vsub = voc.add_subparsers(dest="vaction", required=True)
+    vl = vsub.add_parser("list", help="show vocabulary terms")
+    vl.add_argument("--json", action="store_true", help="machine-readable output")
+    va = vsub.add_parser("add", help="add one or more terms")
+    va.add_argument("terms", nargs="+")
+    vr = vsub.add_parser("remove", help="remove a term")
+    vr.add_argument("term")
+    vsub.add_parser("clear", help="remove every term")
+    voc.set_defaults(func=cmd_vocabulary)
     mcp = sub.add_parser("mcp", help="expose local brain tools over stdio or HTTP")
     mcp.add_argument("--http", metavar="127.0.0.1:8766")
+    mcp.add_argument(
+        "--print-config",
+        action="store_true",
+        help="print ready-to-merge JSON config for Claude Code, Codex and Cursor; starts nothing",
+    )
+    mcp.add_argument(
+        "--client",
+        choices=["claude-code", "cursor", "codex"],
+        help="with --print-config: print only this client's config object",
+    )
     mcp.set_defaults(func=cmd_mcp)
     from .update import add_parser as add_update_parser
 
@@ -1621,6 +1841,21 @@ def cmd_speech_model(args):
         return 0
     runtime = local_speech.runtime_available()
     if args.action == "status":
+        if getattr(args, "json", False):
+            payload = {
+                "python_supported": local_speech.python_supported(),
+                "runtime": bool(runtime),
+                "models": {
+                    spec: ("ready" if runtime and local_speech.installed(spec) else "missing")
+                    for spec in local_speech.MODELS
+                },
+            }
+            if not local_speech.python_supported():
+                payload["error"] = local_speech.UNSUPPORTED
+            elif not runtime:
+                payload["error"] = local_speech.NO_RUNTIME
+            print(json.dumps(payload, indent=1), flush=True)
+            return 0
         if not local_speech.python_supported():
             print("unavailable", flush=True)
             print(local_speech.UNSUPPORTED, file=sys.stderr)
@@ -1655,7 +1890,189 @@ def cmd_speech_model(args):
     return 0
 
 
+def cmd_workflow(args) -> int:
+    """Saved workflows in the brain's data dir (`workflows.json`). `run`
+    prints the expanded command lines; to execute a workflow, run
+    `freefall run --text "run workflow <name> [with <arg>]"`."""
+    from .workflows import WorkflowError, WorkflowStore
+
+    cfg = _config_from_args(args)
+    store = WorkflowStore(cfg.data_dir)
+    try:
+        if args.action == "list":
+            items = store.list()
+            if args.json:
+                print(json.dumps({"workflows": [{"name": k, "steps": v} for k, v in items]}, indent=1))
+            elif not items:
+                print("no workflows saved")
+            else:
+                for k, v in items:
+                    print(f"{k}: {v}")
+            return 0
+        if args.action == "save":
+            body = " ".join(args.body)
+            key = store.save(args.name, body)
+            print(f'workflow "{key}" saved')
+            return 0
+        if args.action == "delete":
+            if not store.delete(args.name):
+                print(f'error: no workflow named "{args.name}"', file=sys.stderr)
+                return 1
+            print(f'workflow "{args.name}" deleted')
+            return 0
+        lines = store.expand(args.name, args.arg or "")
+    except WorkflowError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    if args.json:
+        print(json.dumps({"workflow": args.name, "lines": lines}, indent=1))
+    else:
+        for line in lines:
+            print(line)
+    return 0
+
+
+def cmd_dictate(args) -> int:
+    """Dictation mode: transcribe audio (or text), apply vocabulary, store
+    history, optionally clean up and paste at the cursor. No agent loop."""
+    from .dictation import Dictation, DictationError, DictationHistory, paste_text
+
+    cfg = _config_from_args(args)
+    history = DictationHistory(cfg.data_dir)
+    if args.clear_history:
+        history.clear()
+        if args.json:
+            print(json.dumps({"cleared": True}))
+        else:
+            print("dictation history cleared")
+        return 0
+    if args.history is not None:
+        items = history.entries(query=args.history or "")
+        if args.json:
+            print(json.dumps(items, indent=1))
+        else:
+            for item in items:
+                print(f"{item.get('t', '')}  {item['text']}")
+            if not items:
+                print("no dictation history")
+        return 0
+    if args.last:
+        text = history.last()
+        if not text:
+            print("error: no dictation history yet", file=sys.stderr)
+            return 1
+    else:
+
+        async def run() -> str:
+            dictation = Dictation(cfg)
+            if args.voice_file:
+                from .audio.sources import read_wav
+
+                pcm, rate = read_wav(args.voice_file)
+                return await dictation.transcribe(pcm, rate, app=args.app, cleanup=args.cleanup)
+            if args.record is not None:
+                from .audio.sources import mic_chunks
+
+                if args.record <= 0:
+                    raise DictationError("--record needs seconds greater than 0")
+                buf = bytearray()
+                rate = 16000
+                async for chunk, r in mic_chunks():
+                    rate = r
+                    buf.extend(chunk)
+                    if len(buf) >= int(rate * 2 * args.record):
+                        break
+                return await dictation.transcribe(bytes(buf), rate, app=args.app, cleanup=args.cleanup)
+            if args.text is not None:
+                return await dictation.accept(args.text, app=args.app, cleanup=args.cleanup)
+            raise DictationError("nothing to dictate: pass TEXT, --voice-file, --record, --last or --history")
+
+        try:
+            text = asyncio.run(run())
+        except Exception as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+    pasted = False
+    if args.paste:
+        try:
+            asyncio.run(paste_text(cfg, text, live=True))
+            pasted = True
+        except Exception as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
+    if args.json:
+        print(json.dumps({"text": text, "pasted": pasted}, indent=1))
+    else:
+        print(text)
+    return 0
+
+
+def cmd_vocabulary(args) -> int:
+    from .dictation import Vocabulary
+
+    cfg = _config_from_args(args)
+    vocab = Vocabulary(cfg.data_dir)
+    if args.vaction == "list":
+        terms = vocab.list()
+        if args.json:
+            print(json.dumps(terms, indent=1))
+        else:
+            for term in terms:
+                print(term)
+            if not terms:
+                print("vocabulary is empty")
+        return 0
+    if args.vaction == "add":
+        try:
+            vocab.add(*args.terms)
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        print(f"vocabulary: {len(vocab.list())} term(s)")
+        return 0
+    if args.vaction == "remove":
+        if not vocab.remove(args.term):
+            print(f'error: no vocabulary term "{args.term}"', file=sys.stderr)
+            return 1
+        print(f'vocabulary term "{args.term}" removed')
+        return 0
+    vocab.clear()
+    print("vocabulary cleared")
+    return 0
+
+
+def mcp_config(client: str | None = None, http: str | None = None) -> dict:
+    """Ready-to-merge MCP client config for VoxClick's stdio server."""
+    import shutil
+
+    exe = shutil.which("freefall") or shutil.which("VoxClick") or "freefall"
+    args = ["mcp"] + (["--http", http] if http else [])
+    server = {"command": exe, "args": args}
+    snippets = {
+        "claude-code": {"mcpServers": {"voxclick": dict(server)}},
+        "cursor": {"mcpServers": {"voxclick": dict(server)}},
+        "codex": {"mcp_servers": {"voxclick": dict(server)}},
+    }
+    if client:
+        if client not in snippets:
+            raise ValueError(f"unknown client {client!r}: use one of {', '.join(snippets)}")
+        return snippets[client]
+    return {
+        "server": "voxclick",
+        "command": exe,
+        "args": args,
+        "clients": snippets,
+    }
+
+
 def cmd_mcp(args):
+    if getattr(args, "print_config", False):
+        try:
+            print(json.dumps(mcp_config(getattr(args, "client", None), args.http), indent=2))
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        return 0
     from .mcp import run
 
     run(args.http)

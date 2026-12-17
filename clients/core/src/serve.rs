@@ -73,6 +73,10 @@ pub struct StartRequest {
     pub mode: Mode,
     pub private: Option<String>,
     pub drive_consent: bool,
+    /// smart, every or never; absent: the brain's configured default.
+    pub approval_mode: Option<String>,
+    /// Reply and command language (ISO 639-1); absent: the brain's config.
+    pub language: Option<String>,
 }
 
 /// The one live session, and what the engine must remember about it.
@@ -240,6 +244,13 @@ impl<T: Transport> Engine<T> {
         };
         let private = msg.get("private").and_then(Value::as_str).map(str::to_string);
         let drive_consent = msg.get("drive_consent").and_then(Value::as_bool).unwrap_or(false);
+        let approval_mode = msg.get("approval_mode").and_then(Value::as_str).map(str::to_string);
+        if let Some(mode) = approval_mode.as_deref()
+            && !matches!(mode, "smart" | "every" | "never")
+        {
+            return fail(self, "bad_request", "approval_mode is smart, every or never");
+        }
+        let language = msg.get("language").and_then(Value::as_str).map(str::to_string);
         // The GUI reports the user's consent; it cannot grant it by sending a
         // different session.start later. Drive without it never opens a session.
         if mode == Mode::Drive && !drive_consent {
@@ -250,6 +261,8 @@ impl<T: Transport> Engine<T> {
             mode,
             private: private.clone(),
             drive_consent,
+            approval_mode: approval_mode.clone(),
+            language: language.clone(),
         };
         let (backends, hooks) = match (self.host)(&request) {
             Ok(v) => v,
@@ -258,6 +271,8 @@ impl<T: Transport> Engine<T> {
         let target = hooks.target;
         let mut cfg = ClientConfig::new(&self.name);
         cfg.drive_consent = drive_consent;
+        cfg.approval_mode = approval_mode;
+        cfg.language = language;
         // The GUI answers confirmations; the engine never does it for the user.
         cfg.confirm = ConfirmPolicy::Defer;
         cfg.extra_capabilities = EXTRA_CAPABILITIES.iter().map(|c| c.to_string()).collect();
@@ -319,7 +334,21 @@ impl<T: Transport> Engine<T> {
             return self.error("bad_request", "input.text needs a non-empty request");
         }
         let text = text.to_string();
-        self.with_client("input.text", |c| c.send_text(&text));
+        let region = match msg.get("region") {
+            None | Some(Value::Null) => None,
+            Some(v) => match serde_json::from_value::<[f64; 4]>(v.clone()) {
+                Ok(r) if r[0] >= 0.0 && r[1] >= 0.0 && r[2] > 0.0 && r[3] > 0.0 => Some(r),
+                _ => return self.error("bad_request", "region must be [x, y, w, h]"),
+            },
+        };
+        let reference_image = match msg.get("reference_image") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) => Some(s.clone()),
+            Some(_) => return self.error("bad_request", "reference_image must be a base64 string"),
+        };
+        self.with_client("input.text", |c| {
+            c.send_text_with_context(&text, region, reference_image.as_deref())
+        });
     }
 
     fn audio_chunk(&mut self, msg: &Value) {

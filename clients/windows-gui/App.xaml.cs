@@ -39,6 +39,9 @@ public sealed partial class App : Application
         }
 
         var window = factory();
+        // Keep VoxClick's own HUD out of screen captures (the agent never sees
+        // its own windows, and screen shares do not show them).
+        CaptureExclusion.Apply(window);
         _windows[name] = window;
         window.Closed += (s, e) => _windows.Remove(name);
         window.Activate();

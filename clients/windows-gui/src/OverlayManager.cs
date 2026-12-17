@@ -45,6 +45,7 @@ public sealed class OverlayManager : IDisposable
         // Make window transparent and click-through
         var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(_overlayWindow);
         SetWindowTransparent(hwnd);
+        CaptureExclusion.Apply(_overlayWindow);
         
         // Cover all screens
         UpdateWindowBounds();

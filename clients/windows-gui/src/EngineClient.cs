@@ -125,12 +125,34 @@ public sealed class EngineClient : IDisposable
 
     // ---- GUI -> engine -------------------------------------------------
 
-    public bool SendSessionStart(string brain, string mode, string? @private, bool driveConsent)
-        => Send(new { type = "session.start", brain, mode, @private, drive_consent = driveConsent });
+    public bool SendSessionStart(
+        string brain,
+        string mode,
+        string? @private,
+        bool driveConsent,
+        string? approvalMode = null,
+        string? language = null)
+        => Send(new
+        {
+            type = "session.start",
+            brain,
+            mode,
+            @private,
+            drive_consent = driveConsent,
+            approval_mode = string.IsNullOrWhiteSpace(approvalMode) ? null : approvalMode,
+            language = string.IsNullOrWhiteSpace(language) ? null : language
+        });
 
     public bool SendSessionStop() => Send(new { type = "session.stop" });
 
-    public bool SendInputText(string text) => Send(new { type = "input.text", text });
+    public bool SendInputText(string text, double[]? region = null, string? referenceImage = null)
+        => Send(new
+        {
+            type = "input.text",
+            text,
+            region = region is { Length: 4 } ? region : null,
+            reference_image = string.IsNullOrEmpty(referenceImage) ? null : referenceImage
+        });
 
     public bool SendAudioStart() => Send(new { type = "audio.start" });
 

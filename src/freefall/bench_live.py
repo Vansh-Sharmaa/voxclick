@@ -690,12 +690,15 @@ async def bench_live(args, cfg: Config) -> int:
     print()
     print(table(results))
     out = out_dir / "results.json"
-    out.write_text(
-        json.dumps({"summary": summary(results), "runs": [asdict(r) for r in results]}, indent=1), encoding="utf-8"
-    )
-    print(f"\nraw results: {out}")
-    if args.json:
-        shutil.copy(out, args.json)
+    payload = json.dumps({"summary": summary(results), "runs": [asdict(r) for r in results]}, indent=1)
+    out.write_text(payload, encoding="utf-8")
+    if args.json == "":
+        # `bench live --json` with no path: machine-readable results on stdout.
+        print(payload)
+    else:
+        print(f"\nraw results: {out}")
+        if args.json:
+            shutil.copy(out, args.json)
     if tripped:
         print(f"\nFRAME GUARD TRIPPED: {tripped}. The bench stopped; nothing after that frame reached a model.")
         return 3

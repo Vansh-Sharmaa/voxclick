@@ -1,6 +1,7 @@
 //! The OS seams. Each client implements these for its platform; `fakes`
 //! implements them for tests on any OS.
 
+use crate::launch::LaunchResult;
 use crate::plan::PlannedEvent;
 use crate::privacy::{AxNode, CapturePlan, ProcessProbe, TargetBinding, WindowInfo};
 use crate::protocol::{AxElement, DisplayInfo, Mode};
@@ -83,10 +84,19 @@ pub trait Input {
     }
 }
 
+/// Opens an app, folder, file or address by name. Each client resolves the
+/// name against what is installed on the machine at runtime; there is no
+/// hardcoded app table in the core. Errors are `open_not_found` (nothing by
+/// that name) or `open_failed: ...` (the OS refused the launch).
+pub trait Launcher {
+    fn open(&mut self, target: &str) -> Result<LaunchResult, String>;
+}
+
 /// Every OS seam a client needs, boxed so the session is OS-neutral.
 pub struct Backends {
     pub capture: Box<dyn Capture>,
     pub ax: Box<dyn Accessibility>,
     pub input: Box<dyn Input>,
     pub probe: Box<dyn ProcessProbe>,
+    pub launcher: Box<dyn Launcher>,
 }

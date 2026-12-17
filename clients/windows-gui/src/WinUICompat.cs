@@ -50,3 +50,37 @@ public static class AppServiceExtensions
         return (app as App)?.GetService<T>();
     }
 }
+
+/// <summary>
+/// Keeps VoxClick's own windows (command box, overlay, settings) out of screen
+/// captures, so the agent never sees its own HUD and a shared screen does not
+/// show the overlay. WDA_EXCLUDEFROMCAPTURE needs Windows 10 2004+; older
+/// builds fall back to WDA_MONITOR (the window shows as black when captured).
+/// </summary>
+public static class CaptureExclusion
+{
+    private const uint WDA_MONITOR = 0x00000001;
+    private const uint WDA_EXCLUDEFROMCAPTURE = 0x00000011;
+
+    public static bool Apply(Window window)
+    {
+        try
+        {
+            var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(window);
+            if (hwnd == IntPtr.Zero)
+            {
+                return false;
+            }
+
+            return SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE)
+                   || SetWindowDisplayAffinity(hwnd, WDA_MONITOR);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool SetWindowDisplayAffinity(IntPtr hWnd, uint dwAffinity);
+}

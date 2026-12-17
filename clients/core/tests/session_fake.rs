@@ -809,7 +809,7 @@ fn a_failed_post_releases_and_so_do_release_all_and_exit() {
 }
 
 #[test]
-fn open_is_planned_in_dry_run_and_never_leaves_the_target() {
+fn open_is_planned_in_dry_run_and_uses_the_runtime_launcher() {
     let open = |name: &str, mode: &str| json!([{"cmd_id": "c1", "line": format!("open \"{name}\""), "frame_seq": 1, "mode": mode}]);
     let (mut c, mut brain, _) = session(Mode::DryRun, false);
     let r = command(&mut brain, &mut c, open("Notepad", "dry-run"));
@@ -819,9 +819,32 @@ fn open_is_planned_in_dry_run_and_never_leaves_the_target() {
     assert_eq!(r[0]["error"], json!("off_target_app"));
     let r = command(&mut brain, &mut c, open("fixtureapp.exe", "background"));
     assert_eq!(
-        r[0]["error"],
-        json!("bad_command: this client cannot open apps or folders yet")
+        r[0]["observed"],
+        json!({"via": "fake-launcher", "opened": "fixtureapp.exe"})
     );
+    assert_eq!(h.opened.borrow().as_slice(), &["fixtureapp.exe".to_string()]);
+    assert!(h.posted.borrow().is_empty(), "open never posts input");
+}
+
+#[test]
+fn open_works_in_background_without_a_target_and_reports_unknown_names() {
+    let (mut c, mut brain, h) = session(Mode::Background, false);
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([{"cmd_id": "c1", "line": "open \"Code\"", "frame_seq": 1, "mode": "background"}]),
+    );
+    assert_eq!(r[0]["observed"], json!({"via": "fake-launcher", "opened": "Code"}));
+    assert_eq!(h.opened.borrow().as_slice(), &["Code".to_string()]);
+
+    h.missing.borrow_mut().push("Missing App".into());
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([{"cmd_id": "c2", "line": "open \"Missing App\"", "frame_seq": 1, "mode": "background"}]),
+    );
+    assert!(r[0]["error"].as_str().unwrap().starts_with("open_not_found"));
+    assert_eq!(h.opened.borrow().len(), 1, "a miss opens nothing");
     assert!(h.posted.borrow().is_empty());
 }
 

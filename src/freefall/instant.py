@@ -163,6 +163,171 @@ _REPEAT = re.compile(
     re.I,
 )
 
+# Localized instant phrases (language phase 1): exact full phrases mapped to
+# the English canonical command, and verb prefixes ("escribe hola" -> "type
+# hola"). The English matcher then validates and plans the result exactly as
+# if the user had typed it in English. Command lines stay English.
+_LOCALIZED_PHRASES: dict[str, str] = {}
+
+
+def _add(english: str, *phrases: str) -> None:
+    for phrase in phrases:
+        _LOCALIZED_PHRASES[phrase.lower()] = english
+
+
+_add("scroll down", "desplázate hacia abajo", "desplazate hacia abajo", "desliza hacia abajo", "baja", "scroll hacia abajo")
+_add("scroll up", "desplázate hacia arriba", "desplazate hacia arriba", "desliza hacia arriba", "sube", "scroll hacia arriba")
+_add("next tab", "siguiente pestaña", "pestaña siguiente")
+_add("previous tab", "pestaña anterior")
+_add("zoom in", "acercar", "aumenta el zoom", "aumentar zoom")
+_add("zoom out", "alejar", "disminuye el zoom", "disminuir zoom")
+_add("click", "haz clic", "haz click", "clic")
+_add("double click", "doble clic", "haz doble clic", "doble click")
+_add("right click", "clic derecho", "haz clic derecho", "click derecho")
+
+_add("scroll down", "défile vers le bas", "defile vers le bas", "fais défiler vers le bas", "descends", "défiler vers le bas")
+_add("scroll up", "défile vers le haut", "fais défiler vers le haut", "monte", "défiler vers le haut")
+_add("next tab", "onglet suivant")
+_add("previous tab", "onglet précédent")
+_add("zoom in", "zoomer", "zoom avant")
+_add("zoom out", "dézoomer", "zoom arrière")
+_add("click", "clique", "cliquez")
+_add("double click", "double clic", "double-clique")
+_add("right click", "clic droit")
+
+_add("scroll down", "nach unten scrollen", "runter scrollen", "scrolle nach unten")
+_add("scroll up", "nach oben scrollen", "hoch scrollen", "scrolle nach oben")
+_add("next tab", "nächster tab", "nächsten tab", "nächste registerkarte")
+_add("previous tab", "vorheriger tab", "vorherigen tab", "vorherige registerkarte")
+_add("zoom in", "hineinzoomen", "vergrößern")
+_add("zoom out", "herauszoomen", "verkleinern")
+_add("click", "klicke", "klick", "klicken")
+_add("double click", "doppelklick", "doppelt klicken")
+_add("right click", "rechtsklick", "rechts klicken")
+
+_add("scroll down", "rola para baixo", "role para baixo", "desça", "descer")
+_add("scroll up", "rola para cima", "role para cima", "suba", "subir")
+_add("next tab", "próxima aba", "aba seguinte")
+_add("previous tab", "aba anterior")
+_add("zoom in", "aumentar o zoom", "aproximar")
+_add("zoom out", "diminuir o zoom", "afastar")
+_add("click", "clique")
+_add("double click", "clique duplo", "duplo clique")
+_add("right click", "clique direito")
+
+_add("scroll down", "नीचे स्क्रॉल करो", "नीचे स्क्रॉल करें", "नीचे जाओ")
+_add("scroll up", "ऊपर स्क्रॉल करो", "ऊपर स्क्रॉल करें", "ऊपर जाओ")
+_add("next tab", "अगला टैब", "अगले टैब")
+_add("previous tab", "पिछला टैब", "पिछले टैब")
+_add("zoom in", "ज़ूम इन करो", "ज़ूम इन करें", "ज़ूम बढ़ाओ")
+_add("zoom out", "ज़ूम आउट करो", "ज़ूम आउट करें", "ज़ूम घटाओ")
+_add("click", "क्लिक करो", "क्लिक करें")
+_add("double click", "डबल क्लिक करो", "डबल क्लिक करें")
+_add("right click", "राइट क्लिक करो", "राइट क्लिक करें")
+
+_add("scroll down", "向下滚动", "往下滚", "向下滚")
+_add("scroll up", "向上滚动", "往上滚", "向上滚")
+_add("next tab", "下一个标签页", "下一个标签")
+_add("previous tab", "上一个标签页", "上一个标签", "前一个标签页")
+_add("zoom in", "放大")
+_add("zoom out", "缩小")
+_add("click", "点击", "点一下")
+_add("double click", "双击")
+_add("right click", "右键点击", "右键")
+
+_add("scroll down", "下にスクロール", "スクロールダウン")
+_add("scroll up", "上にスクロール", "スクロールアップ")
+_add("next tab", "次のタブ")
+_add("previous tab", "前のタブ")
+_add("zoom in", "ズームイン", "拡大")
+_add("zoom out", "ズームアウト", "縮小")
+_add("click", "クリック")
+_add("double click", "ダブルクリック")
+_add("right click", "右クリック")
+
+_add("scroll down", "아래로 스크롤", "아래로 내려")
+_add("scroll up", "위로 스크롤", "위로 올려")
+_add("next tab", "다음 탭")
+_add("previous tab", "이전 탭")
+_add("zoom in", "확대", "줌 인")
+_add("zoom out", "축소", "줌 아웃")
+_add("click", "클릭")
+_add("double click", "더블클릭", "두 번 클릭")
+_add("right click", "오른쪽 클릭", "우클릭")
+
+_add("scroll down", "прокрути вниз", "прокрутить вниз")
+_add("scroll up", "прокрути вверх", "прокрутить вверх")
+_add("next tab", "следующая вкладка")
+_add("previous tab", "предыдущая вкладка")
+_add("zoom in", "приблизь", "увеличь масштаб")
+_add("zoom out", "отдали", "уменьши масштаб")
+_add("click", "кликни", "нажми")
+_add("double click", "двойной клик", "дважды кликни")
+_add("right click", "правый клик", "кликни правой")
+
+_add("scroll down", "مرر للأسفل", "انزل للأسفل")
+_add("scroll up", "مرر للأعلى", "اصعد للأعلى")
+_add("next tab", "التبويب التالي", "علامة التبويب التالية")
+_add("previous tab", "التبويب السابق", "علامة التبويب السابقة")
+_add("zoom in", "تكبير", "زوّم للداخل")
+_add("zoom out", "تصغير", "زوّم للخارج")
+_add("click", "انقر", "اضغط")
+_add("double click", "انقر مرتين", "نقر مزدوج")
+_add("right click", "انقر بزر الماوس الأيمن", "النقر الأيمن")
+
+# Verb prefixes: (lowercase prefix including the trailing space, English verb + space)
+_LOCALIZED_PREFIXES: tuple[tuple[str, str], ...] = (
+    ("escribe ", "type "),
+    ("escribí ", "type "),
+    ("abre ", "open "),
+    ("abrí ", "open "),
+    ("presiona ", "press "),
+    ("écris ", "type "),
+    ("ecris ", "type "),
+    ("tape ", "type "),
+    ("ouvre ", "open "),
+    ("appuie sur ", "press "),
+    ("tippe ", "type "),
+    ("schreibe ", "type "),
+    ("öffne ", "open "),
+    ("offne ", "open "),
+    ("starte ", "open "),
+    ("drücke ", "press "),
+    ("digite ", "type "),
+    ("escreva ", "type "),
+    ("abra ", "open "),
+    ("लिखो ", "type "),
+    ("लिखें ", "type "),
+    ("टाइप करो ", "type "),
+    ("टाइप करें ", "type "),
+    ("खोलो ", "open "),
+    ("खोलें ", "open "),
+    ("输入", "type "),
+    ("打开", "open "),
+    ("タイプ ", "type "),
+    ("입력 ", "type "),
+    ("입력해 ", "type "),
+    ("열어 ", "open "),
+    ("열어줘 ", "open "),
+    ("напиши ", "type "),
+    ("введи ", "type "),
+    ("открой ", "open "),
+    ("нажми ", "press "),
+    ("اكتب ", "type "),
+    ("افتح ", "open "),
+)
+
+
+def _localize(text: str) -> str | None:
+    """Canonical English for a localized instant phrase, or None."""
+    low = text.lower()
+    if low in _LOCALIZED_PHRASES:
+        return _LOCALIZED_PHRASES[low]
+    for prefix, verb in _LOCALIZED_PREFIXES:
+        if low.startswith(prefix) and len(low) > len(prefix):
+            return verb + text[len(prefix) :].strip()
+    return None
+
 
 class InstantError(ValueError):
     """A matched command that cannot run here; the message is for the user."""
@@ -224,16 +389,10 @@ def match(
     if not s:
         return None
     low = s.lower()
-    # Split the verb on any whitespace run, not just a literal space: pasted
-    # or dictated text may carry a tab or nonbreaking space after the verb
-    # ("press\tcmd+t"), which must not send the command to the model (#422).
-    verb_match = re.match(r"^(\S+)(?:\s+(.*))?$", s, re.S)
-    if verb_match is None:
-        return None
-    verb = verb_match.group(1).lower()
-    rest = (verb_match.group(2) or "").strip()
-
     # Quoted words are text to act on, never a shortcut ("search 'undo'").
+    # Shortcut phrases are checked before localization: the shortcut table
+    # already carries its own localized phrasings ("abre una nueva pestana"),
+    # which a generic verb prefix ("abre " -> "open ") must not shadow.
     if not any(q in s for q in "\"'“”‘«»"):
         m = _SHORTCUT.match(low.lstrip("¡¿").strip())
         if m and m.lastgroup:
@@ -242,6 +401,18 @@ def match(
                 # bar" must not become `open "find bar"`.
                 return None
             return Intent("press", keys=_shortcut_keys(m.lastgroup, platform))
+    localized = _localize(s)
+    if localized is not None:
+        s = localized
+        low = s.lower()
+    # Split the verb on any whitespace run, not just a literal space: pasted
+    # or dictated text may carry a tab or nonbreaking space after the verb
+    # ("press\tcmd+t"), which must not send the command to the model (#422).
+    verb_match = re.match(r"^(\S+)(?:\s+(.*))?$", s, re.S)
+    if verb_match is None:
+        return None
+    verb = verb_match.group(1).lower()
+    rest = (verb_match.group(2) or "").strip()
 
     if verb == "type" and rest:
         q = _quoted(rest)

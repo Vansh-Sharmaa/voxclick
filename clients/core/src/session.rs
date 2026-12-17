@@ -12,6 +12,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::backend::{AxAction, Backends};
+use crate::launch;
 use crate::lines::{self, Line};
 use crate::media::{self, MediaKind};
 use crate::plan::{self, Mapping};
@@ -35,6 +36,10 @@ pub struct ClientConfig {
     /// (live, voice.out, draw). Empty for the headless CLI, so a one-shot run
     /// tells the brain exactly what it did before.
     pub extra_capabilities: Vec<String>,
+    /// `approval_mode` in session.create: smart, every or never.
+    pub approval_mode: Option<String>,
+    /// `language` in session.create: reply/command language (ISO 639-1).
+    pub language: Option<String>,
 }
 
 impl ClientConfig {
@@ -47,6 +52,8 @@ impl ClientConfig {
             confirm: ConfirmPolicy::Deny,
             platform: platform_of(client_name).map(str::to_string),
             extra_capabilities: Vec::new(),
+            approval_mode: None,
+            language: None,
         }
     }
 }
@@ -180,6 +187,10 @@ impl<T: Transport> Client<T> {
             capabilities,
             drive_consent: (self.cfg.mode == Mode::Drive).then_some(self.cfg.drive_consent),
             platform: self.cfg.platform.clone(),
+            approval_mode: self.cfg.approval_mode.clone(),
+            language: self.cfg.language.clone(),
+            region: None,
+            reference_image: None,
         };
         self.send(ev::SESSION_CREATE, &create)?;
         let deadline = Instant::now() + timeout;
@@ -197,6 +208,24 @@ impl<T: Transport> Client<T> {
 
     pub fn send_text(&mut self, text: &str) -> Result<(), String> {
         self.send(ev::INPUT_TEXT_APPEND, &json!({ "text": text }))
+    }
+
+    /// Send a request with one-shot context: a user-selected region crop
+    /// [x, y, w, h] in frame pixels and/or a base64 reference image.
+    pub fn send_text_with_context(
+        &mut self,
+        text: &str,
+        region: Option<[f64; 4]>,
+        reference_image: Option<&str>,
+    ) -> Result<(), String> {
+        let mut data = json!({ "text": text });
+        if let Some(region) = region {
+            data["region"] = json!(region);
+        }
+        if let Some(image) = reference_image {
+            data["reference_image"] = json!(image);
+        }
+        self.send(ev::INPUT_TEXT_APPEND, &data)
     }
 
     /// Capture and send one frame if the scope allows it, then the target's
@@ -478,6 +507,12 @@ impl<T: Transport> Client<T> {
             return Ok(json!({ "via": "noop" }));
         }
         let target = self.binding();
+        // `open` launches an app/folder/URL without posting input to a target,
+        // so Background mode allows it even when no app is bound.
+        if let Line::Open { target: name } = &line {
+            safety::check_open_mode(self.cfg.mode, c.mode, self.cfg.drive_consent)?;
+            return self.open(name);
+        }
         safety::check_mode(self.cfg.mode, c.mode, self.cfg.drive_consent, target.is_some())?;
         if line.is_element() {
             return self.run_element(c, &line);
@@ -489,9 +524,6 @@ impl<T: Transport> Client<T> {
             // The brain's own `release all` ends a drag where the pointer is.
             let released = self.release(false);
             return Ok(json!({ "via": "hid-events", "released": released }));
-        }
-        if let Line::Open { target } = &line {
-            return self.open(target);
         }
         let seq = c.frame_seq.or(c.seq).ok_or("no_frame_mapping")?;
         let mapping = self
@@ -569,19 +601,22 @@ impl<T: Transport> Client<T> {
     }
 
     /// `open "name"`: no input events. A session with a target app opens only
-    /// that app (`Notepad` is `notepad.exe`). Dry-run plans it; the clients
-    /// have no launcher yet, so acting says so instead of acknowledging it.
-    fn open(&self, name: &str) -> Result<Value, String> {
-        let app = |s: &str| s.trim().to_lowercase().trim_end_matches(".exe").to_string();
-        if let CaptureScope::Private { name: target, .. } = &self.cfg.scope
-            && app(name) != app(target)
-        {
+    /// that app (compared by normalized name, e.g. `Code` is `Code.exe`).
+    /// Dry-run plans it; acting asks the client's runtime launcher, which
+    /// discovers installed apps from the OS.
+    fn open(&mut self, name: &str) -> Result<Value, String> {
+        let off_target = matches!(
+            &self.cfg.scope,
+            CaptureScope::Private { name: target, .. } if !launch::same_name(name, target)
+        );
+        if off_target {
             return Err("off_target_app".into());
         }
         if self.cfg.mode == Mode::DryRun {
             return Ok(json!({ "via": "dry-run", "planned": ["open"] }));
         }
-        Err("bad_command: this client cannot open apps or folders yet".into())
+        let opened = self.b.launcher.open(name)?;
+        Ok(json!({ "via": opened.via, "opened": opened.resolved }))
     }
 
     fn run_element(&mut self, c: &WireCommand, line: &Line) -> Result<Value, String> {

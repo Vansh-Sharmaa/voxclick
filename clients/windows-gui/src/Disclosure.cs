@@ -25,6 +25,7 @@ public static class Disclosure
             "chatgpt" => "OpenAI (ChatGPT Plan)",
             "demo" => "Local (Demo)",
             "fake" => "Local (Demo)",
+            "local" or "local-only" or "local-live" or "offline" => "Local (this PC)",
             _ => provider
         };
     }

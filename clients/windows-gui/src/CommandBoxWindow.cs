@@ -31,6 +31,9 @@ public sealed partial class CommandBoxWindow : Window
     private TextBlock _buddyText = null!;
     private StackPanel _recentTasks = null!;
     private Grid _mainGrid = null!;
+    private TextBlock _contextText = null!;
+    private Button _clearContextButton = null!;
+    private Button _approvalChip = null!;
 
     public CommandBoxWindow(AppState state)
     {
@@ -78,6 +81,8 @@ public sealed partial class CommandBoxWindow : Window
             {
                 new ColumnDefinition { Width = GridLength.Auto },
                 new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) },
+                new ColumnDefinition { Width = GridLength.Auto },
+                new ColumnDefinition { Width = GridLength.Auto },
                 new ColumnDefinition { Width = GridLength.Auto },
                 new ColumnDefinition { Width = GridLength.Auto },
                 new ColumnDefinition { Width = GridLength.Auto },
@@ -157,6 +162,34 @@ public sealed partial class CommandBoxWindow : Window
         Grid.SetColumn(_modeSelector, 2);
         pillGrid.Children.Add(_modeSelector);
 
+        // Region picker: select a crop of the screen for the next request
+        var regionButton = new Button
+        {
+            Content = new FontIcon { Glyph = "\uE123", FontSize = 15 },
+            Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
+            BorderThickness = new Thickness(0),
+            Padding = new Thickness(8),
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        ToolTipService.SetToolTip(regionButton, "Select a screen region for the next request");
+        regionButton.Click += (_, _) => PickRegion();
+        Grid.SetColumn(regionButton, 3);
+        pillGrid.Children.Add(regionButton);
+
+        // Reference image: attach a picture for the next request
+        var referenceButton = new Button
+        {
+            Content = new FontIcon { Glyph = "\uE8B9", FontSize = 15 },
+            Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
+            BorderThickness = new Thickness(0),
+            Padding = new Thickness(8),
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        ToolTipService.SetToolTip(referenceButton, "Attach a reference image to the next request");
+        referenceButton.Click += async (_, _) => await PickReferenceAsync();
+        Grid.SetColumn(referenceButton, 4);
+        pillGrid.Children.Add(referenceButton);
+
         // Settings icon button (toggles inline settings inside the same window)
         var settingsButton = new Button
         {
@@ -167,7 +200,7 @@ public sealed partial class CommandBoxWindow : Window
             VerticalAlignment = VerticalAlignment.Center
         };
         ToolTipService.SetToolTip(settingsButton, "Settings");
-        Grid.SetColumn(settingsButton, 3);
+        Grid.SetColumn(settingsButton, 5);
         pillGrid.Children.Add(settingsButton);
 
         // Blue circular Mic button
@@ -185,7 +218,7 @@ public sealed partial class CommandBoxWindow : Window
         };
         ToolTipService.SetToolTip(micButton, "Voice (Ctrl+Space)");
         micButton.Click += (s, e) => StartLocalVoice();
-        Grid.SetColumn(micButton, 4);
+        Grid.SetColumn(micButton, 6);
         pillGrid.Children.Add(micButton);
 
         // Send button
@@ -199,7 +232,7 @@ public sealed partial class CommandBoxWindow : Window
         };
         ToolTipService.SetToolTip(_sendButton, "Send (Enter)");
         _sendButton.Click += SendButton_Click;
-        Grid.SetColumn(_sendButton, 5);
+        Grid.SetColumn(_sendButton, 7);
         pillGrid.Children.Add(_sendButton);
 
         pillBorder.Child = pillGrid;
@@ -297,14 +330,52 @@ public sealed partial class CommandBoxWindow : Window
         });
         statusBar.Children.Add(stopText);
 
+        // Approval-mode chip: visible current preset, click cycles smart -> every -> never.
+        _approvalChip = new Button
+        {
+            Content = "Approval: smart",
+            FontSize = 11,
+            Padding = new Thickness(6, 2, 6, 2),
+            Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
+            BorderThickness = new Thickness(0),
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        ToolTipService.SetToolTip(_approvalChip, "Click to switch approval mode: smart → every → never");
+        _approvalChip.Click += (_, _) => CycleApprovalMode();
+        statusBar.Children.Add(_approvalChip);
+
+        // One-shot context (region / reference image) attached to the next request.
+        _contextText = new TextBlock
+        {
+            FontSize = 11,
+            Foreground = new SolidColorBrush(Microsoft.UI.ColorHelper.FromArgb(255, 96, 165, 250)),
+            VerticalAlignment = VerticalAlignment.Center,
+            TextWrapping = TextWrapping.Wrap
+        };
+        _clearContextButton = new Button
+        {
+            Content = "Clear",
+            FontSize = 11,
+            Padding = new Thickness(6, 2, 6, 2),
+            Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
+            BorderThickness = new Thickness(0),
+            Visibility = Visibility.Collapsed,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        _clearContextButton.Click += (_, _) =>
+        {
+            _state.SetSelectedRegion(null);
+            _state.ClearPendingContext();
+            UpdateUI();
+        };
+        statusBar.Children.Add(_contextText);
+        statusBar.Children.Add(_clearContextButton);
+
         Grid.SetRow(statusBar, 3);
         _mainGrid.Children.Add(statusBar);
 
         Content = _mainGrid;
     }
-
-    [System.Runtime.InteropServices.DllImport("user32.dll")]
-    private static extern bool SetWindowDisplayAffinity(IntPtr hWnd, uint dwAffinity);
 
     private void SetupWindow()
     {
@@ -319,6 +390,8 @@ public sealed partial class CommandBoxWindow : Window
         AppWindow.TitleBar.ButtonBackgroundColor = Microsoft.UI.Colors.Transparent;
         AppWindow.TitleBar.ButtonInactiveBackgroundColor = Microsoft.UI.Colors.Transparent;
 
+        CaptureExclusion.Apply(this);
+
         Activated += (s, e) => _inputBox.Focus(FocusState.Programmatic);
     }
 
@@ -326,7 +399,7 @@ public sealed partial class CommandBoxWindow : Window
     {
         _state.PropertyChanged += (s, e) =>
         {
-            if (e.PropertyName is nameof(AppState.Status) or nameof(AppState.Label) or nameof(AppState.LabelText) or nameof(AppState.Listening) or nameof(AppState.Live) or nameof(AppState.Tasks))
+            if (e.PropertyName is nameof(AppState.Status) or nameof(AppState.Label) or nameof(AppState.LabelText) or nameof(AppState.Listening) or nameof(AppState.Live) or nameof(AppState.Tasks) or nameof(AppState.ContextNote) or nameof(AppState.ApprovalMode))
             {
                 _ = Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread().TryEnqueue(UpdateUI);
             }
@@ -369,6 +442,19 @@ public sealed partial class CommandBoxWindow : Window
 
         // Update mode selector
         _modeSelector.SelectedItem = Modes.FirstOrDefault(m => m.Value == _state.Mode).Key;
+
+        // One-shot context line
+        var contextNote = _state.ContextNote;
+        _contextText.Text = string.IsNullOrEmpty(contextNote) ? "" : $"Context: {contextNote}";
+        _clearContextButton.Visibility = string.IsNullOrEmpty(contextNote) ? Visibility.Collapsed : Visibility.Visible;
+
+        // Approval-mode chip
+        _approvalChip.Content = _state.ApprovalMode switch
+        {
+            "every" => "Approval: every action",
+            "never" => "Approval: never ask",
+            _ => "Approval: smart"
+        };
 
         // Update recent tasks
         _recentTasks.Children.Clear();
@@ -455,6 +541,7 @@ public sealed partial class CommandBoxWindow : Window
         _ = System.Threading.Tasks.Task.Run(async () =>
         {
             var wavPath = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "voxclick_voice.wav");
+            VoiceOverlayWindow? overlay = null;
             try
             {
                 if (System.IO.File.Exists(wavPath)) System.IO.File.Delete(wavPath);
@@ -463,13 +550,25 @@ public sealed partial class CommandBoxWindow : Window
                 {
                     _buddyText.Text = "Listening (5s)... Speak now!";
                     _inputBox.PlaceholderText = "Speak now...";
+                    overlay = new VoiceOverlayWindow();
+                    overlay.Activate();
                 });
 
                 int err = mciSendString("open new Type waveaudio Alias voxrec", null, 0, IntPtr.Zero);
                 if (err != 0) throw new Exception($"Mic open failed (MCI {err})");
                 err = mciSendString("record voxrec", null, 0, IntPtr.Zero);
                 if (err != 0) throw new Exception($"Mic record failed (MCI {err})");
-                await System.Threading.Tasks.Task.Delay(5000);
+                var frames = new[] { "● ○ ○  Listening...", "○ ● ○  Listening...", "○ ○ ●  Listening...", "○ ● ○  Listening..." };
+                for (int i = 0; i < 20; i++)
+                {
+                    var f = frames[i % frames.Length];
+                    DispatcherQueue.TryEnqueue(() =>
+                    {
+                        _buddyText.Text = f;
+                        overlay?.SetWave(f);
+                    });
+                    await System.Threading.Tasks.Task.Delay(250);
+                }
                 mciSendString("stop voxrec", null, 0, IntPtr.Zero);
                 err = mciSendString($"save voxrec \"{wavPath}\"", null, 0, IntPtr.Zero);
                 mciSendString("close voxrec", null, 0, IntPtr.Zero);
@@ -499,10 +598,17 @@ public sealed partial class CommandBoxWindow : Window
                         }
                     });
                     var resp = await http.PostAsync(
-                        $"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={apiKey}",
+                        $"https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite:generateContent?key={apiKey}",
                         new System.Net.Http.StringContent(payload, System.Text.Encoding.UTF8, "application/json"));
                     var json = await resp.Content.ReadAsStringAsync();
                     using var doc = System.Text.Json.JsonDocument.Parse(json);
+                    if (!resp.IsSuccessStatusCode)
+                    {
+                        var errMsg = doc.RootElement.TryGetProperty("error", out var errObj) && errObj.TryGetProperty("message", out var msgEl)
+                            ? msgEl.GetString()
+                            : $"HTTP {(int)resp.StatusCode}";
+                        throw new Exception($"Gemini: {errMsg}");
+                    }
                     if (doc.RootElement.TryGetProperty("candidates", out var cands) && cands.GetArrayLength() > 0)
                     {
                         var parts = cands[0].GetProperty("content").GetProperty("parts");
@@ -530,19 +636,30 @@ public sealed partial class CommandBoxWindow : Window
                     _inputBox.PlaceholderText = "Ask VoxClick...";
                     if (!string.IsNullOrWhiteSpace(text))
                     {
+                        overlay?.ShowTranscript(text);
                         _inputBox.Text = text;
                         SendCommand();
                     }
                     else
                     {
+                        overlay?.Close();
                         _buddyText.Text = "Didn't catch that. Try again.";
                     }
                 });
+                if (!string.IsNullOrWhiteSpace(text))
+                {
+                    await System.Threading.Tasks.Task.Delay(1500);
+                    DispatcherQueue.TryEnqueue(() => overlay?.Close());
+                }
             }
             catch (Exception ex)
             {
                 mciSendString("close voxrec", null, 0, IntPtr.Zero);
-                DispatcherQueue.TryEnqueue(() => _buddyText.Text = $"Mic: {ex.Message}");
+                DispatcherQueue.TryEnqueue(() =>
+                {
+                    overlay?.Close();
+                    _buddyText.Text = $"Mic: {ex.Message}";
+                });
             }
             finally
             {
@@ -571,6 +688,70 @@ public sealed partial class CommandBoxWindow : Window
 
         _inputBox.Text = "";
         _state.Ask(text);
+    }
+
+    private void CycleApprovalMode()
+    {
+        _state.ApprovalMode = _state.ApprovalMode switch
+        {
+            "smart" => "every",
+            "every" => "never",
+            _ => "smart"
+        };
+        UpdateUI();
+    }
+
+    /// <summary>Hides the box, lets the user drag a region, then stores it as one-shot context.</summary>
+    private void PickRegion()
+    {
+        this.HideWindow();
+        var picker = new RegionPickerWindow(rect =>
+        {
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                this.ShowWindow();
+                Activate();
+                if (rect is { Width: > 0, Height: > 0 } r)
+                {
+                    _state.SetSelectedRegion(r);
+                }
+                UpdateUI();
+            });
+        });
+        picker.Activate();
+    }
+
+    /// <summary>Picks an image file and attaches it as one-shot reference context.</summary>
+    private async System.Threading.Tasks.Task PickReferenceAsync()
+    {
+        try
+        {
+            var picker = new global::Windows.Storage.Pickers.FileOpenPicker();
+            picker.FileTypeFilter.Add(".png");
+            picker.FileTypeFilter.Add(".jpg");
+            picker.FileTypeFilter.Add(".jpeg");
+            var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
+            WinRT.Interop.InitializeWithWindow.Initialize(picker, hwnd);
+            var file = await picker.PickSingleFileAsync();
+            if (file == null) return;
+
+            const long maxBytes = 8_000_000;
+            var info = new System.IO.FileInfo(file.Path);
+            if (info.Length > maxBytes)
+            {
+                _buddyText.Text = "Reference image is larger than 8 MB.";
+                return;
+            }
+
+            var bytes = await System.IO.File.ReadAllBytesAsync(file.Path);
+            var base64 = Convert.ToBase64String(bytes);
+            _state.SetPendingReferenceImage(base64, file.Name);
+            UpdateUI();
+        }
+        catch (Exception ex)
+        {
+            _buddyText.Text = $"Could not attach image: {ex.Message}";
+        }
     }
 }
 
