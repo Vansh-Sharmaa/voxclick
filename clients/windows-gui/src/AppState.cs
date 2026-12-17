@@ -1114,6 +1114,7 @@ public sealed class AppState : INotifyPropertyChanged
     private const uint MOUSEEVENTF_LEFTDOWN = 0x0002;
     private const uint MOUSEEVENTF_LEFTUP = 0x0004;
 
+    private string _lastVoiceHandled = "";
     public global::Windows.Graphics.RectInt32? SelectedRegion { get; set; }
 
     private readonly Dictionary<int, (int X, int Y, string Text)> _numberedTargets = new();
@@ -1760,7 +1761,23 @@ public sealed class AppState : INotifyPropertyChanged
         _engine.AudioOut += pcm => _voice?.Play(pcm);
 
         _engine.Live += ApplyLive;
-        _engine.Label += text => LabelText = text;
+        _engine.Label += text =>
+        {
+            LabelText = text;
+            if (!string.IsNullOrWhiteSpace(text) &&
+                !text.Contains("<noise>", StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(text, _lastVoiceHandled, StringComparison.OrdinalIgnoreCase))
+            {
+                var cleaned = CleanDictationText(text);
+                if (TryHandleWorkflow(cleaned) || TryHandleOfficeChart(cleaned) ||
+                    TryLaunchSimpleApp(cleaned) || TryRunLocalShortcut(cleaned) || TryRunLocalChain(cleaned))
+                {
+                    _lastVoiceHandled = text;
+                    Label = BuddyState.Done;
+                    OnPropertyChanged(nameof(SendingText));
+                }
+            }
+        };
         _engine.Clock += data => Debug.WriteLine($"[engine] clock {data}");
 
         _engine.Stopped += ApplyStopped;
