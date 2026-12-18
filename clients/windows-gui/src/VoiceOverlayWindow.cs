@@ -1,86 +1,198 @@
 using System;
 using System.Runtime.InteropServices;
-using Microsoft.UI;
+using System.Threading.Tasks;
+using Microsoft.UI.Dispatching;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Windows.Graphics;
+using Freefall.Windows.UI;
 
 namespace Freefall.Windows;
 
 /// <summary>
-/// Hex-style always-on-top floating voice/status pill at top-center of the screen.
-/// It is click-through, never takes focus, stays out of Alt+Tab and out of
-/// screen captures, so it can float over whatever the user is doing without
-/// blocking the app underneath or confusing the vision model.
+/// Monochrome, always-on-top voice/status HUD at the top center of the active
+/// monitor. It is click-through, never takes focus, stays out of Alt+Tab and
+/// out of screen captures. It starts as a compact capsule and expands into a
+/// bordered answer card when there is transcript or reply text to show.
 /// </summary>
 public sealed class VoiceOverlayWindow : Window
 {
-    private const int PillWidthDip = 460;
-    private const int MinHeightDip = 96;
-    private const int MaxHeightDip = 360;
+    private const int MinHeightDip = HudPresentation.MinHeightDip;
+    private const int MaxHeightDip = HudPresentation.MaxHeightDip;
 
-    private readonly TextBlock _waveText;
-    private readonly Border _transcriptPill;
-    private readonly TextBlock _transcriptText;
+    private readonly Border _capsule;
+    private readonly Border _markBadge;
+    private readonly TextBlock _stateText;
+    private readonly TextBlock _hintText;
+    private readonly Grid _glyphHost;
+    private readonly StackPanel _wavePanel;
+    private readonly Border[] _waveBars = new Border[5];
+    private readonly ScrollViewer _bodyScroller;
+    private readonly TextBlock _bodyText;
+    private readonly DispatcherQueueTimer _animTimer;
+    private readonly DispatcherQueueTimer _waveTimer;
+    private EventHandler<AppTheme>? _themeHandler;
+    private HudState _state = HudState.Listening;
+    private int _stateToken;
+    private double _level;
+    private int _wavePhase;
+    private bool _bodyInterim;
     private bool _closed;
+
+    // Window geometry/alpha state, in physical pixels.
+    private bool _visible;
+    private int _x, _y, _w, _h;
+    private int _fromX, _fromY, _fromW, _fromH;
+    private int _toX, _toY, _toW, _toH;
+    private byte _alpha;
+    private byte _fromAlpha;
+    private byte _toAlpha;
+    private long _animStartTick;
+    private int _animDurationMs;
+    private bool _animating;
+    private bool _hideAfterAnim;
+    private int _currentHeightDip = MinHeightDip;
 
     public VoiceOverlayWindow()
     {
         Title = "VoxClick Voice";
-        var root = new StackPanel
+
+        var root = new Grid
         {
-            Spacing = 8,
+            Background = new SolidColorBrush(global::Windows.UI.Color.FromArgb(0, 0, 0, 0)),
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            VerticalAlignment = VerticalAlignment.Stretch,
+        };
+
+        _markBadge = new Border
+        {
+            Width = 30,
+            Height = 30,
+            CornerRadius = new CornerRadius(9),
+            Background = UiKit.Brush("AppAccentBrush"),
+            VerticalAlignment = VerticalAlignment.Top,
+            Child = AppIcons.Create(AppIconKind.Mark, 18, UiKit.Brush("AppAccentTextBrush")),
+        };
+
+        _glyphHost = new Grid
+        {
+            Width = 20,
+            Height = 18,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+
+        _wavePanel = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 2,
+            Height = 18,
+            VerticalAlignment = VerticalAlignment.Center,
+            Visibility = Visibility.Collapsed,
+        };
+        for (var i = 0; i < _waveBars.Length; i++)
+        {
+            var bar = new Border
+            {
+                Width = 2.5,
+                Height = 4,
+                CornerRadius = new CornerRadius(2),
+                Background = UiKit.Brush("AppTextPrimaryBrush"),
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            _waveBars[i] = bar;
+            _wavePanel.Children.Add(bar);
+        }
+
+        var activityHost = new Grid
+        {
+            Width = 22,
+            Height = 18,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        activityHost.Children.Add(_glyphHost);
+        activityHost.Children.Add(_wavePanel);
+
+        _stateText = UiKit.Text("Listening", UiTextStyle.BodyStrong);
+        _stateText.VerticalAlignment = VerticalAlignment.Center;
+
+        _hintText = UiKit.Text("Release to send", UiTextStyle.Caption);
+        _hintText.VerticalAlignment = VerticalAlignment.Center;
+        _hintText.HorizontalAlignment = HorizontalAlignment.Right;
+        _hintText.Margin = new Thickness(12, 0, 0, 0);
+
+        var topRow = new Grid
+        {
+            ColumnSpacing = 10,
+            ColumnDefinitions =
+            {
+                new ColumnDefinition { Width = GridLength.Auto },
+                new ColumnDefinition { Width = GridLength.Auto },
+                new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) },
+                new ColumnDefinition { Width = GridLength.Auto },
+            },
+        };
+        Grid.SetColumn(_markBadge, 0);
+        topRow.Children.Add(_markBadge);
+        Grid.SetColumn(activityHost, 1);
+        topRow.Children.Add(activityHost);
+        Grid.SetColumn(_stateText, 2);
+        topRow.Children.Add(_stateText);
+        Grid.SetColumn(_hintText, 3);
+        topRow.Children.Add(_hintText);
+
+        _bodyText = new TextBlock
+        {
+            TextWrapping = TextWrapping.Wrap,
+            TextTrimming = TextTrimming.None,
+            FontFamily = new FontFamily(UiTokens.FontTextFamily),
+            FontSize = UiTokens.FontBody,
+            LineHeight = UiTokens.LineBody,
+            Foreground = UiKit.Brush("AppTextPrimaryBrush"),
+            MaxWidth = 448,
+            HorizontalAlignment = HorizontalAlignment.Left,
+            TextAlignment = TextAlignment.Left,
+        };
+
+        _bodyScroller = new ScrollViewer
+        {
+            Content = _bodyText,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Hidden,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            IsHitTestVisible = false,
+            MaxHeight = 232,
+            Visibility = Visibility.Collapsed,
+            Margin = new Thickness(0, 8, 0, 0),
+        };
+
+        var capsuleGrid = new Grid
+        {
+            RowDefinitions =
+            {
+                new RowDefinition { Height = GridLength.Auto },
+                new RowDefinition { Height = GridLength.Auto },
+            },
+        };
+        Grid.SetRow(topRow, 0);
+        capsuleGrid.Children.Add(topRow);
+        Grid.SetRow(_bodyScroller, 1);
+        capsuleGrid.Children.Add(_bodyScroller);
+
+        _capsule = new Border
+        {
+            Background = UiKit.Brush("AppHudSurfaceBrush"),
+            BorderBrush = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
+            BorderThickness = new Thickness(0),
+            CornerRadius = new CornerRadius(22),
+            Padding = new Thickness(14, 10, 16, 10),
+            MinWidth = HudPresentation.CapsuleMinWidthDip,
+            MaxWidth = HudPresentation.CapsuleMaxWidthDip,
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Top,
-            Background = new SolidColorBrush(Colors.Transparent)
+            Child = capsuleGrid,
         };
-
-        _waveText = new TextBlock
-        {
-            Text = "● ○ ○  Listening...",
-            FontSize = 14,
-            Foreground = new SolidColorBrush(Colors.White),
-            HorizontalAlignment = HorizontalAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-
-        var wavePill = new Border
-        {
-            Background = new SolidColorBrush(global::Windows.UI.Color.FromArgb(240, 22, 22, 26)),
-            BorderBrush = new SolidColorBrush(global::Windows.UI.Color.FromArgb(180, 70, 70, 80)),
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(20),
-            Padding = new Thickness(20, 10, 20, 10),
-            HorizontalAlignment = HorizontalAlignment.Center,
-            Child = _waveText
-        };
-
-        _transcriptText = new TextBlock
-        {
-            Text = "",
-            FontSize = 14,
-            Foreground = new SolidColorBrush(Colors.White),
-            TextWrapping = TextWrapping.Wrap,
-            MaxWidth = 420,
-            HorizontalAlignment = HorizontalAlignment.Center
-        };
-
-        _transcriptPill = new Border
-        {
-            Background = new SolidColorBrush(global::Windows.UI.Color.FromArgb(240, 22, 22, 26)),
-            BorderBrush = new SolidColorBrush(global::Windows.UI.Color.FromArgb(180, 70, 70, 80)),
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(18),
-            Padding = new Thickness(18, 10, 18, 10),
-            HorizontalAlignment = HorizontalAlignment.Center,
-            Visibility = Visibility.Collapsed,
-            Child = _transcriptText
-        };
-
-        root.Children.Add(wavePill);
-        root.Children.Add(_transcriptPill);
+        root.Children.Add(_capsule);
         Content = root;
 
         if (AppWindow.Presenter is OverlappedPresenter p)
@@ -93,12 +205,56 @@ public sealed class VoiceOverlayWindow : Window
         }
 
         ApplyNonIntrusiveStyles();
-        Place(MinHeightDip);
-        // Show without activating: the pill must never take focus away from the
+        ThemeManager.RegisterWindow(this);
+
+        _themeHandler = (_, _) =>
+        {
+            if (_closed) return;
+            if (DispatcherQueue.HasThreadAccess) ApplyTheme();
+            else DispatcherQueue.TryEnqueue(ApplyTheme);
+        };
+        ThemeManager.ThemeChanged += _themeHandler;
+
+        _animTimer = DispatcherQueue.CreateTimer();
+        _animTimer.Interval = TimeSpan.FromMilliseconds(HudMotion.PillFrameMs);
+        _animTimer.IsRepeating = true;
+        _animTimer.Tick += (_, _) => OnAnimTick();
+
+        _waveTimer = DispatcherQueue.CreateTimer();
+        _waveTimer.Interval = TimeSpan.FromMilliseconds(50);
+        _waveTimer.IsRepeating = true;
+        _waveTimer.Tick += (_, _) => OnWaveTick();
+
+        RenderState(HudState.Listening, null, interim: false, header: "Listening", animate: false);
+
+        // Start transparent just above the resting spot, then glide/fade in.
+        var start = TargetRect(MinHeightDip);
+        var slide = (int)Math.Round(HudMotion.PillSlideDip * DpiScale());
+        _x = _fromX = start.X;
+        _y = _fromY = start.Y - slide;
+        _w = _fromW = start.W;
+        _h = _fromH = start.H;
+        _alpha = 0;
+        ApplyGeometry(_x, _y, _w, _h, _alpha);
+
+        // Show without activating: the HUD must never take focus away from the
         // app the user is working in (or that the agent is about to type into).
         ShowWindowNoActivate(WinRT.Interop.WindowNative.GetWindowHandle(this), SW_SHOWNOACTIVATE);
+        _visible = true;
+        if (_state == HudState.Listening) StartWaveTimer();
+        BeginAnimation(start, targetAlpha: 255, HudMotion.PillEnterMs, hidingAfter: false, fromAlpha: 0);
 
-        Closed += (_, _) => _closed = true;
+        Closed += (_, _) =>
+        {
+            _closed = true;
+            if (_themeHandler != null)
+            {
+                ThemeManager.ThemeChanged -= _themeHandler;
+                _themeHandler = null;
+            }
+            try { _animTimer.Stop(); } catch { }
+            try { _waveTimer.Stop(); } catch { }
+        };
     }
 
     private void ApplyNonIntrusiveStyles()
@@ -119,106 +275,436 @@ public sealed class VoiceOverlayWindow : Window
         var ex = GetWindowLong(hwnd, GWL_EXSTYLE);
         SetWindowLong(hwnd, GWL_EXSTYLE, ex | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE);
         // WS_EX_LAYERED is needed for WS_EX_TRANSPARENT to pass clicks through.
-        SetLayeredWindowAttributes(hwnd, 0, 255, 0x00000001); // LWA_ALPHA
+        SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
 
         try { AppWindow.IsShownInSwitchers = false; } catch { }
+        try
+        {
+            uint noBorder = 0xFFFFFFFE; // DWMWA_COLOR_NONE
+            DwmSetWindowAttribute(hwnd, 34, ref noBorder, sizeof(uint));
+        }
+        catch { }
         CaptureExclusion.Apply(hwnd);
         SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     }
 
-    private void Place(int heightDip)
+    [System.Runtime.InteropServices.DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref uint attrValue, int attrSize);
+
+    private double DpiScale()
     {
-        if (_closed)
+        var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
+        var scale = GetDpiForWindow(hwnd) / 96.0;
+        return scale > 0 ? scale : 1.0;
+    }
+
+    private (int X, int Y, int W, int H) TargetRect(int heightDip)
+    {
+        var scale = DpiScale();
+        var physW = (int)Math.Ceiling(HudPresentation.WindowWidthDip * scale);
+        var physH = (int)Math.Ceiling(heightDip * scale);
+        var area = DisplayArea.Primary?.WorkArea ?? new RectInt32(0, 0, 1920, 1080);
+        return (
+            area.X + Math.Max(0, (area.Width - physW) / 2),
+            area.Y + (int)Math.Round(HudPresentation.TopOffsetDip * scale),
+            physW,
+            physH);
+    }
+
+    private void ApplyGeometry(int x, int y, int w, int h, byte alpha)
+    {
+        if (_closed) return;
+        var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
+        if (hwnd == IntPtr.Zero) return;
+        try { AppWindow.MoveAndResize(new RectInt32(x, y, w, h)); } catch { }
+        SetLayeredWindowAttributes(hwnd, 0, alpha, LWA_ALPHA);
+    }
+
+    private void RenderState(HudState state, string? body, bool interim, string? header, bool animate = true)
+    {
+        _state = state;
+        var spec = HudPresentation.Spec(state);
+        _stateText.Text = HudPresentation.ResolveLabel(state, header);
+        _hintText.Text = spec.Hint;
+        _hintText.Visibility = spec.Hint.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+
+        _wavePanel.Visibility = spec.ShowWaveform ? Visibility.Visible : Visibility.Collapsed;
+        _glyphHost.Visibility = spec.ShowWaveform ? Visibility.Collapsed : Visibility.Visible;
+        if (!spec.ShowWaveform)
+        {
+            UpdateGlyph();
+        }
+
+        var hasBody = !string.IsNullOrWhiteSpace(body);
+        _bodyScroller.Visibility = hasBody ? Visibility.Visible : Visibility.Collapsed;
+        _bodyText.Text = hasBody ? body!.Trim() : string.Empty;
+        _bodyInterim = interim;
+        _bodyText.Foreground = BodyBrush();
+        _capsule.CornerRadius = new CornerRadius(hasBody ? 18 : 22);
+
+        if (state == HudState.Listening && _visible) StartWaveTimer();
+        else StopWaveTimer();
+        if (spec.ShowWaveform)
+        {
+            _wavePhase = 0;
+            UpdateWaveBars();
+        }
+
+        var token = ++_stateToken;
+        var linger = spec.LingerMs;
+        if (linger > 0)
+        {
+            _ = LingerHideAsync(token, linger);
+        }
+
+        if (animate)
+        {
+            AnimateTo(HudPresentation.EstimateHeightDip(state, body), ensureVisible: true);
+        }
+    }
+
+    private static AppIconKind IconFor(HudState state) => state switch
+    {
+        HudState.Thinking => AppIconKind.Dots,
+        HudState.Acting => AppIconKind.Command,
+        HudState.Done => AppIconKind.Check,
+        HudState.NeedsPermission => AppIconKind.Lock,
+        HudState.Error => AppIconKind.Alert,
+        HudState.Answer => AppIconKind.Info,
+        _ => AppIconKind.Waveform,
+    };
+
+    private static string IconBrushFor(HudState state) =>
+        state is HudState.Thinking or HudState.Acting ? "AppTextSecondaryBrush" : "AppTextPrimaryBrush";
+
+    private void UpdateGlyph()
+    {
+        _glyphHost.Children.Clear();
+        _glyphHost.Children.Add(AppIcons.Create(IconFor(_state), 16, UiKit.Brush(IconBrushFor(_state))));
+    }
+
+    private SolidColorBrush BodyBrush() => UiKit.Brush(
+        _bodyInterim || _state is HudState.Thinking or HudState.Acting
+            ? "AppTextSecondaryBrush"
+            : "AppTextPrimaryBrush");
+
+    private void ApplyTheme()
+    {
+        if (_closed) return;
+        _markBadge.Background = UiKit.Brush("AppAccentBrush");
+        _markBadge.Child = AppIcons.Create(AppIconKind.Mark, 18, UiKit.Brush("AppAccentTextBrush"));
+        _capsule.Background = UiKit.Brush("AppHudSurfaceBrush");
+        _capsule.BorderBrush = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+        _stateText.Foreground = UiKit.Brush("AppTextPrimaryBrush");
+        _hintText.Foreground = UiKit.Brush("AppTextMutedBrush");
+        foreach (var bar in _waveBars)
+        {
+            bar.Background = UiKit.Brush("AppTextPrimaryBrush");
+        }
+        _bodyText.Foreground = BodyBrush();
+        if (_glyphHost.Visibility == Visibility.Visible)
+        {
+            UpdateGlyph();
+        }
+    }
+
+    private void StartWaveTimer()
+    {
+        if (_closed) return;
+        try
+        {
+            if (!_waveTimer.IsRunning) _waveTimer.Start();
+        }
+        catch
+        {
+            // Window may be closing.
+        }
+    }
+
+    private void StopWaveTimer()
+    {
+        try
+        {
+            if (_waveTimer.IsRunning) _waveTimer.Stop();
+        }
+        catch
+        {
+            // Window may be closing.
+        }
+    }
+
+    private void OnWaveTick()
+    {
+        if (_closed || !_visible) return;
+        _wavePhase++;
+        UpdateWaveBars();
+    }
+
+    private void UpdateWaveBars()
+    {
+        if (_closed) return;
+        var drive = Math.Clamp(_level, 0, 1);
+        var amplitude = 0.35 + Math.Pow(drive, 0.7) * 0.65;
+        for (var i = 0; i < _waveBars.Length; i++)
+        {
+            var shape = 0.25 + 0.75 * Math.Abs(Math.Sin(_wavePhase * 0.55 + i * 1.25) * Math.Cos(_wavePhase * 0.33 + 0.9 + i * 0.4));
+            var height = 3.5 + 14.5 * shape * amplitude;
+            _waveBars[i].Height = Math.Clamp(height, 3, 18);
+        }
+    }
+
+    /// <summary>Feed the live microphone level (0..1) into the HUD waveform.</summary>
+    public void SetLevel(double level)
+    {
+        if (_closed) return;
+        if (!DispatcherQueue.HasThreadAccess)
+        {
+            DispatcherQueue.TryEnqueue(() => SetLevel(level));
+            return;
+        }
+
+        _level = Math.Clamp(level, 0, 1);
+        if (_state == HudState.Listening && _visible) StartWaveTimer();
+    }
+
+    private async Task LingerHideAsync(int token, int delayMs)
+    {
+        try
+        {
+            await Task.Delay(delayMs);
+        }
+        catch
         {
             return;
         }
 
-        var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
-        var scale = GetDpiForWindow(hwnd) / 96.0;
-        if (scale <= 0) scale = 1.0;
-
-        var physW = (int)Math.Ceiling(PillWidthDip * scale);
-        var physH = (int)Math.Ceiling(heightDip * scale);
-        var area = DisplayArea.Primary?.WorkArea ?? new RectInt32(0, 0, 1920, 1080);
-        AppWindow.MoveAndResize(new RectInt32(
-            area.X + Math.Max(0, (area.Width - physW) / 2),
-            area.Y + (int)Math.Round(18 * scale),
-            physW,
-            physH));
+        if (_closed) return;
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (_closed || token != _stateToken) return;
+            HidePillCore();
+        });
     }
 
-    private static int HeightFor(string message)
+    private void AnimateTo(int heightDip, bool ensureVisible)
     {
-        var normalized = (message ?? string.Empty).Replace("\r\n", "\n").Replace('\r', '\n');
-        var lines = 0;
-        foreach (var line in normalized.Split('\n'))
+        if (_closed) return;
+        _currentHeightDip = Math.Clamp(heightDip, MinHeightDip, MaxHeightDip);
+        var target = TargetRect(_currentHeightDip);
+        var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
+
+        if (!_visible && ensureVisible)
         {
-            // ~44 characters fit on one wrapped line at 14 px in a 420 px pill.
-            lines += Math.Max(1, (int)Math.Ceiling(line.Length / 44.0));
+            var slide = (int)Math.Round(HudMotion.PillSlideDip * DpiScale());
+            _visible = true;
+            _x = _fromX = target.X;
+            _y = _fromY = target.Y - slide;
+            _w = _fromW = target.W;
+            _h = _fromH = target.H;
+            _alpha = 0;
+            _fromAlpha = 0;
+            ApplyGeometry(_x, _y, _w, _h, 0);
+            ShowWindowNoActivate(hwnd, SW_SHOWNOACTIVATE);
+            if (_state == HudState.Listening) StartWaveTimer();
+            BeginAnimation(target, targetAlpha: 255, HudMotion.PillEnterMs, hidingAfter: false, fromAlpha: 0);
+            return;
         }
 
-        return Math.Clamp(72 + lines * 20, MinHeightDip, MaxHeightDip);
+        if (!_visible)
+        {
+            return;
+        }
+
+        _fromX = _x;
+        _fromY = _y;
+        _fromW = _w;
+        _fromH = _h;
+        _fromAlpha = _alpha;
+        BeginAnimation(target, targetAlpha: 255, HudMotion.PillResizeMs, hidingAfter: false, fromAlpha: _alpha);
+    }
+
+    private void BeginAnimation((int X, int Y, int W, int H) target, byte targetAlpha, int durationMs, bool hidingAfter, byte fromAlpha)
+    {
+        _toX = target.X;
+        _toY = target.Y;
+        _toW = target.W;
+        _toH = target.H;
+        _toAlpha = targetAlpha;
+        _fromAlpha = fromAlpha;
+        _animDurationMs = Math.Max(1, durationMs);
+        _hideAfterAnim = hidingAfter;
+        _animStartTick = Environment.TickCount64;
+        _animating = true;
+        if (!_animTimer.IsRunning) _animTimer.Start();
+        OnAnimTick();
+    }
+
+    private void OnAnimTick()
+    {
+        if (_closed)
+        {
+            try { _animTimer.Stop(); } catch { }
+            return;
+        }
+
+        if (!_animating)
+        {
+            try { _animTimer.Stop(); } catch { }
+            return;
+        }
+
+        var elapsed = Environment.TickCount64 - _animStartTick;
+        var t = HudMotion.Progress(elapsed, _animDurationMs);
+        var eased = HudMotion.EaseOutCubic(t);
+
+        _x = HudMotion.LerpInt(_fromX, _toX, eased);
+        _y = HudMotion.LerpInt(_fromY, _toY, eased);
+        _w = HudMotion.LerpInt(_fromW, _toW, eased);
+        _h = HudMotion.LerpInt(_fromH, _toH, eased);
+        _alpha = HudMotion.LerpByte(_fromAlpha, _toAlpha, eased);
+        ApplyGeometry(_x, _y, _w, _h, _alpha);
+
+        if (t >= 1.0)
+        {
+            _animating = false;
+            _x = _toX;
+            _y = _toY;
+            _w = _toW;
+            _h = _toH;
+            _alpha = _toAlpha;
+            try { _animTimer.Stop(); } catch { }
+
+            if (_hideAfterAnim)
+            {
+                _hideAfterAnim = false;
+                _visible = false;
+                StopWaveTimer();
+                var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
+                if (hwnd != IntPtr.Zero)
+                {
+                    ShowWindowNoActivate(hwnd, SW_HIDE);
+                }
+            }
+        }
     }
 
     public bool IsClosed => _closed;
 
-    private void EnsureVisible()
-    {
-        var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
-        if (hwnd != IntPtr.Zero)
-        {
-            ShowWindowNoActivate(hwnd, SW_SHOWNOACTIVATE);
-        }
-    }
-
-    /// <summary>Hides the pill without closing it so the next status reuses the window.</summary>
+    /// <summary>Hides the HUD with a short fade-out, then reuses the window next time.</summary>
     public void HidePill()
     {
-        DispatcherQueue.TryEnqueue(() =>
-        {
-            if (_closed) return;
-            var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
-            if (hwnd != IntPtr.Zero)
-            {
-                ShowWindowNoActivate(hwnd, SW_HIDE);
-            }
-        });
+        DispatcherQueue.TryEnqueue(HidePillCore);
     }
 
-    public void SetWave(string text)
+    private void HidePillCore()
+    {
+        if (_closed) return;
+        if (!_visible) return;
+
+        var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
+        if (hwnd == IntPtr.Zero) return;
+
+        if (_alpha == 0 && !_animating)
+        {
+            _visible = false;
+            StopWaveTimer();
+            ShowWindowNoActivate(hwnd, SW_HIDE);
+            return;
+        }
+
+        _stateToken++;
+        var slide = (int)Math.Round(HudMotion.PillSlideDip * 0.7 * DpiScale());
+        _fromX = _x;
+        _fromY = _y;
+        _fromW = _w;
+        _fromH = _h;
+        var target = (_x, _y: _y - slide, _w, _h);
+        BeginAnimation(target, targetAlpha: 0, HudMotion.PillExitMs, hidingAfter: true, fromAlpha: _alpha);
+    }
+
+    private void EnqueueState(Action action)
     {
         DispatcherQueue.TryEnqueue(() =>
         {
             if (_closed) return;
-            EnsureVisible();
-            _waveText.Text = text;
+            action();
         });
+    }
+
+    public void ShowListening(string? detail = null)
+    {
+        EnqueueState(() => RenderState(HudState.Listening, detail, interim: false, header: "Listening"));
+    }
+
+    public void ShowPartial(string text)
+    {
+        EnqueueState(() => RenderState(HudState.Listening, text, interim: true, header: "Listening"));
     }
 
     public void ShowTranscript(string text)
     {
-        DispatcherQueue.TryEnqueue(() =>
-        {
-            if (_closed) return;
-            EnsureVisible();
-            _waveText.Text = "✓  Done";
-            _transcriptText.Text = text;
-            _transcriptPill.Visibility = Visibility.Visible;
-            Place(HeightFor(text));
-        });
+        EnqueueState(() => RenderState(HudState.Listening, text, interim: false, header: "Listening"));
     }
 
+    public void ShowThinking(string? detail = null)
+    {
+        EnqueueState(() => RenderState(HudState.Thinking, detail, interim: false, header: "Thinking"));
+    }
+
+    public void ShowActing(string action)
+    {
+        EnqueueState(() => RenderState(HudState.Acting, action, interim: false, header: "Acting"));
+    }
+
+    public void ShowDone(string? message = null)
+    {
+        EnqueueState(() => RenderState(HudState.Done, message, interim: false, header: "Done"));
+    }
+
+    public void ShowNeedsPermission(string? message = null)
+    {
+        EnqueueState(() => RenderState(HudState.NeedsPermission, message, interim: false, header: "Confirm"));
+    }
+
+    public void ShowError(string message)
+    {
+        EnqueueState(() => RenderState(HudState.Error, message, interim: false, header: "Error"));
+    }
+
+    /// <summary>Shows a reply in the expanded top-center monochrome answer card.</summary>
+    public void ShowAnswer(string text, string? title = null)
+    {
+        EnqueueState(() => RenderState(HudState.Answer, text, interim: false, header: title ?? "Answer"));
+    }
+
+    /// <summary>Legacy header-based status entry point. Emoji prefixes are stripped and mapped to typed states.</summary>
     public void ShowStatus(string header, string message)
     {
-        DispatcherQueue.TryEnqueue(() =>
+        var state = HudPresentation.InferState(header, message);
+        EnqueueState(() => RenderState(state, message, interim: false, header: header));
+    }
+
+    /// <summary>Legacy text-wave entry point; prefer ShowListening/SetLevel.</summary>
+    public void SetWave(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
         {
-            if (_closed) return;
-            EnsureVisible();
-            _waveText.Text = header;
-            _transcriptText.Text = message;
-            _transcriptPill.Visibility = Visibility.Visible;
-            Place(HeightFor(message));
-        });
+            ShowListening();
+            return;
+        }
+
+        if (text.Contains("Transcrib", StringComparison.OrdinalIgnoreCase))
+        {
+            ShowThinking(text);
+        }
+        else if (text.Contains("Listening", StringComparison.OrdinalIgnoreCase))
+        {
+            ShowListening();
+        }
+        else
+        {
+            ShowActing(text);
+        }
     }
 
     [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")]
@@ -246,6 +732,7 @@ public sealed class VoiceOverlayWindow : Window
     private static readonly IntPtr HWND_TOPMOST = new(-1);
     private const int SW_HIDE = 0;
     private const int SW_SHOWNOACTIVATE = 4;
+    private const uint LWA_ALPHA = 0x00000001;
     private const uint SWP_NOSIZE = 0x0001;
     private const uint SWP_NOMOVE = 0x0002;
     private const uint SWP_NOACTIVATE = 0x0010;

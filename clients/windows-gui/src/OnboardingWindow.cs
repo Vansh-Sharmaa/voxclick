@@ -1,168 +1,183 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
-using Microsoft.UI.Xaml.Navigation;
-using Windows.System;
 
 namespace Freefall.Windows.UI;
 
 public sealed partial class OnboardingWindow : Window
 {
+    private const int WindowWidthDip = 560;
+    private const int WindowHeightDip = 720;
+
     private readonly AppState _state;
     private Frame _frame = null!;
     private int _currentStep = 0;
     private readonly string[] _steps = { "Welcome", "Permissions", "Models", "Voice", "Shortcuts", "Disclosure", "Done" };
+
+    private Button _backButton = null!;
+    private Button _nextButton = null!;
+    private TextBlock _stepLabel = null!;
+    private readonly List<Border> _stepDots = new();
+    private readonly List<Border> _stepLines = new();
+    private readonly List<TextBlock> _stepNumbers = new();
+    private EventHandler<AppTheme>? _themeHandler;
 
     public OnboardingWindow(AppState state)
     {
         _state = state;
         InitializeComponent();
         SetupWindow();
+        HookThemeChanges();
     }
 
     private void InitializeComponent()
     {
         Title = "Welcome to VoxClick";
-        SystemBackdrop = new MicaBackdrop();
+        _stepDots.Clear();
+        _stepLines.Clear();
+        _stepNumbers.Clear();
 
-        var grid = new Grid
+        var root = new Grid
         {
+            Background = UiKit.Brush("AppCanvasBrush"),
             RowDefinitions =
             {
-                new RowDefinition { Height = GridLength.Auto }, // Progress
-                new RowDefinition { Height = new GridLength(1, GridUnitType.Star) }, // Content
-                new RowDefinition { Height = GridLength.Auto }, // Navigation
-            }
+                new RowDefinition { Height = GridLength.Auto },
+                new RowDefinition { Height = new GridLength(1, GridUnitType.Star) },
+                new RowDefinition { Height = GridLength.Auto },
+            },
         };
 
-        // Progress indicator. These are kept as direct references: the old
-        // XAML bindings pointed at collections that were never populated, so
-        // the binding failure cleared the dot background and only bare
-        // numbers remained, with no active-step highlight.
+        // Progress rail: numbered monochrome dots that mirror the active step.
         var progressPanel = new StackPanel
         {
             Orientation = Orientation.Horizontal,
             Spacing = 6,
             HorizontalAlignment = HorizontalAlignment.Center,
-            Margin = new Thickness(0, 20, 0, 12)
+            Margin = new Thickness(0, 20, 0, 10),
         };
         for (int i = 0; i < _steps.Length; i++)
         {
+            var number = UiKit.Text((i + 1).ToString(), UiTextStyle.MonoSmall);
+            number.HorizontalAlignment = HorizontalAlignment.Center;
+            number.VerticalAlignment = VerticalAlignment.Center;
+            number.TextAlignment = TextAlignment.Center;
+            number.FontSize = 11;
+
             var dot = new Border
             {
                 Width = 24,
                 Height = 24,
                 CornerRadius = new CornerRadius(12),
-                Background = (SolidColorBrush)Application.Current.Resources["TextSecondaryBrush"],
-                Child = new TextBlock
-                {
-                    Text = (i + 1).ToString(),
-                    FontSize = 11,
-                    FontWeight = Microsoft.UI.Text.FontWeights.Bold,
-                    Foreground = new SolidColorBrush(Microsoft.UI.Colors.White),
-                    HorizontalAlignment = HorizontalAlignment.Center,
-                    VerticalAlignment = VerticalAlignment.Center
-                }
+                BorderThickness = new Thickness(1),
+                Child = number,
             };
             _stepDots.Add(dot);
+            _stepNumbers.Add(number);
             progressPanel.Children.Add(dot);
 
             if (i < _steps.Length - 1)
             {
                 var line = new Border
                 {
-                    Width = 20,
+                    Width = 18,
                     Height = 2,
                     CornerRadius = new CornerRadius(1),
-                    Background = (SolidColorBrush)Application.Current.Resources["TextSecondaryBrush"],
-                    VerticalAlignment = VerticalAlignment.Center
+                    VerticalAlignment = VerticalAlignment.Center,
                 };
                 _stepLines.Add(line);
                 progressPanel.Children.Add(line);
             }
         }
         Grid.SetRow(progressPanel, 0);
-        grid.Children.Add(progressPanel);
+        root.Children.Add(progressPanel);
 
-        // Content frame
-        _frame = new Frame();
+        _frame = new Frame { Background = UiKit.Brush("AppCanvasBrush") };
         Grid.SetRow(_frame, 1);
-        grid.Children.Add(_frame);
+        root.Children.Add(_frame);
 
-        // Navigation buttons
-        var navPanel = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center, Spacing = 12, Margin = new Thickness(0, 16, 0, 24) };
-        
-        var backBtn = new Button
+        // Footer navigation: Back on the left, step count in the middle, Continue on the right.
+        _backButton = UiKit.SecondaryButton("Back", () => GoBack());
+        _backButton.IsEnabled = false;
+
+        _stepLabel = UiKit.Text("Step 1 of 7", UiTextStyle.Caption);
+        _stepLabel.HorizontalAlignment = HorizontalAlignment.Center;
+        _stepLabel.VerticalAlignment = VerticalAlignment.Center;
+
+        _nextButton = UiKit.PrimaryButton("Continue", () => GoNext());
+
+        var navGrid = new Grid
         {
-            Content = "Back",
-            Padding = new Thickness(24, 10, 24, 10),
-            IsEnabled = false
+            Padding = new Thickness(22, 12, 22, 16),
+            ColumnSpacing = UiTokens.Space3,
+            ColumnDefinitions =
+            {
+                new ColumnDefinition { Width = GridLength.Auto },
+                new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) },
+                new ColumnDefinition { Width = GridLength.Auto },
+            },
         };
-        backBtn.Click += (s, e) => GoBack();
-        navPanel.Children.Add(backBtn);
-        _backButton = backBtn;
+        Grid.SetColumn(_backButton, 0);
+        Grid.SetColumn(_stepLabel, 1);
+        Grid.SetColumn(_nextButton, 2);
+        navGrid.Children.Add(_backButton);
+        navGrid.Children.Add(_stepLabel);
+        navGrid.Children.Add(_nextButton);
 
-        var nextBtn = new Button
+        var navFooter = new Border
         {
-            Content = "Continue",
-            Padding = new Thickness(24, 10, 24, 10),
-            Background = (SolidColorBrush)Application.Current.Resources["FreefallPrimaryBrush"],
-            Foreground = new SolidColorBrush(Microsoft.UI.Colors.White)
+            Background = UiKit.Brush("AppSurfaceBrush"),
+            BorderBrush = UiKit.Brush("AppBorderSubtleBrush"),
+            BorderThickness = new Thickness(0, 1, 0, 0),
+            Child = navGrid,
         };
-        nextBtn.Click += (s, e) => GoNext();
-        navPanel.Children.Add(nextBtn);
-        _nextButton = nextBtn;
+        Grid.SetRow(navFooter, 2);
+        root.Children.Add(navFooter);
 
-        Grid.SetRow(navPanel, 2);
-        grid.Children.Add(navPanel);
+        UiKit.ApplyControlResources(root);
+        Content = root;
 
-        Content = grid;
-
-        // Navigate to first step
         _frame.Content = new WelcomeStepPage();
         UpdateProgressIndicators(0);
     }
 
-    private Button _backButton = null!;
-    private Button _nextButton = null!;
-    private readonly List<Border> _stepDots = new();
-    private readonly List<Border> _stepLines = new();
-
     private void SetupWindow()
     {
-        const int widthDip = 560;
-        const int heightDip = 720;
+        UiKit.ConfigureWindow(
+            this,
+            "Welcome to VoxClick",
+            WindowWidthDip,
+            WindowHeightDip,
+            resizable: false,
+            center: true,
+            mica: false,
+            extendContentIntoTitleBar: false);
+    }
 
-        // AppWindow works in physical pixels, so scale the intended DIP size by
-        // the window's DPI. Without this, 125%/150% displays got a window that
-        // was physically too small and the progress row overflowed off both
-        // sides (448 DIP instead of 560 DIP on a 125% display).
-        var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
-        var dpi = GetDpiForWindow(hwnd);
-        var scale = dpi > 0 ? dpi / 96.0 : 1.0;
-        var bounds = Microsoft.UI.Windowing.DisplayArea.Primary?.WorkArea ?? new global::Windows.Graphics.RectInt32(0, 0, 1920, 1080);
-        var width = Math.Min((int)Math.Round(widthDip * scale), bounds.Width);
-        var height = Math.Min((int)Math.Round(heightDip * scale), bounds.Height);
-        var x = bounds.X + (bounds.Width - width) / 2;
-        var y = bounds.Y + (bounds.Height - height) / 2;
-        AppWindow.MoveAndResize(new global::Windows.Graphics.RectInt32(x, y, width, height));
-
-        // Keep the native title bar: the previous ExtendsContentIntoTitleBar
-        // with no drag region hid the title and made the window hard to move.
-        Closed += (s, e) =>
+    private void HookThemeChanges()
+    {
+        _themeHandler = (_, _) => DispatcherQueue.TryEnqueue(RebuildForTheme);
+        ThemeManager.ThemeChanged += _themeHandler;
+        Closed += (_, _) =>
         {
-            if (!_state.Onboarded)
+            if (_themeHandler != null)
             {
-                // If user closes without completing, don't mark as onboarded
+                ThemeManager.ThemeChanged -= _themeHandler;
+                _themeHandler = null;
             }
+            // If the user closes without completing, Onboarded stays false.
         };
     }
 
-    [System.Runtime.InteropServices.DllImport("user32.dll")]
-    private static extern uint GetDpiForWindow(IntPtr hwnd);
+    private void RebuildForTheme()
+    {
+        var step = _currentStep;
+        InitializeComponent();
+        ThemeManager.ApplyToWindow(this);
+        NavigateToStep(step);
+    }
 
     private void GoBack()
     {
@@ -189,7 +204,8 @@ public sealed partial class OnboardingWindow : Window
     private void NavigateToStep(int step)
     {
         _backButton.IsEnabled = step > 0;
-        _nextButton.Content = step == _steps.Length - 1 ? "Finish" : "Continue";
+        _stepLabel.Text = $"Step {step + 1} of {_steps.Length}";
+        SetNextLabel(step == _steps.Length - 1 ? "Finish" : "Continue");
 
         Page page = step switch
         {
@@ -209,20 +225,55 @@ public sealed partial class OnboardingWindow : Window
         UpdateProgressIndicators(step);
     }
 
+    private void SetNextLabel(string label)
+    {
+        if (_nextButton.Content is TextBlock block)
+        {
+            block.Text = label;
+        }
+        else
+        {
+            _nextButton.Content = label;
+        }
+    }
+
     private void UpdateProgressIndicators(int activeStep)
     {
-        var active = (SolidColorBrush)Application.Current.Resources["FreefallPrimaryBrush"];
-        var done = (SolidColorBrush)Application.Current.Resources["FreefallPrimaryDarkBrush"];
-        var inactive = (SolidColorBrush)Application.Current.Resources["BorderBrush"];
+        var accent = UiKit.Brush("AppAccentBrush");
+        var accentText = UiKit.Brush("AppAccentTextBrush");
+        var raised = UiKit.Brush("AppSurfaceRaisedBrush");
+        var sunken = UiKit.Brush("AppSurfaceSunkenBrush");
+        var strong = UiKit.Brush("AppBorderStrongBrush");
+        var subtle = UiKit.Brush("AppBorderSubtleBrush");
+        var primary = UiKit.Brush("AppTextPrimaryBrush");
+        var muted = UiKit.Brush("AppTextMutedBrush");
 
         for (int i = 0; i < _stepDots.Count; i++)
         {
-            _stepDots[i].Background = i == activeStep ? active : i < activeStep ? done : inactive;
+            var dot = _stepDots[i];
+            if (i == activeStep)
+            {
+                dot.Background = accent;
+                dot.BorderBrush = accent;
+                _stepNumbers[i].Foreground = accentText;
+            }
+            else if (i < activeStep)
+            {
+                dot.Background = raised;
+                dot.BorderBrush = strong;
+                _stepNumbers[i].Foreground = primary;
+            }
+            else
+            {
+                dot.Background = sunken;
+                dot.BorderBrush = subtle;
+                _stepNumbers[i].Foreground = muted;
+            }
         }
 
         for (int i = 0; i < _stepLines.Count; i++)
         {
-            _stepLines[i].Background = i < activeStep ? active : inactive;
+            _stepLines[i].Background = i < activeStep ? accent : subtle;
         }
     }
 
@@ -231,6 +282,88 @@ public sealed partial class OnboardingWindow : Window
         _state.Onboarded = true;
         _state.Reconnect();
         Close();
+    }
+}
+
+internal static class OnboardingUi
+{
+    public static ScrollViewer Page(params UIElement[] children)
+    {
+        var stack = new StackPanel
+        {
+            Spacing = 18,
+            Width = 440,
+            HorizontalAlignment = HorizontalAlignment.Center,
+        };
+        foreach (var child in children)
+        {
+            if (child != null) stack.Children.Add(child);
+        }
+
+        var scroll = new ScrollViewer
+        {
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            Padding = new Thickness(28, 18, 28, 20),
+            Background = UiKit.Brush("AppCanvasBrush"),
+            Content = stack,
+        };
+        UiKit.ApplyControlResources(scroll);
+        return scroll;
+    }
+
+    public static StackPanel Header(string title, string subtitle)
+    {
+        var stack = new StackPanel { Spacing = 5 };
+        stack.Children.Add(UiKit.Text(title, UiTextStyle.Title));
+        stack.Children.Add(UiKit.Text(subtitle, UiTextStyle.Secondary, wrap: true));
+        return stack;
+    }
+
+    public static Border Card(string? title, params UIElement[] children)
+    {
+        return SettingsUi.Card(title ?? "", null, children);
+    }
+
+    public static Border BulletRow(string text, AppIconKind icon = AppIconKind.Check)
+    {
+        var grid = new Grid { ColumnSpacing = 10 };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        var glyph = AppIcons.Create(icon, 15, UiKit.Brush("AppTextSecondaryBrush"));
+        glyph.VerticalAlignment = VerticalAlignment.Top;
+        glyph.Margin = new Thickness(0, 2, 0, 0);
+        Grid.SetColumn(glyph, 0);
+        var label = UiKit.Text(text, UiTextStyle.Body, wrap: true);
+        Grid.SetColumn(label, 1);
+        grid.Children.Add(glyph);
+        grid.Children.Add(label);
+        return new Border { Child = grid };
+    }
+
+    public static ToggleSwitch Toggle(bool isOn, string onContent = "On", string offContent = "Off")
+    {
+        return new ToggleSwitch
+        {
+            OnContent = onContent,
+            OffContent = offContent,
+            IsOn = isOn,
+            Foreground = UiKit.Brush("AppTextPrimaryBrush"),
+        };
+    }
+
+    public static StackPanel ToggleBlock(string title, string? description, ToggleSwitch toggle)
+    {
+        var stack = new StackPanel { Spacing = 4 };
+        stack.Children.Add(UiKit.Text(title, UiTextStyle.BodyStrong, wrap: true));
+        if (!string.IsNullOrWhiteSpace(description))
+        {
+            stack.Children.Add(UiKit.Text(description!, UiTextStyle.Meta, wrap: true));
+        }
+        toggle.HorizontalAlignment = HorizontalAlignment.Left;
+        toggle.Margin = new Thickness(0, 4, 0, 0);
+        stack.Children.Add(toggle);
+        return stack;
     }
 }
 
@@ -244,53 +377,24 @@ public sealed partial class WelcomeStepPage : Page
 
     private void InitializeComponent()
     {
-        var stack = new StackPanel { Spacing = 24, HorizontalAlignment = HorizontalAlignment.Center, MaxWidth = 400, Margin = new Thickness(24) };
+        var headline = new StackPanel { Spacing = 10 };
+        headline.Children.Add(UiKit.IconBadge(AppIconKind.Mark, 56, accent: true, radius: 16));
+        headline.Children.Add(UiKit.Text("Welcome to VoxClick", UiTextStyle.Title));
+        headline.Children.Add(UiKit.Text(
+            "The open-source voice and screen agent that works with any model. Talk, it clicks.",
+            UiTextStyle.Secondary,
+            wrap: true));
 
-        stack.Children.Add(new Border
-        {
-            Width = 120,
-            Height = 120,
-            CornerRadius = new CornerRadius(60),
-            Background = (SolidColorBrush)Application.Current.Resources["FreefallPrimaryBrush"],
-            Child = new TextBlock { Text = "🤖", FontSize = 48, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center }
-        });
+        var bullets = new StackPanel { Spacing = 10 };
+        bullets.Children.Add(OnboardingUi.BulletRow("Streams your screen and voice to any AI model", AppIconKind.Screen));
+        bullets.Children.Add(OnboardingUi.BulletRow("Acts while you're still speaking", AppIconKind.Waveform));
+        bullets.Children.Add(OnboardingUi.BulletRow("Works with OpenAI, Anthropic, Gemini, OpenRouter, local models", AppIconKind.Sliders));
+        bullets.Children.Add(OnboardingUi.BulletRow("Runs in background while you keep working", AppIconKind.Monitor));
+        bullets.Children.Add(OnboardingUi.BulletRow("Esc twice stops everything instantly", AppIconKind.Stop));
 
-        stack.Children.Add(new TextBlock
-        {
-            Text = "Welcome to VoxClick",
-            FontSize = 28,
-            FontWeight = Microsoft.UI.Text.FontWeights.Bold,
-            TextAlignment = TextAlignment.Center
-        });
+        var card = OnboardingUi.Card("What VoxClick does", bullets);
 
-        stack.Children.Add(new TextBlock
-        {
-            Text = "The open-source voice and screen agent that works with any model. Talk, it clicks.",
-            FontSize = 16,
-            Foreground = (SolidColorBrush)Application.Current.Resources["TextSecondaryBrush"],
-            TextAlignment = TextAlignment.Center,
-            TextWrapping = TextWrapping.Wrap
-        });
-
-        stack.Children.Add(new Border
-        {
-            Background = (SolidColorBrush)Application.Current.Resources["SurfaceElevatedBrush"],
-            CornerRadius = new CornerRadius(12),
-            BorderBrush = (SolidColorBrush)Application.Current.Resources["BorderBrush"],
-            BorderThickness = new Thickness(1),
-            Padding = new Thickness(16),
-            Child = new StackPanel { Spacing = 8, Children =
-            {
-                new TextBlock { Text = "What VoxClick does", FontSize = 14, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold },
-                new TextBlock { Text = "• Streams your screen and voice to any AI model", FontSize = 13, TextWrapping = TextWrapping.Wrap },
-                new TextBlock { Text = "• Acts while you're still speaking", FontSize = 13, TextWrapping = TextWrapping.Wrap },
-                new TextBlock { Text = "• Works with OpenAI, Anthropic, Gemini, OpenRouter, local models", FontSize = 13, TextWrapping = TextWrapping.Wrap },
-                new TextBlock { Text = "• Runs in background while you keep working", FontSize = 13, TextWrapping = TextWrapping.Wrap },
-                new TextBlock { Text = "• Esc twice stops everything instantly", FontSize = 13, TextWrapping = TextWrapping.Wrap },
-            }}
-        });
-
-        Content = new ScrollViewer { Content = stack, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        Content = OnboardingUi.Page(headline, card);
     }
 }
 
@@ -303,62 +407,36 @@ public sealed partial class PermissionsStepPage : Page
 
     private void InitializeComponent()
     {
-        var stack = new StackPanel { Spacing = 24, HorizontalAlignment = HorizontalAlignment.Center, MaxWidth = 400, Margin = new Thickness(24) };
-
-        stack.Children.Add(new TextBlock
-        {
-            Text = "Permissions",
-            FontSize = 24,
-            FontWeight = Microsoft.UI.Text.FontWeights.Bold,
-            TextAlignment = TextAlignment.Center
-        });
-
-        stack.Children.Add(new TextBlock
-        {
-            Text = "VoxClick needs these permissions to work:",
-            FontSize = 14,
-            Foreground = (SolidColorBrush)Application.Current.Resources["TextSecondaryBrush"],
-            TextAlignment = TextAlignment.Center
-        });
-
+        var rows = new StackPanel { Spacing = 12 };
         var permissions = new[]
         {
-            ("Screen Capture", "See your screen to understand what's happening", "🖥️"),
-            ("Microphone", "Hear your voice commands (hold Ctrl+Space)", "🎤"),
-            ("Input Injection", "Click, type, and press keys for you", "⌨️"),
+            ("Screen Capture", "See your screen to understand what's happening", AppIconKind.Screen),
+            ("Microphone", "Hear your voice commands (hold Ctrl+Space)", AppIconKind.Mic),
+            ("Input Injection", "Click, type, and press keys for you", AppIconKind.Keyboard),
         };
 
         foreach (var (name, desc, icon) in permissions)
         {
-            stack.Children.Add(new Border
-            {
-                Background = (SolidColorBrush)Application.Current.Resources["SurfaceElevatedBrush"],
-                CornerRadius = new CornerRadius(12),
-                BorderBrush = (SolidColorBrush)Application.Current.Resources["BorderBrush"],
-                BorderThickness = new Thickness(1),
-                Padding = new Thickness(16),
-                Child = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 16, Children =
-                {
-                    new TextBlock { Text = icon, FontSize = 28, VerticalAlignment = VerticalAlignment.Center },
-                    new StackPanel { VerticalAlignment = VerticalAlignment.Center, Spacing = 4, Children =
-                    {
-                        new TextBlock { Text = name, FontSize = 15, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold },
-                        new TextBlock { Text = desc, FontSize = 13, Foreground = (SolidColorBrush)Application.Current.Resources["TextSecondaryBrush"] }
-                    }}
-                }}
-            });
+            var row = new Grid { ColumnSpacing = 12 };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            var badge = UiKit.IconBadge(icon, 38);
+            var text = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
+            text.Children.Add(UiKit.Text(name, UiTextStyle.BodyStrong));
+            text.Children.Add(UiKit.Text(desc, UiTextStyle.Meta, wrap: true));
+            Grid.SetColumn(badge, 0);
+            Grid.SetColumn(text, 1);
+            row.Children.Add(badge);
+            row.Children.Add(text);
+            rows.Children.Add(row);
         }
 
-        stack.Children.Add(new TextBlock
-        {
-            Text = "On Windows, these work automatically. No system prompts needed.",
-            FontSize = 13,
-            Foreground = new SolidColorBrush(Microsoft.UI.Colors.Green),
-            TextAlignment = TextAlignment.Center,
-            TextWrapping = TextWrapping.Wrap
-        });
+        var note = OnboardingUi.BulletRow("On Windows, these work automatically. No system prompts needed.", AppIconKind.Check);
 
-        Content = new ScrollViewer { Content = stack, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        Content = OnboardingUi.Page(
+            OnboardingUi.Header("Permissions", "VoxClick needs these permissions to work:"),
+            OnboardingUi.Card(null, rows),
+            note);
     }
 }
 
@@ -377,85 +455,53 @@ public sealed partial class ModelsStepPage : Page
 
     private void InitializeComponent()
     {
-        var stack = new StackPanel { Spacing = 24, HorizontalAlignment = HorizontalAlignment.Center, MaxWidth = 400, Margin = new Thickness(24) };
+        _keyHint = UiKit.Text("", UiTextStyle.Caption, wrap: true);
 
-        stack.Children.Add(new TextBlock
+        _providerCombo = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
+        foreach (var provider in new[] { "OpenRouter", "OpenAI", "Anthropic", "Gemini", "DeepSeek", "Vercel", "Ollama", "LM Studio", "vLLM", "9Router", "OpenAI-compatible (custom)", "ChatGPT", "Demo" })
         {
-            Text = "Pick a Model",
-            FontSize = 24,
-            FontWeight = Microsoft.UI.Text.FontWeights.Bold,
-            TextAlignment = TextAlignment.Center
-        });
-
-        stack.Children.Add(new TextBlock
-        {
-            Text = "Choose your AI provider and model. One OpenRouter key gives you most models.",
-            FontSize = 14,
-            Foreground = (SolidColorBrush)Application.Current.Resources["TextSecondaryBrush"],
-            TextAlignment = TextAlignment.Center,
-            TextWrapping = TextWrapping.Wrap
-        });
-
-        stack.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12, Children =
-        {
-            new TextBlock { Text = "Provider:", VerticalAlignment = VerticalAlignment.Center, Width = 80 },
-            CreateProviderCombo()
-        }});
-
-        stack.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12, Children =
-        {
-            new TextBlock { Text = "Model:", VerticalAlignment = VerticalAlignment.Center, Width = 80 },
-            CreateModelCombo()
-        }});
-
-        _keyBox = new TextBox { Width = 280, PlaceholderText = "Paste your API key here (saved securely)" };
-        stack.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12, Children =
-        {
-            new TextBlock { Text = "API Key:", VerticalAlignment = VerticalAlignment.Center, Width = 80 },
-            _keyBox
-        }});
-
-        _keyHint = new TextBlock { FontSize = 12, Foreground = (SolidColorBrush)Application.Current.Resources["TextSecondaryBrush"], TextWrapping = TextWrapping.Wrap };
-        stack.Children.Add(_keyHint);
-
-        stack.Children.Add(new Border
-        {
-            Background = (SolidColorBrush)Application.Current.Resources["SurfaceElevatedBrush"],
-            CornerRadius = new CornerRadius(12),
-            BorderBrush = (SolidColorBrush)Application.Current.Resources["BorderBrush"],
-            BorderThickness = new Thickness(1),
-            Padding = new Thickness(16),
-            Child = new StackPanel { Spacing = 8, Children =
-            {
-                new TextBlock { Text = "No API key? Try these:", FontSize = 13, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold },
-                new Button { Content = "Use Demo Model (no key, offline)", Padding = new Thickness(12, 6, 12, 6), HorizontalAlignment = HorizontalAlignment.Stretch }.Also(b => b.Click += (s, e) => UseDemo()),
-                new Button { Content = "Use ChatGPT Plan (install Codex CLI)", Padding = new Thickness(12, 6, 12, 6), HorizontalAlignment = HorizontalAlignment.Stretch }.Also(b => b.Click += (s, e) => UseChatGPT()),
-                new Button { Content = "Use Local Model (Ollama/LM Studio)", Padding = new Thickness(12, 6, 12, 6), HorizontalAlignment = HorizontalAlignment.Stretch }.Also(b => b.Click += (s, e) => UseLocal()),
-            }}
-        });
-
-        Content = new ScrollViewer { Content = stack, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
-    }
-
-    private UIElement CreateProviderCombo()
-    {
-        _providerCombo = new ComboBox
-        {
-            Width = 280,
-            ItemsSource = new[] { "OpenRouter", "OpenAI", "Anthropic", "Gemini", "DeepSeek", "Vercel", "Ollama", "LM Studio", "vLLM", "ChatGPT", "Demo" }
-        };
+            _providerCombo.Items.Add(provider);
+        }
+        UiKit.StyleSelect(_providerCombo);
         _providerCombo.SelectionChanged += ProviderCombo_SelectionChanged;
-        return _providerCombo;
-    }
 
-    private UIElement CreateModelCombo()
-    {
         _modelCombo = new ComboBox
         {
-            Width = 280,
-            IsEditable = true
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            IsEditable = true,
         };
-        return _modelCombo;
+        UiKit.StyleSelect(_modelCombo);
+
+        _keyBox = UiKit.TextInput("Paste your API key here (saved securely)");
+
+        var providerCard = OnboardingUi.Card(
+            null,
+            UiKit.Field("Provider", _providerCombo),
+            UiKit.Field("Model", _modelCombo),
+            UiKit.Field("API Key", _keyBox),
+            _keyHint);
+
+        var demoButton = UiKit.SecondaryButton("Use Demo Model (no key, offline)", () => UseDemo(), AppIconKind.Play);
+        demoButton.HorizontalAlignment = HorizontalAlignment.Stretch;
+        demoButton.HorizontalContentAlignment = HorizontalAlignment.Left;
+
+        var chatGptButton = UiKit.SecondaryButton("Use ChatGPT Plan (install Codex CLI)", () => UseChatGPT(), AppIconKind.Command);
+        chatGptButton.HorizontalAlignment = HorizontalAlignment.Stretch;
+        chatGptButton.HorizontalContentAlignment = HorizontalAlignment.Left;
+
+        var localButton = UiKit.SecondaryButton("Use Local Model (Ollama/LM Studio)", () => UseLocal(), AppIconKind.Monitor);
+        localButton.HorizontalAlignment = HorizontalAlignment.Stretch;
+        localButton.HorizontalContentAlignment = HorizontalAlignment.Left;
+
+        var quickButtons = new StackPanel { Spacing = 8 };
+        quickButtons.Children.Add(demoButton);
+        quickButtons.Children.Add(chatGptButton);
+        quickButtons.Children.Add(localButton);
+
+        Content = OnboardingUi.Page(
+            OnboardingUi.Header("Pick a Model", "Choose your AI provider and model. One OpenRouter key gives you most models."),
+            providerCard,
+            OnboardingUi.Card("No API key? Try these:", quickButtons));
     }
 
     private void ProviderCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -464,7 +510,7 @@ public sealed partial class ModelsStepPage : Page
         {
             var models = GetModelsForProvider(provider);
             _modelCombo.ItemsSource = models;
-            
+
             var state = App.Current.GetService<AppState>();
             if (state != null)
             {
@@ -488,9 +534,12 @@ public sealed partial class ModelsStepPage : Page
             "Ollama" => new[] { "llama3.1", "llama3.1:70b", "nemotron3.5" },
             "LM Studio" => new[] { "local-model" },
             "vLLM" => new[] { "local-model" },
+            // Router/custom endpoints advertise their own ids: the model
+            // box is editable, and Settings > Connection can discover them.
+            "9Router" or "OpenAI-compatible (custom)" => Array.Empty<string>(),
             "ChatGPT" => new[] { "chatgpt" },
             "Demo" => new[] { "demo" },
-            _ => new[] { "custom" }
+            _ => Array.Empty<string>()
         };
     }
 
@@ -562,45 +611,49 @@ public sealed partial class VoiceStepPage : Page
 
     private void InitializeComponent()
     {
-        var stack = new StackPanel { Spacing = 24, HorizontalAlignment = HorizontalAlignment.Center, MaxWidth = 400, Margin = new Thickness(24) };
-
-        stack.Children.Add(new TextBlock
+        var localToggle = OnboardingUi.Toggle(false, "Local (Whisper)", "Cloud");
+        localToggle.SetBinding(ToggleSwitch.IsOnProperty, new Microsoft.UI.Xaml.Data.Binding
         {
-            Text = "Voice Settings",
-            FontSize = 24,
-            FontWeight = Microsoft.UI.Text.FontWeights.Bold,
-            TextAlignment = TextAlignment.Center
+            Source = App.Current.GetService<AppState>(),
+            Path = new PropertyPath(nameof(AppState.VoiceLocal)),
+            Mode = Microsoft.UI.Xaml.Data.BindingMode.TwoWay
         });
 
-        stack.Children.Add(new TextBlock
+        var languageCombo = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
+        foreach (var language in new[] { "Auto", "English", "Spanish", "French", "German", "Portuguese", "Chinese", "Japanese", "Korean" })
         {
-            Text = "Configure how VoxClick hears and speaks.",
-            FontSize = 14,
-            Foreground = (SolidColorBrush)Application.Current.Resources["TextSecondaryBrush"],
-            TextAlignment = TextAlignment.Center
+            languageCombo.Items.Add(language);
+        }
+        UiKit.StyleSelect(languageCombo);
+        languageCombo.SelectedIndex = 0;
+        languageCombo.SetBinding(ComboBox.SelectedItemProperty, new Microsoft.UI.Xaml.Data.Binding
+        {
+            Source = App.Current.GetService<AppState>(),
+            Path = new PropertyPath(nameof(AppState.VoiceLanguage)),
+            Mode = Microsoft.UI.Xaml.Data.BindingMode.TwoWay
         });
 
-        stack.Children.Add(new Border
+        var speakToggle = OnboardingUi.Toggle(false);
+        speakToggle.SetBinding(ToggleSwitch.IsOnProperty, new Microsoft.UI.Xaml.Data.Binding
         {
-            Background = (SolidColorBrush)Application.Current.Resources["SurfaceElevatedBrush"],
-            CornerRadius = new CornerRadius(12),
-            BorderBrush = (SolidColorBrush)Application.Current.Resources["BorderBrush"],
-            BorderThickness = new Thickness(1),
-            Padding = new Thickness(16),
-            Child = new StackPanel { Spacing = 12, Children =
-            {
-                new ToggleSwitch { Header = "Voice stays on this PC", OnContent = "Local (Whisper)", OffContent = "Cloud", IsOn = false }.Also(t => t.SetBinding(ToggleSwitch.IsOnProperty, new Microsoft.UI.Xaml.Data.Binding { Source = App.Current.GetService<AppState>(), Path = new PropertyPath(nameof(AppState.VoiceLocal)), Mode = Microsoft.UI.Xaml.Data.BindingMode.TwoWay })),
-                new TextBlock { Text = "When on, speech-to-text runs locally. No audio leaves this computer.", FontSize = 12, Foreground = (SolidColorBrush)Application.Current.Resources["TextSecondaryBrush"], TextWrapping = TextWrapping.Wrap },
-                new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12, Children =
-                {
-                    new TextBlock { Text = "Language:", VerticalAlignment = VerticalAlignment.Center, Width = 100 },
-                    new ComboBox { Width = 200, ItemsSource = new[] { "Auto", "English", "Spanish", "French", "German", "Portuguese", "Chinese", "Japanese", "Korean" }, SelectedIndex = 0 }.Also(cb => cb.SetBinding(ComboBox.SelectedItemProperty, new Microsoft.UI.Xaml.Data.Binding { Source = App.Current.GetService<AppState>(), Path = new PropertyPath(nameof(AppState.VoiceLanguage)), Mode = Microsoft.UI.Xaml.Data.BindingMode.TwoWay }))
-                }},
-                new ToggleSwitch { Header = "Speak replies aloud", OnContent = "On", OffContent = "Off", IsOn = false }.Also(t => t.SetBinding(ToggleSwitch.IsOnProperty, new Microsoft.UI.Xaml.Data.Binding { Source = App.Current.GetService<AppState>(), Path = new PropertyPath(nameof(AppState.VoiceOn)), Mode = Microsoft.UI.Xaml.Data.BindingMode.TwoWay })),
-            }}
+            Source = App.Current.GetService<AppState>(),
+            Path = new PropertyPath(nameof(AppState.VoiceOn)),
+            Mode = Microsoft.UI.Xaml.Data.BindingMode.TwoWay
         });
 
-        Content = new ScrollViewer { Content = stack, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        var card = OnboardingUi.Card(
+            null,
+            OnboardingUi.ToggleBlock(
+                "Voice stays on this PC",
+                "When on, speech-to-text runs locally. No audio leaves this computer.",
+                localToggle),
+            UiKit.Field("Language", languageCombo),
+            SettingsUi.Divider(),
+            SettingsUi.Row("Speak replies aloud", null, speakToggle, AppIconKind.Speaker));
+
+        Content = OnboardingUi.Page(
+            OnboardingUi.Header("Voice Settings", "Configure how VoxClick hears and speaks."),
+            card);
     }
 }
 
@@ -616,50 +669,21 @@ public sealed partial class ShortcutsStepPage : Page
     private void InitializeComponent()
     {
         var state = App.Current.GetService<AppState>();
-        var stack = new StackPanel { Spacing = 24, HorizontalAlignment = HorizontalAlignment.Center, MaxWidth = 400, Margin = new Thickness(24) };
 
-        stack.Children.Add(new TextBlock
-        {
-            Text = "Shortcuts",
-            FontSize = 24,
-            FontWeight = Microsoft.UI.Text.FontWeights.Bold,
-            TextAlignment = TextAlignment.Center
-        });
+        var rows = new StackPanel { Spacing = 12 };
+        rows.Children.Add(CreateShortcutRow("Talk (hold)", "Talk", state?.Companion.Talk.Display ?? "Ctrl+Space"));
+        rows.Children.Add(SettingsUi.Divider());
+        rows.Children.Add(CreateShortcutRow("Open command box", "Open", state?.Companion.Open?.Display ?? "None"));
+        rows.Children.Add(SettingsUi.Divider());
+        rows.Children.Add(CreateShortcutRow("Extra stop key", "Stop", state?.Companion.Stop?.Display ?? "None"));
 
-        stack.Children.Add(new TextBlock
-        {
-            Text = "Customize your global hotkeys.",
-            FontSize = 14,
-            Foreground = (SolidColorBrush)Application.Current.Resources["TextSecondaryBrush"],
-            TextAlignment = TextAlignment.Center
-        });
-
-        stack.Children.Add(new Border
-        {
-            Width = 400,
-            Background = (SolidColorBrush)Application.Current.Resources["SurfaceElevatedBrush"],
-            CornerRadius = new CornerRadius(12),
-            BorderBrush = (SolidColorBrush)Application.Current.Resources["BorderBrush"],
-            BorderThickness = new Thickness(1),
-            Padding = new Thickness(16),
-            Child = new StackPanel { Spacing = 12, Children =
-            {
-                CreateShortcutRow("Talk (hold)", "Talk", state?.Companion.Talk.Display ?? "Ctrl+Space"),
-                CreateShortcutRow("Open command box", "Open", state?.Companion.Open?.Display ?? "None"),
-                CreateShortcutRow("Extra stop key", "Stop", state?.Companion.Stop?.Display ?? "None"),
-            }}
-        });
-
-        stack.Children.Add(new TextBlock
-        {
-            Text = "Hold the Talk shortcut to speak. Tap Open to show the command box. Esc twice always stops everything.",
-            FontSize = 13,
-            Foreground = (SolidColorBrush)Application.Current.Resources["TextSecondaryBrush"],
-            TextAlignment = TextAlignment.Center,
-            TextWrapping = TextWrapping.Wrap
-        });
-
-        Content = new ScrollViewer { Content = stack, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        Content = OnboardingUi.Page(
+            OnboardingUi.Header("Shortcuts", "Customize your global hotkeys."),
+            OnboardingUi.Card(null, rows),
+            UiKit.Text(
+                "Hold the Talk shortcut to speak. Tap Open to show the command box. Esc twice always stops everything.",
+                UiTextStyle.Secondary,
+                wrap: true));
     }
 
     private UIElement CreateShortcutRow(string label, string propertyName, string shortcut)
@@ -667,49 +691,37 @@ public sealed partial class ShortcutsStepPage : Page
         // A Grid with a star-sized label column: fixed widths used to add up
         // to more than the card's inner width and pushed the Change button
         // past the right edge, where it was clipped to "Char".
-        var grid = new Grid { ColumnSpacing = 8 };
+        var grid = new Grid { ColumnSpacing = 8, VerticalAlignment = VerticalAlignment.Center };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-        var labelText = new TextBlock
-        {
-            Text = label,
-            VerticalAlignment = VerticalAlignment.Center,
-            TextWrapping = TextWrapping.Wrap
-        };
+        var labelText = UiKit.Text(label, UiTextStyle.Body, wrap: true);
+        labelText.VerticalAlignment = VerticalAlignment.Center;
         Grid.SetColumn(labelText, 0);
         grid.Children.Add(labelText);
 
-        var valueText = new TextBlock
-        {
-            Text = shortcut,
-            FontFamily = new FontFamily("Consolas"),
-            VerticalAlignment = VerticalAlignment.Center,
-            HorizontalAlignment = HorizontalAlignment.Center,
-            TextAlignment = TextAlignment.Center
-        };
+        var valueText = UiKit.Text(shortcut, UiTextStyle.Mono);
+        valueText.FontSize = UiTokens.FontMeta;
+        valueText.VerticalAlignment = VerticalAlignment.Center;
+        valueText.HorizontalAlignment = HorizontalAlignment.Center;
+        valueText.TextAlignment = TextAlignment.Center;
         _valueTexts[propertyName] = valueText;
 
         var valueBox = new Border
         {
-            Width = 136,
-            Height = 36,
-            Background = (SolidColorBrush)Application.Current.Resources["SurfaceBrush"],
-            CornerRadius = new CornerRadius(6),
-            BorderBrush = (SolidColorBrush)Application.Current.Resources["BorderBrush"],
+            Width = 132,
+            Height = 34,
+            Background = UiKit.Brush("AppSurfaceSunkenBrush"),
+            CornerRadius = new CornerRadius(UiTokens.RadiusSmall),
+            BorderBrush = UiKit.Brush("AppBorderSubtleBrush"),
             BorderThickness = new Thickness(1),
-            Child = valueText
+            Child = valueText,
         };
         Grid.SetColumn(valueBox, 1);
         grid.Children.Add(valueBox);
 
-        var changeButton = new Button
-        {
-            Content = "Change",
-            Padding = new Thickness(12, 4, 12, 4),
-            VerticalAlignment = VerticalAlignment.Center
-        };
+        var changeButton = SettingsUi.SmallButton("Change");
         changeButton.Click += (s, e) => OpenPicker(propertyName, label);
         Grid.SetColumn(changeButton, 2);
         grid.Children.Add(changeButton);
@@ -743,57 +755,44 @@ public sealed partial class DisclosureStepPage : Page
 
     private void InitializeComponent()
     {
-        var stack = new StackPanel { Spacing = 24, HorizontalAlignment = HorizontalAlignment.Center, MaxWidth = 400, Margin = new Thickness(24) };
-
-        stack.Children.Add(new TextBlock
-        {
-            Text = "Data Sharing",
-            FontSize = 24,
-            FontWeight = Microsoft.UI.Text.FontWeights.Bold,
-            TextAlignment = TextAlignment.Center
-        });
-
-        stack.Children.Add(new TextBlock
-        {
-            Text = "Review what VoxClick sends and to whom.",
-            FontSize = 14,
-            Foreground = (SolidColorBrush)Application.Current.Resources["TextSecondaryBrush"],
-            TextAlignment = TextAlignment.Center
-        });
-
         var state = App.Current.GetService<AppState>();
         var recipients = state?.GetRecipients(true) ?? new[] { "OpenRouter", "Google", "OpenAI" };
 
-        var recipientsPanel = new StackPanel { Spacing = 4 };
+        var recipientsPanel = new StackPanel { Spacing = 8 };
         foreach (var r in recipients)
         {
-            recipientsPanel.Children.Add(new TextBlock { Text = $"• {r}", FontSize = 13 });
+            var row = new Grid { ColumnSpacing = 10 };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            var dot = new Border
+            {
+                Width = 5,
+                Height = 5,
+                CornerRadius = new CornerRadius(3),
+                Background = UiKit.Brush("AppTextPrimaryBrush"),
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            var name = UiKit.Text(r, UiTextStyle.Body, wrap: true);
+            Grid.SetColumn(dot, 0);
+            Grid.SetColumn(name, 1);
+            row.Children.Add(dot);
+            row.Children.Add(name);
+            recipientsPanel.Children.Add(row);
         }
 
-        stack.Children.Add(new Border
-        {
-            Background = (SolidColorBrush)Application.Current.Resources["SurfaceElevatedBrush"],
-            CornerRadius = new CornerRadius(12),
-            BorderBrush = (SolidColorBrush)Application.Current.Resources["BorderBrush"],
-            BorderThickness = new Thickness(1),
-            Padding = new Thickness(16),
-            Child = new StackPanel { Spacing = 12, Children =
-            {
-                new TextBlock { Text = "While VoxClick runs, it streams your screen, voice, and app text to:", FontSize = 13, TextWrapping = TextWrapping.Wrap },
-                recipientsPanel,
-                new TextBlock { Text = "You can change this in Settings > Privacy.", FontSize = 12, Foreground = (SolidColorBrush)Application.Current.Resources["TextSecondaryBrush"] }
-            }}
-        });
+        var body = new StackPanel { Spacing = 12 };
+        body.Children.Add(UiKit.Text("While VoxClick runs, it streams your screen, voice, and app text to:", UiTextStyle.Body, wrap: true));
+        body.Children.Add(recipientsPanel);
+        body.Children.Add(UiKit.Text("You can change this in Settings > Privacy.", UiTextStyle.Caption, wrap: true));
 
-        stack.Children.Add(new Border
-        {
-            Background = (SolidColorBrush)Application.Current.Resources["FreefallPrimaryBrush"],
-            CornerRadius = new CornerRadius(12),
-            Padding = new Thickness(16),
-            Child = new TextBlock { Text = "I understand and accept", FontSize = 15, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = new SolidColorBrush(Microsoft.UI.Colors.White), HorizontalAlignment = HorizontalAlignment.Center }
-        }.Also(b => b.PointerPressed += (s, e) => AcceptDisclosure()));
+        var acceptButton = UiKit.PrimaryButton("I understand and accept", () => AcceptDisclosure());
+        acceptButton.HorizontalAlignment = HorizontalAlignment.Stretch;
+        acceptButton.HorizontalContentAlignment = HorizontalAlignment.Center;
 
-        Content = new ScrollViewer { Content = stack, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        Content = OnboardingUi.Page(
+            OnboardingUi.Header("Data Sharing", "Review what VoxClick sends and to whom."),
+            OnboardingUi.Card(null, body),
+            acceptButton);
     }
 
     private void AcceptDisclosure()
@@ -812,51 +811,29 @@ public sealed partial class DoneStepPage : Page
 
     private void InitializeComponent()
     {
-        var stack = new StackPanel { Spacing = 24, HorizontalAlignment = HorizontalAlignment.Center, MaxWidth = 400, Margin = new Thickness(24) };
+        var header = new StackPanel { Spacing = 10, HorizontalAlignment = HorizontalAlignment.Center };
+        var badge = UiKit.IconBadge(AppIconKind.Check, 64, accent: true, radius: 32);
+        badge.HorizontalAlignment = HorizontalAlignment.Center;
+        header.Children.Add(badge);
+        var title = UiKit.Text("You're All Set!", UiTextStyle.Title, wrap: true);
+        title.TextAlignment = TextAlignment.Center;
+        header.Children.Add(title);
+        var subtitle = UiKit.Text(
+            "VoxClick is ready. Click the tray icon or press Ctrl+Shift+Space to open the command box. Hold Ctrl+Space to talk.",
+            UiTextStyle.Secondary,
+            wrap: true);
+        subtitle.TextAlignment = TextAlignment.Center;
+        header.Children.Add(subtitle);
 
-        stack.Children.Add(new Border
+        var examples = new StackPanel { Spacing = 8 };
+        examples.Children.Add(UiKit.Text("Try saying:", UiTextStyle.BodyStrong));
+        foreach (var phrase in new[] { "\"Open Notepad\"", "\"Type hello world\"", "\"Scroll down\"", "\"Click the search box\"" })
         {
-            Width = 100,
-            Height = 100,
-            CornerRadius = new CornerRadius(50),
-            Background = new SolidColorBrush(Microsoft.UI.Colors.Green),
-            Child = new TextBlock { Text = "✓", FontSize = 48, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Foreground = new SolidColorBrush(Microsoft.UI.Colors.White) }
-        });
+            examples.Children.Add(UiKit.Text(phrase, UiTextStyle.Mono));
+        }
 
-        stack.Children.Add(new TextBlock
-        {
-            Text = "You're All Set!",
-            FontSize = 28,
-            FontWeight = Microsoft.UI.Text.FontWeights.Bold,
-            TextAlignment = TextAlignment.Center
-        });
-
-        stack.Children.Add(new TextBlock
-        {
-            Text = "VoxClick is ready. Click the tray icon or press Ctrl+Shift+Space to open the command box. Hold Ctrl+Space to talk.",
-            FontSize = 14,
-            Foreground = (SolidColorBrush)Application.Current.Resources["TextSecondaryBrush"],
-            TextAlignment = TextAlignment.Center,
-            TextWrapping = TextWrapping.Wrap
-        });
-
-        stack.Children.Add(new Border
-        {
-            Background = (SolidColorBrush)Application.Current.Resources["SurfaceElevatedBrush"],
-            CornerRadius = new CornerRadius(12),
-            BorderBrush = (SolidColorBrush)Application.Current.Resources["BorderBrush"],
-            BorderThickness = new Thickness(1),
-            Padding = new Thickness(16),
-            Child = new StackPanel { Spacing = 8, Children =
-            {
-                new TextBlock { Text = "Try saying:", FontSize = 13, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold },
-                new TextBlock { Text = "\"Open Notepad\"", FontSize = 13, FontFamily = new FontFamily("Consolas") },
-                new TextBlock { Text = "\"Type hello world\"", FontSize = 13, FontFamily = new FontFamily("Consolas") },
-                new TextBlock { Text = "\"Scroll down\"", FontSize = 13, FontFamily = new FontFamily("Consolas") },
-                new TextBlock { Text = "\"Click the search box\"", FontSize = 13, FontFamily = new FontFamily("Consolas") },
-            }}
-        });
-
-        Content = new ScrollViewer { Content = stack, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        Content = OnboardingUi.Page(
+            header,
+            OnboardingUi.Card(null, examples));
     }
 }

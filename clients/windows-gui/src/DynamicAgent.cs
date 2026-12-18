@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -36,6 +37,15 @@ public static class DynamicAgent
         RegexOptions.Compiled);
 
     public static bool IsDestructive(string command) => Destructive.IsMatch(command ?? string.Empty);
+
+    // Shell commands that can execute hidden/encoded code, fetch payloads,
+    // alter security settings or touch accounts. Never treated as harmless
+    // even when the user set approvals to "never".
+    private static readonly Regex HighRiskShell = new(
+        @"(?i)((?<!\w)-(?:e|ec|enc|encodedcommand)(?!\w)|frombase64string|invoke-expression|\biex\b|downloadstring|downloadfile|invoke-webrequest|invoke-restmethod|start-bitstransfer|\bcurl\b|\bwget\b|certutil|bitsadmin|mshta|wscript|cscript|reg\s+(?:add|delete|import|load|restore)|schtasks|sc\s+(?:create|config|delete|stop|start)|new-service|set-service|stop-service|disable-[a-z]+|enable-[a-z]+|net\s+(?:user|localgroup)|add-localgroupmember|set-mppreference|clear-eventlog|wevtutil|vssadmin|wbadmin|\bcipher\b|icacls|\battrib\b|set-itemproperty|new-itemproperty|remove-itemproperty|scriptblock|invoke-command|start-process[^\r\n]*(?:-verb\s+runas|https?://)|set-executionpolicy|bcdedit|diskpart|takeown|format-volume|clear-disk|remove-partition|restart-computer|stop-computer|shutdown|remove-item\s+[^\r\n]*\*|\|\s*(?:iex|invoke-expression|powershell|cmd))",
+        RegexOptions.Compiled);
+
+    public static bool IsHighRiskShell(string? command) => HighRiskShell.IsMatch(command ?? string.Empty);
 
     /// <summary>
     /// Splits the model's reply into its status line ("REPLY: ...") and the one
@@ -223,6 +233,280 @@ public static class DynamicAgent
     };
 
     /// <summary>
+    /// Strict JSON schema for the fast text planner: a short reply plus an
+    /// ordered list of steps whose fields mirror the local action IR.
+    /// </summary>
+    public static object PlanResponseSchema() => new
+    {
+        type = "OBJECT",
+        properties = new
+        {
+            reply = new
+            {
+                type = "STRING",
+                description = "Very short status line, first field so it streams immediately.",
+            },
+            steps = new
+            {
+                type = "ARRAY",
+                items = new
+                {
+                    type = "OBJECT",
+                    properties = new
+                    {
+                        id = new { type = "STRING", description = "Short unique id, e.g. s1" },
+                        action = new
+                        {
+                            type = "STRING",
+                            @enum = new[] { "open", "focus", "click", "type", "key", "scroll", "say", "powershell", "task", "done" },
+                        },
+                        target = new { type = "STRING", description = "App/URL/window/label for the action" },
+                        text = new { type = "STRING", description = "Text for type/say, or a natural query" },
+                        key = new { type = "STRING", description = "Key combo for action key" },
+                        direction = new { type = "STRING", description = "up or down for scroll" },
+                        command = new { type = "STRING", description = "PowerShell command for action powershell" },
+                        dependsOn = new
+                        {
+                            type = "ARRAY",
+                            items = new { type = "STRING" },
+                            description = "Ids of steps that must finish first (keyboard/mouse actions usually depend on the open/focus before them).",
+                        },
+                    },
+                    required = new[] { "action" },
+                },
+            },
+        },
+        required = new[] { "reply", "steps" },
+    };
+
+    /// <summary>Parses a complete planner JSON response (object with steps, array, or one action).</summary>
+    public static List<PlanStep> ParsePlanJson(string? raw)
+    {
+        var result = new List<PlanStep>();
+        var text = (raw ?? string.Empty).Trim();
+        if (text.Length == 0) return result;
+        if (text.StartsWith("```", StringComparison.Ordinal))
+        {
+            text = string.Join("\n", text.Replace("\r\n", "\n")
+                .Split('\n')
+                .Where(l => !l.StartsWith("```", StringComparison.Ordinal))).Trim();
+        }
+
+        var objectStart = text.IndexOf('{');
+        var arrayStart = text.IndexOf('[');
+        try
+        {
+            if (arrayStart >= 0 && (objectStart < 0 || arrayStart < objectStart) &&
+                text.LastIndexOf(']') > arrayStart)
+            {
+                using var doc = JsonDocument.Parse(text.Substring(arrayStart, text.LastIndexOf(']') - arrayStart + 1));
+                if (doc.RootElement.ValueKind == JsonValueKind.Array)
+                {
+                    AppendPlanSteps(doc.RootElement, result);
+                    return result;
+                }
+            }
+
+            if (objectStart >= 0 && text.LastIndexOf('}') > objectStart)
+            {
+                using var doc = JsonDocument.Parse(text.Substring(objectStart, text.LastIndexOf('}') - objectStart + 1));
+                var root = doc.RootElement;
+                if (root.ValueKind == JsonValueKind.Object)
+                {
+                    if (TryGetProperty(root, "steps", out var stepsEl) && stepsEl.ValueKind == JsonValueKind.Array)
+                    {
+                        AppendPlanSteps(stepsEl, result);
+                        return result;
+                    }
+                    if (TryGetProperty(root, "action", out _) || TryGetProperty(root, "type", out _))
+                    {
+                        var step = ParsePlanStep(root, 0);
+                        if (step != null) result.Add(step);
+                    }
+                }
+            }
+        }
+        catch (JsonException)
+        {
+            // Incomplete or malformed JSON: no steps.
+        }
+
+        return result;
+    }
+
+    /// <summary>
+    /// Incrementally extracts complete step objects from a streaming planner
+    /// response. Already emitted steps are not returned again, so each step can
+    /// be dispatched as soon as its closing brace arrives.
+    /// </summary>
+    public static bool TryParseCompletedPlanSteps(
+        string? partialJson,
+        int alreadyEmitted,
+        out List<PlanStep> steps)
+    {
+        steps = new List<PlanStep>();
+        var text = partialJson ?? string.Empty;
+        if (text.Length == 0) return false;
+
+        var objects = ExtractCompletePlanObjects(text, out var defaultTextRoot);
+        var startIndex = alreadyEmitted;
+        if (objects.Count <= startIndex && !defaultTextRoot) return false;
+
+        for (var i = startIndex; i < objects.Count; i++)
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(objects[i]);
+                if (doc.RootElement.ValueKind != JsonValueKind.Object) continue;
+                var step = ParsePlanStep(doc.RootElement, i);
+                if (step != null) steps.Add(step);
+            }
+            catch (JsonException)
+            {
+                // Skip a malformed object; the full parse still runs at the end.
+            }
+        }
+
+        return steps.Count > 0;
+    }
+
+    private static void AppendPlanSteps(JsonElement array, List<PlanStep> result)
+    {
+        var index = 0;
+        foreach (var item in array.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.Object) { index++; continue; }
+            var step = ParsePlanStep(item, index);
+            if (step != null) result.Add(step);
+            index++;
+        }
+    }
+
+    private static PlanStep? ParsePlanStep(JsonElement obj, int index)
+    {
+        var action = (ReadString(obj, "action") ?? ReadString(obj, "type") ?? string.Empty)
+            .Trim().ToLowerInvariant();
+        if (action.Length == 0) return null;
+        if (action == "press") action = "key";
+
+        var id = (ReadString(obj, "id") ?? string.Empty).Trim();
+        if (id.Length == 0) id = "s" + (index + 1);
+
+        var deps = new List<string>();
+        if (TryGetProperty(obj, "dependsOn", out var depsEl) ||
+            TryGetProperty(obj, "depends_on", out depsEl))
+        {
+            if (depsEl.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var d in depsEl.EnumerateArray())
+                {
+                    if (d.ValueKind == JsonValueKind.String)
+                    {
+                        var value = (d.GetString() ?? string.Empty).Trim();
+                        if (value.Length > 0) deps.Add(value);
+                    }
+                }
+            }
+            else if (depsEl.ValueKind == JsonValueKind.String)
+            {
+                var value = (depsEl.GetString() ?? string.Empty).Trim();
+                if (value.Length > 0) deps.Add(value);
+            }
+        }
+        if (deps.Count == 0 && index > 0 && ActionPlanPolicy.IsInteraction(action))
+        {
+            deps.Add("s" + index);
+        }
+
+        return new PlanStep
+        {
+            Id = id,
+            Action = action,
+            Target = ReadString(obj, "target") ?? string.Empty,
+            Text = ReadString(obj, "text") ?? string.Empty,
+            Key = ReadString(obj, "key") ?? string.Empty,
+            Direction = ReadString(obj, "direction") ?? string.Empty,
+            Command = ReadString(obj, "command") ?? string.Empty,
+            Element = ReadInt(obj, "element"),
+            X = ReadInt(obj, "x"),
+            Y = ReadInt(obj, "y"),
+            Reply = ReadString(obj, "reply") ?? string.Empty,
+            DependsOn = deps,
+            Source = "model",
+            Order = index,
+        };
+    }
+
+    private static readonly Regex StepsArrayRegex = new(
+        "\"steps\"\\s*:\\s*\\[",
+        RegexOptions.Compiled);
+
+    /// <summary>
+    /// Finds brace-balanced JSON objects inside a (possibly incomplete) "steps"
+    /// array or top-level array. The boolean out flag is reserved for future
+    /// shapes and is currently always false.
+    /// </summary>
+    private static List<string> ExtractCompletePlanObjects(string text, out bool unsupportedShape)
+    {
+        unsupportedShape = false;
+        var objects = new List<string>();
+        var trimmedStart = 0;
+        while (trimmedStart < text.Length && char.IsWhiteSpace(text[trimmedStart])) trimmedStart++;
+
+        var arrayStart = -1;
+        if (trimmedStart < text.Length && text[trimmedStart] == '[')
+        {
+            arrayStart = trimmedStart + 1;
+        }
+        else
+        {
+            var match = StepsArrayRegex.Match(text);
+            if (match.Success) arrayStart = match.Index + match.Length;
+        }
+        if (arrayStart < 0) return objects;
+
+        var depth = 0;
+        var objectStart = -1;
+        var inString = false;
+        var escape = false;
+        for (var i = arrayStart; i < text.Length; i++)
+        {
+            var c = text[i];
+            if (inString)
+            {
+                if (escape) { escape = false; continue; }
+                if (c == '\\') { escape = true; continue; }
+                if (c == '"') inString = false;
+                continue;
+            }
+            if (c == '"') { inString = true; continue; }
+            if (c == '{')
+            {
+                if (depth == 0) objectStart = i;
+                depth++;
+            }
+            else if (c == '}')
+            {
+                if (depth > 0)
+                {
+                    depth--;
+                    if (depth == 0 && objectStart >= 0)
+                    {
+                        objects.Add(text.Substring(objectStart, i - objectStart + 1));
+                        objectStart = -1;
+                    }
+                }
+            }
+            else if (c == ']' && depth == 0)
+            {
+                break;
+            }
+        }
+
+        return objects;
+    }
+
+    /// <summary>
     /// Reads the model's JSON step (tolerating markdown fences and extra text)
     /// and falls back to the legacy REPLY:/command format if it is not JSON.
     /// </summary>
@@ -396,6 +680,14 @@ public static class DynamicAgent
         "\"reply\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)",
         RegexOptions.Compiled);
 
+    private static readonly Regex PartialTranscriptRegex = new(
+        "\"transcript\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)",
+        RegexOptions.Compiled);
+
+    private static readonly Regex ActionKeyRegex = new(
+        "\"action\"\\s*:\\s*",
+        RegexOptions.Compiled);
+
     /// <summary>
     /// Pulls the in-progress "reply" string out of a partially streamed JSON
     /// response so the floating pill can show tokens as they arrive.
@@ -405,8 +697,60 @@ public static class DynamicAgent
         if (string.IsNullOrEmpty(partialJson)) return null;
         var match = PartialReplyRegex.Match(partialJson);
         if (!match.Success) return null;
+        return UnescapePartialString(match.Groups[1].Value);
+    }
 
-        var raw = match.Groups[1].Value;
+    /// <summary>
+    /// Returns the action as soon as its JSON object is complete in a
+    /// partially streamed response (with the reply/transcript seen so far),
+    /// before the outer response finishes. Null while still incomplete.
+    /// </summary>
+    public static AgentAction? TryParseEarlyAction(string? partialJson)
+    {
+        if (string.IsNullOrEmpty(partialJson)) return null;
+        var match = ActionKeyRegex.Match(partialJson);
+        if (!match.Success) return null;
+        var start = match.Index + match.Length;
+        if (start >= partialJson.Length || partialJson[start] != '{') return null;
+
+        var end = FindMatchingBrace(partialJson, start);
+        if (end < 0) return null;
+
+        try
+        {
+            using var doc = JsonDocument.Parse(partialJson.Substring(start, end - start + 1));
+            var act = doc.RootElement;
+            if (act.ValueKind != JsonValueKind.Object) return null;
+            var type = (ReadString(act, "type") ?? string.Empty).Trim().ToLowerInvariant();
+            if (type.Length == 0) return null;
+
+            var transcriptMatch = PartialTranscriptRegex.Match(partialJson);
+            return new AgentAction
+            {
+                Reply = ExtractPartialReply(partialJson) ?? string.Empty,
+                Transcript = transcriptMatch.Success
+                    ? UnescapePartialString(transcriptMatch.Groups[1].Value) ?? string.Empty
+                    : string.Empty,
+                Type = type,
+                Element = ReadInt(act, "element"),
+                ElementName = ReadString(act, "elementName") ?? ReadString(act, "element_name"),
+                X = ReadInt(act, "x"),
+                Y = ReadInt(act, "y"),
+                Text = ReadString(act, "text"),
+                Key = ReadString(act, "key"),
+                Direction = ReadString(act, "direction"),
+                Target = ReadString(act, "target"),
+                Command = ReadString(act, "command"),
+            };
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    private static string? UnescapePartialString(string raw)
+    {
         try
         {
             return JsonSerializer.Deserialize<string>("\"" + raw + "\"");
@@ -417,11 +761,40 @@ public static class DynamicAgent
         }
     }
 
-    /// <summary>Parses "ctrl+t", "alt+tab", "enter", "f5", ... into a virtual key and modifiers.</summary>
-    public static bool TryParseKeyCombo(string? key, out ushort vk, out bool ctrl, out bool alt, out bool shift)
+    private static int FindMatchingBrace(string text, int openIndex)
+    {
+        var depth = 0;
+        var inString = false;
+        var escape = false;
+        for (var i = openIndex; i < text.Length; i++)
+        {
+            var c = text[i];
+            if (inString)
+            {
+                if (escape) { escape = false; continue; }
+                if (c == '\\') { escape = true; continue; }
+                if (c == '"') inString = false;
+                continue;
+            }
+            if (c == '"') { inString = true; continue; }
+            if (c == '{') depth++;
+            else if (c == '}')
+            {
+                depth--;
+                if (depth == 0) return i;
+            }
+        }
+        return -1;
+    }
+
+    /// <summary>Parses "ctrl+t", "alt+tab", "win+up", "media_play_pause", "enter", "f5", ... into a virtual key and modifiers.</summary>
+    public static bool TryParseKeyCombo(string? key, out ushort vk, out bool ctrl, out bool alt, out bool shift) =>
+        TryParseKeyCombo(key, out vk, out ctrl, out alt, out shift, out _);
+
+    public static bool TryParseKeyCombo(string? key, out ushort vk, out bool ctrl, out bool alt, out bool shift, out bool win)
     {
         vk = 0;
-        ctrl = alt = shift = false;
+        ctrl = alt = shift = win = false;
 
         var raw = (key ?? string.Empty).Trim().ToLowerInvariant();
         if (raw.Length == 0) return false;
@@ -442,6 +815,12 @@ public static class DynamicAgent
                     break;
                 case "shift":
                     shift = true;
+                    break;
+                case "win":
+                case "windows":
+                case "super":
+                case "meta":
+                    win = true;
                     break;
                 default:
                     return false;
@@ -469,6 +848,15 @@ public static class DynamicAgent
         "end" => 0x23,
         "pageup" or "pgup" => 0x21,
         "pagedown" or "pgdn" => 0x22,
+        "printscreen" or "print_screen" or "prtsc" => 0x2C,
+        "capslock" or "caps_lock" => 0x14,
+        "media_play_pause" or "mediaplaypause" or "playpause" or "play/pause" or "play" or "pause" => 0xB3,
+        "media_next" or "medianext" or "mediatracknext" or "nexttrack" or "next_track" => 0xB0,
+        "media_prev" or "media_previous" or "mediaprev" or "previous_track" or "prev_track" or "prevtrack" => 0xB1,
+        "media_stop" or "mediastop" => 0xB2,
+        "volume_mute" or "volumemute" or "mute" => 0xAD,
+        "volume_down" or "volumedown" or "volumedown_key" => 0xAE,
+        "volume_up" or "volumeup" or "volumeup_key" => 0xAF,
         "minus" or "-" => 0xBD,
         "equals" or "=" => 0xBB,
         "comma" or "," => 0xBC,
@@ -516,4 +904,48 @@ public static class DynamicAgent
         };
         return string.Join("|", parts);
     }
+}
+
+
+/// <summary>How consequential an action is, for the approval gate.</summary>
+public enum ActionRisk
+{
+    Safe,
+    Changing,
+    Risky,
+    Blocked,
+}
+
+/// <summary>
+/// Single pure rule for when an action needs the user's permission. Shared by
+/// local actions, personal commands and the vision loop so the approval mode
+/// chip means the same thing everywhere.
+/// </summary>
+public static class ActionPolicy
+{
+    public static string NormalizeMode(string? approvalMode)
+    {
+        var mode = (approvalMode ?? "smart").Trim().ToLowerInvariant();
+        return mode is "every" or "never" ? mode : "smart";
+    }
+
+    public static bool NeedsConfirmation(string? approvalMode, ActionRisk risk, bool explicitlyConfirmed = false)
+    {
+        var mode = NormalizeMode(approvalMode);
+        if (risk is ActionRisk.Blocked or ActionRisk.Risky) return true;
+        if (risk == ActionRisk.Safe) return false;
+        return mode == "every" || (explicitlyConfirmed && mode != "never");
+    }
+
+    public static ActionRisk ShellRisk(string? command, bool explicitlyConfirmed = false)
+    {
+        if (DynamicAgent.IsDestructive(command ?? string.Empty) || DynamicAgent.IsHighRiskShell(command))
+        {
+            return ActionRisk.Risky;
+        }
+        return ActionRisk.Changing;
+    }
+
+    public static bool NeedsShellConfirmation(string? command, string? approvalMode, bool explicitlyConfirmed = false)
+        => NeedsConfirmation(approvalMode, ShellRisk(command, explicitlyConfirmed), explicitlyConfirmed);
 }

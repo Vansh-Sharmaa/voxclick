@@ -2,6 +2,7 @@ using System;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Runtime.InteropServices;
+using Freefall.Windows.UI;
 
 namespace Freefall.Windows;
 
@@ -11,6 +12,8 @@ namespace Freefall.Windows;
 /// click lands. It is a plain layered Win32 window (not WinUI) so the pixels
 /// around the ring are truly transparent, it never takes focus and it is
 /// excluded from screen captures. Must be called on the UI thread.
+/// The ring fades/scales in on approach and glides from the previous click
+/// point when clicks happen in quick succession, instead of snapping.
 /// </summary>
 internal static class ClickIndicatorWindow
 {
@@ -24,7 +27,6 @@ internal static class ClickIndicatorWindow
     private const int WsExToolWindow = 0x00000080;
     private const int WsExTopmost = 0x00000008;
     private const int WsExNoActivate = 0x08000000;
-    private const int GwlExStyle = -20;
     private const uint SwpNoActivate = 0x0010;
     private const uint LwaColorKey = 0x00000001;
     private const uint LwaAlpha = 0x00000002;
@@ -32,16 +34,23 @@ internal static class ClickIndicatorWindow
     private const int SwShowNoActivate = 4;
     private const int SwHide = 0;
     private const int TimerId = 1;
-    private const int FrameMs = 16;
-    private const int TotalMs = 300;
+    private const int FadeOutMs = 70;
 
     private static readonly IntPtr HwndTopmost = new(-1);
     private static readonly IntPtr HtTransparent = new(-1);
-    private static readonly Color KeyColor = Color.Black;
+    // Magenta is the transparent color key so the ring can draw both black and
+    // white strokes (pure black would otherwise be keyed out).
+    private static readonly Color KeyColor = Color.Magenta;
 
     private static IntPtr _hwnd;
     private static WndProcDelegate? _wndProc;
-    private static int _x, _y, _size, _elapsed;
+    private static int _size, _elapsed;
+    private static int _fromX, _fromY, _toX, _toY;
+    private static bool _gliding;
+    private static long _startTick;
+    private static long _lastShownTick;
+    private static int _lastCenterX, _lastCenterY;
+    private static bool _hasLast;
 
     public static void Show(int screenX, int screenY)
     {
@@ -54,15 +63,48 @@ internal static class ClickIndicatorWindow
         var dpi = GetDpiForWindow(_hwnd);
         var scale = dpi > 0 ? dpi / 96.0 : 1.0;
         _size = (int)Math.Round(64 * scale);
-        _x = screenX - _size / 2;
-        _y = screenY - _size / 2;
-        _elapsed = 0;
 
-        SetWindowPos(_hwnd, HwndTopmost, _x, _y, _size, _size, SwpNoActivate);
-        SetLayeredWindowAttributes(_hwnd, 0, 255, LwaColorKey | LwaAlpha);
+        var now = Environment.TickCount64;
+        _toX = screenX - _size / 2;
+        _toY = screenY - _size / 2;
+
+        // A quick second click glides the ring from the previous point instead
+        // of teleporting; a distant or late click simply fades/scales in place.
+        _gliding = _hasLast && now - _lastShownTick <= HudMotion.ClickGlideWindowMs;
+        _fromX = _gliding ? _lastCenterX - _size / 2 : _toX;
+        _fromY = _gliding ? _lastCenterY - _size / 2 : _toY;
+
+        _lastCenterX = screenX;
+        _lastCenterY = screenY;
+        _lastShownTick = now;
+        _hasLast = true;
+
+        _elapsed = 0;
+        _startTick = now;
+
+        SetWindowPos(_hwnd, HwndTopmost, _fromX, _fromY, _size, _size, SwpNoActivate);
+        SetLayeredWindowAttributes(_hwnd, 0, 0, LwaColorKey | LwaAlpha);
         ShowWindow(_hwnd, SwShowNoActivate);
-        SetTimer(_hwnd, TimerId, FrameMs, IntPtr.Zero);
+        SetTimer(_hwnd, TimerId, HudMotion.FrameMs, IntPtr.Zero);
         InvalidateRect(_hwnd, IntPtr.Zero, false);
+    }
+
+    private static byte AlphaAt(int elapsed)
+    {
+        if (elapsed < HudMotion.ClickApproachMs)
+        {
+            var t = HudMotion.EaseOutCubic(HudMotion.Progress(elapsed, HudMotion.ClickApproachMs));
+            return (byte)Math.Clamp((int)Math.Round(255 * t), 0, 255);
+        }
+
+        var fadeStart = HudMotion.ClickTotalMs - FadeOutMs;
+        if (elapsed >= fadeStart)
+        {
+            var t = HudMotion.EaseInCubic(HudMotion.Progress(elapsed - fadeStart, FadeOutMs));
+            return (byte)Math.Clamp((int)Math.Round(255 * (1.0 - t)), 0, 255);
+        }
+
+        return 255;
     }
 
     private static void EnsureWindow()
@@ -96,7 +138,7 @@ internal static class ClickIndicatorWindow
             return;
         }
 
-        SetLayeredWindowAttributes(_hwnd, 0, 255, LwaColorKey | LwaAlpha);
+        SetLayeredWindowAttributes(_hwnd, 0, 0, LwaColorKey | LwaAlpha);
         try { SetWindowDisplayAffinity(_hwnd, WdaExcludeFromCapture); } catch { }
     }
 
@@ -107,16 +149,22 @@ internal static class ClickIndicatorWindow
             case WmEraseBkgnd:
                 return new IntPtr(1);
             case WmTimer:
-                _elapsed += FrameMs;
-                if (_elapsed >= TotalMs)
+                _elapsed = (int)(Environment.TickCount64 - _startTick);
+                if (_elapsed >= HudMotion.ClickTotalMs)
                 {
                     KillTimer(hWnd, TimerId);
                     ShowWindow(hWnd, SwHide);
                 }
                 else
                 {
-                    var t = Math.Clamp(_elapsed / (float)TotalMs, 0f, 1f);
-                    SetLayeredWindowAttributes(hWnd, 0, (byte)(255 - (int)(110 * t)), LwaColorKey | LwaAlpha);
+                    if (_gliding && _elapsed < HudMotion.ClickApproachMs)
+                    {
+                        var t = HudMotion.EaseOutCubic(HudMotion.Progress(_elapsed, HudMotion.ClickApproachMs));
+                        var x = HudMotion.LerpInt(_fromX, _toX, t);
+                        var y = HudMotion.LerpInt(_fromY, _toY, t);
+                        SetWindowPos(hWnd, HwndTopmost, x, y, _size, _size, SwpNoActivate);
+                    }
+                    SetLayeredWindowAttributes(hWnd, 0, AlphaAt(_elapsed), LwaColorKey | LwaAlpha);
                     InvalidateRect(hWnd, IntPtr.Zero, false);
                 }
                 return IntPtr.Zero;
@@ -128,6 +176,24 @@ internal static class ClickIndicatorWindow
         }
     }
 
+    /// <summary>
+    /// Ring and halo inks for a theme: the ring uses the monochrome accent and
+    /// the halo uses the contrasting accent text so the ring stays legible on
+    /// both light and dark desktops.
+    /// </summary>
+    internal static (Color Ring, Color Halo) PaletteFor(AppTheme theme)
+    {
+        var colors = ThemePalette.For(theme);
+        var ring = ThemePalette.ParseHex(colors.Accent);
+        var halo = ThemePalette.ParseHex(colors.AccentText);
+        return (
+            Color.FromArgb(255, ring.R, ring.G, ring.B),
+            Color.FromArgb(255, halo.R, halo.G, halo.B));
+    }
+
+    private static Color WithAlpha(Color color, int alpha) =>
+        Color.FromArgb(Math.Clamp(alpha, 0, 255), color.R, color.G, color.B);
+
     private static void Paint(IntPtr hWnd)
     {
         var hdc = BeginPaint(hWnd, out var ps);
@@ -137,28 +203,47 @@ internal static class ClickIndicatorWindow
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.Clear(KeyColor);
 
-            var t = Math.Clamp(_elapsed / (float)TotalMs, 0f, 1f);
+            var (ringColor, haloColor) = PaletteFor(ThemeManager.CurrentTheme);
             var cx = _size / 2f;
             var cy = _size / 2f;
 
-            // Outer ripple expands and fades.
-            var rippleR = _size * (0.18f + 0.30f * t);
-            var rippleAlpha = Math.Max(0, (int)(190 * (1f - t)));
-            using (var ripplePen = new Pen(Color.FromArgb(rippleAlpha, 96, 165, 250), Math.Max(2f, _size * 0.028f)))
+            var approach = HudMotion.Progress(_elapsed, HudMotion.ClickApproachMs);
+            var easeA = HudMotion.EaseOutCubic(approach);
+            var ripple = HudMotion.Progress(
+                Math.Max(0, _elapsed - HudMotion.ClickApproachMs),
+                HudMotion.ClickRippleMs);
+            var easeR = HudMotion.EaseOutCubic(ripple);
+
+            // Outer ripple expands and fades once the ring has arrived.
+            if (ripple > 0f)
             {
+                var rippleR = _size * (0.18f + 0.37f * (float)easeR);
+                var rippleAlpha = Math.Max(0, (int)(200 * (1f - ripple)));
+                var rippleWidth = Math.Max(2f, _size * 0.028f);
+                using var rippleHalo = new Pen(WithAlpha(haloColor, rippleAlpha / 2), rippleWidth + 2.5f);
+                g.DrawEllipse(rippleHalo, cx - rippleR, cy - rippleR, rippleR * 2, rippleR * 2);
+                using var ripplePen = new Pen(WithAlpha(ringColor, rippleAlpha), rippleWidth);
                 g.DrawEllipse(ripplePen, cx - rippleR, cy - rippleR, rippleR * 2, rippleR * 2);
             }
 
-            // Main ring settles toward the click point.
-            var ringR = _size * (0.42f - 0.16f * t);
-            using (var ringPen = new Pen(Color.FromArgb(255, 96, 165, 250), Math.Max(2.5f, _size * 0.05f)))
+            // Main ring pops in slightly larger, settles, then contracts a touch.
+            var ringScale = (float)(HudMotion.Lerp(0.48, 0.36, easeA) * HudMotion.Lerp(1.0, 0.88, ripple));
+            var ringR = _size * ringScale;
+            var ringWidth = Math.Max(2.5f, _size * 0.05f);
+            using (var ringHalo = new Pen(WithAlpha(haloColor, 230), ringWidth + 2.5f))
+            {
+                g.DrawEllipse(ringHalo, cx - ringR, cy - ringR, ringR * 2, ringR * 2);
+            }
+            using (var ringPen = new Pen(WithAlpha(ringColor, 255), ringWidth))
             {
                 g.DrawEllipse(ringPen, cx - ringR, cy - ringR, ringR * 2, ringR * 2);
             }
 
             // Centre dot marks the exact click point.
             var dot = Math.Max(2.5f, _size * 0.07f);
-            using var dotBrush = new SolidBrush(Color.FromArgb(255, 255, 255, 255));
+            using var haloBrush = new SolidBrush(WithAlpha(haloColor, 230));
+            g.FillEllipse(haloBrush, cx - dot - 1.5f, cy - dot - 1.5f, (dot + 1.5f) * 2, (dot + 1.5f) * 2);
+            using var dotBrush = new SolidBrush(WithAlpha(ringColor, 255));
             g.FillEllipse(dotBrush, cx - dot, cy - dot, dot * 2, dot * 2);
         }
         finally

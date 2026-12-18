@@ -1,0 +1,136 @@
+using System.Collections.Generic;
+using FluentAssertions;
+using Xunit;
+using Freefall.Windows;
+
+namespace Freefall.Windows.Tests;
+
+public class SpeedHelpersTests
+{
+    [Fact]
+    public void SplitLocal_Splits_Chains_Of_Local_Commands()
+    {
+        CommandRouter.TrySplitLocal(
+            "open notepad and open calculator",
+            hasGeminiKey: true,
+            hasPersonalCommand: null,
+            out var parts).Should().BeTrue();
+
+        parts.Should().HaveCount(2);
+        parts[0].Intent.Should().Be("open");
+        parts[0].Target.Should().Be("notepad");
+        parts[1].Intent.Should().Be("open");
+        parts[1].Target.Should().Be("calculator");
+    }
+
+    [Fact]
+    public void SplitLocal_Handles_Then_And_Mixed_Intents()
+    {
+        CommandRouter.TrySplitLocal(
+            "focus chrome then scroll down",
+            hasGeminiKey: true,
+            hasPersonalCommand: null,
+            out var parts).Should().BeTrue();
+
+        parts.Should().HaveCount(2);
+        parts[0].Intent.Should().Be("focus");
+        parts[1].Intent.Should().Be("scroll");
+    }
+
+    [Theory]
+    [InlineData("open notepad and summarize this page")]
+    [InlineData("type salt and pepper")]
+    [InlineData("what is on my screen and scroll down")]
+    [InlineData("open notepad")]
+    [InlineData("")]
+    public void SplitLocal_Rejects_NonLocal_Or_Single_Commands(string input)
+    {
+        CommandRouter.TrySplitLocal(input, hasGeminiKey: true, hasPersonalCommand: null, out _)
+            .Should().BeFalse();
+    }
+
+    [Fact]
+    public void CleanTranscript_Strips_Speech_Tags()
+    {
+        LocalSpeech.CleanTranscript("[BLANK_AUDIO]").Should().Be("");
+        LocalSpeech.CleanTranscript("open notepad [BLANK_AUDIO]").Should().Be("open notepad");
+        LocalSpeech.CleanTranscript("  open   notepad  ").Should().Be("open notepad");
+        LocalSpeech.CleanTranscript("(coughing) scroll down").Should().Be("scroll down");
+    }
+
+    [Fact]
+    public void ExtractServerText_Reads_Json_Or_Plain_Text()
+    {
+        LocalSpeech.ExtractServerText("{\"text\":\"open notepad\"}").Should().Be("open notepad");
+        LocalSpeech.ExtractServerText("open notepad").Should().Be("open notepad");
+        LocalSpeech.ExtractServerText("").Should().Be("");
+    }
+
+    [Fact]
+    public void ShouldUseTranscript_Trusts_Server_And_High_Confidence()
+    {
+        LocalSpeech.ShouldUseTranscript(
+            new LocalTranscript { Text = "anything", Confidence = 0.2, Source = "whisper-local" },
+            hasGeminiKey: true).Should().BeTrue();
+
+        LocalSpeech.ShouldUseTranscript(
+            new LocalTranscript { Text = "what is this", Confidence = 0.7, Source = "system-speech" },
+            hasGeminiKey: true).Should().BeTrue();
+    }
+
+    [Fact]
+    public void ShouldUseTranscript_Accepts_Low_Confidence_Local_Commands()
+    {
+        LocalSpeech.ShouldUseTranscript(
+            new LocalTranscript { Text = "open notepad", Confidence = 0.3, Source = "system-speech" },
+            hasGeminiKey: true).Should().BeTrue();
+
+        LocalSpeech.ShouldUseTranscript(
+            new LocalTranscript { Text = "what is on my screen", Confidence = 0.3, Source = "system-speech" },
+            hasGeminiKey: true).Should().BeFalse();
+
+        LocalSpeech.ShouldUseTranscript(new LocalTranscript { Text = "", Confidence = 0.9 }, true)
+            .Should().BeFalse();
+        LocalSpeech.ShouldUseTranscript(null, true).Should().BeFalse();
+    }
+
+    [Fact]
+    public void Normalized_MatchScore_Matches_Public_Score()
+    {
+        foreach (var (name, query) in new[]
+                 {
+                     ("Visual Studio Code", "vs code"),
+                     ("Notepad++", "notepad"),
+                     ("Google Chrome", "chrome"),
+                     ("Calculator", "calc"),
+                 })
+        {
+            AppIndex.MatchScoreNormalized(AppIndex.Normalize(name), AppIndex.Normalize(query))
+                .Should().Be(AppIndex.MatchScore(name, query));
+        }
+    }
+
+    [Fact]
+    public void LatencyTrace_Records_Stages()
+    {
+        var trace = LatencyTrace.Begin("test");
+        trace.Mark("first");
+        trace.Mark("second");
+        var summary = trace.Summary();
+        summary.Should().Contain("first");
+        summary.Should().Contain("second");
+        summary.Should().Contain("total");
+    }
+
+    [Theory]
+    [InlineData("gemini-3.1-flash-lite", "gemini-3.1-flash-lite")]
+    [InlineData("gemini-2.5-flash-lite", "gemini-2.5-flash-lite")]
+    [InlineData("anthropic/claude-haiku-5.5", "gemini-3.1-flash-lite")]
+    [InlineData("gemini-2.5-pro", "gemini-3.1-flash-lite")]
+    [InlineData("", "gemini-3.1-flash-lite")]
+    [InlineData(null, "gemini-3.1-flash-lite")]
+    public void ResolveVisionModel_PinsLowestLatencyFlashLite(string? configured, string expected)
+    {
+        AppState.ResolveVisionModel(configured).Should().Be(expected);
+    }
+}

@@ -5,6 +5,7 @@ using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.UI.Dispatching;
+using Microsoft.Win32;
 using Freefall.Windows.UI;
 using Windows.UI.Notifications;
 using Windows.Data.Xml.Dom;
@@ -22,9 +23,11 @@ public sealed class SystemTrayManager : IDisposable
     private DispatcherQueueTimer? _talkTimer;
     private int _talkKey;
     private int _stopKey;
-    private readonly Icon _iconIdle;
-    private readonly Icon _iconActive;
-    private readonly Icon _iconError;
+    private Icon _iconIdle = null!;
+    private Icon _iconActive = null!;
+    private Icon _iconError = null!;
+    private bool? _iconLightTaskbar;
+    private bool _appearanceSubscribed;
     
     // Win32 constants
     private const uint WM_USER = 0x0400;
@@ -61,11 +64,7 @@ public sealed class SystemTrayManager : IDisposable
     public SystemTrayManager()
     {
         _dispatcher = DispatcherQueue.GetForCurrentThread();
-        
-        // Load icons from resources
-        _iconIdle = CreateIconFromResource("FreefallIdle.ico", false);
-        _iconActive = CreateIconFromResource("FreefallActive.ico", true);
-        _iconError = CreateIconFromResource("FreefallError.ico", true);
+        EnsureIcons(force: true);
     }
 
     public void Initialize(AppState state)
@@ -75,6 +74,80 @@ public sealed class SystemTrayManager : IDisposable
         AddTrayIcon();
         RegisterShortcuts();
         SubscribeToStateChanges();
+        SubscribeAppearanceChanges();
+    }
+
+    private void SubscribeAppearanceChanges()
+    {
+        if (_appearanceSubscribed) return;
+        _appearanceSubscribed = true;
+        ThemeManager.ThemeChanged += OnThemeChanged;
+        try
+        {
+            SystemEvents.UserPreferenceChanged += OnUserPreferenceChanged;
+        }
+        catch
+        {
+            // Static system events are unavailable in some non-interactive sessions.
+        }
+    }
+
+    private void UnsubscribeAppearanceChanges()
+    {
+        if (!_appearanceSubscribed) return;
+        _appearanceSubscribed = false;
+        ThemeManager.ThemeChanged -= OnThemeChanged;
+        try
+        {
+            SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged;
+        }
+        catch
+        {
+            // Ignore teardown failures from system event plumbing.
+        }
+    }
+
+    private void OnThemeChanged(object? sender, AppTheme theme)
+    {
+        _dispatcher.TryEnqueue(RefreshIconAppearance);
+    }
+
+    private void OnUserPreferenceChanged(object sender, UserPreferenceChangedEventArgs e)
+    {
+        _dispatcher.TryEnqueue(RefreshIconAppearance);
+    }
+
+    private void RefreshIconAppearance()
+    {
+        if (_disposed || _state == null || _hWnd == IntPtr.Zero) return;
+        EnsureIcons();
+        UpdateTrayIcon();
+    }
+
+    private void EnsureIcons(bool force = false)
+    {
+        var lightTaskbar = AppIconArt.IsTaskbarLight();
+        if (!force && _iconIdle != null && _iconLightTaskbar == lightTaskbar)
+        {
+            return;
+        }
+
+        DisposeIcons();
+        _iconLightTaskbar = lightTaskbar;
+        _iconIdle = AppIconArt.CreateTrayIcon(AppIconState.Idle, lightTaskbar);
+        _iconActive = AppIconArt.CreateTrayIcon(AppIconState.Active, lightTaskbar);
+        _iconError = AppIconArt.CreateTrayIcon(AppIconState.Error, lightTaskbar);
+    }
+
+    private void DisposeIcons()
+    {
+        _iconIdle?.Dispose();
+        _iconActive?.Dispose();
+        _iconError?.Dispose();
+        _iconIdle = null!;
+        _iconActive = null!;
+        _iconError = null!;
+        _iconLightTaskbar = null;
     }
 
     /// <summary>
@@ -236,6 +309,7 @@ public sealed class SystemTrayManager : IDisposable
 
     private void AddTrayIcon()
     {
+        EnsureIcons();
         var nid = new NOTIFYICONDATA
         {
             cbSize = (uint)Marshal.SizeOf<NOTIFYICONDATA>(),
@@ -254,8 +328,11 @@ public sealed class SystemTrayManager : IDisposable
     {
         if (_state == null || _hWnd == IntPtr.Zero) return;
 
+        EnsureIcons();
         var activity = _state.MenuBarActivity;
-        var icon = activity.IsActive ? _iconActive : _iconIdle;
+        var icon = _state.StopNote != null
+            ? _iconError
+            : activity.IsActive ? _iconActive : _iconIdle;
         var tooltip = activity.IsActive 
             ? $"{_state.SendingText}. Hold {_state.Companion.Talk.Display} to talk."
             : $"VoxClick: hold {_state.Companion.Talk.Display} to talk. Not sending anything.";
@@ -444,6 +521,7 @@ public sealed class SystemTrayManager : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        UnsubscribeAppearanceChanges();
 
         if (_hWnd != IntPtr.Zero)
         {
@@ -462,43 +540,12 @@ public sealed class SystemTrayManager : IDisposable
             _hWnd = IntPtr.Zero;
         }
 
-        _iconIdle?.Dispose();
-        _iconActive?.Dispose();
-        _iconError?.Dispose();
+        DisposeIcons();
 
         if (_wndProc != null)
         {
             UnregisterClass("FreefallTrayWindow", Process.GetCurrentProcess().Handle);
         }
-    }
-
-    private Icon CreateIconFromResource(string name, bool active)
-    {
-        // Create a simple colored icon programmatically
-        var size = 16;
-        var bmp = new Bitmap(size, size);
-        using (var g = Graphics.FromImage(bmp))
-        {
-            g.Clear(Color.Transparent);
-            using (var pen = new Pen(active ? Color.FromArgb(255, 98, 0) : Color.Black, 1.5f))
-            using (var brush = new SolidBrush(active ? Color.FromArgb(255, 98, 0) : Color.Transparent))
-            {
-                var k = 14f / 28f;
-                var pts = new PointF[]
-                {
-                    new(2 + 3 * k, 2 + 3 * k),
-                    new(2 + 18.43f * k, 2 + 7.34f * k),
-                };
-                // Simple triangle-ish shape like macOS
-                g.DrawLines(pen, pts);
-                
-                if (active)
-                {
-                    g.FillEllipse(brush, 13, 13, 4, 4);
-                }
-            }
-        }
-        return Icon.FromHandle(bmp.GetHicon());
     }
 
     // Win32 imports

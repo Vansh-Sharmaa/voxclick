@@ -1,0 +1,347 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+
+namespace Freefall.Windows;
+
+/// <summary>How the GUI vision/planner loop talks to the configured model.</summary>
+public enum ModelProtocol
+{
+    /// <summary>Native Gemini generateContent (the historical GUI path).</summary>
+    Gemini,
+
+    /// <summary>Any OpenAI-compatible /chat/completions server (9Router,
+    /// Ollama, LM Studio, vLLM, OpenRouter, OpenAI, DeepSeek, custom).</summary>
+    OpenAICompatible,
+}
+
+/// <summary>
+/// One fully-resolved model endpoint: everything the GUI loop needs, with no
+/// provider baked in. Resolved dynamically per call from (in priority order)
+/// environment overrides, the user's Settings (provider / model / base URL /
+/// per-provider key), and finally the provider preset's defaults. A new
+/// OpenAI-compatible server needs no new code — point BaseUrl at it.
+/// </summary>
+public sealed record ModelEndpoint(
+    ModelProtocol Protocol,
+    string Vendor,
+    string BaseUrl,
+    string ApiKey,
+    string Model,
+    bool RequiresApiKey,
+    string Label)
+{
+    /// <summary>True when a call can actually be attempted.</summary>
+    public bool Usable =>
+        !string.IsNullOrWhiteSpace(Model) &&
+        !string.IsNullOrWhiteSpace(BaseUrl) &&
+        (!RequiresApiKey || !string.IsNullOrWhiteSpace(ApiKey));
+
+    /// <summary>Why this endpoint cannot be used yet (for user-facing hints), or "" when usable.</summary>
+    public string UnusableReason =>
+        Usable ? "" :
+        string.IsNullOrWhiteSpace(Model) ? "No model selected. Type or discover a model id in Settings > Connection." :
+        string.IsNullOrWhiteSpace(BaseUrl) ? "No endpoint URL. Set Base URL in Settings > Connection." :
+        "No API key saved for this provider (Settings > Connection).";
+}
+
+/// <summary>
+/// Pure resolution/translation helpers. Kept free of WinUI, Credential
+/// Manager and network access so they are unit-testable and reusable;
+/// callers inject secret/env lookups.
+/// </summary>
+public static class ModelEndpoints
+{
+    private static readonly HashSet<string> OpenAICompatibleVendors = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "openai", "openrouter", "deepseek", "vercel", "ollama", "lmstudio",
+        "vllm", "openai-compatible", "9router",
+    };
+
+    /// <summary>Local/self-hosted servers never require a key (one may still be sent when saved).</summary>
+    private static readonly HashSet<string> KeylessVendors = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "ollama", "lmstudio", "vllm", "openai-compatible", "9router",
+    };
+
+    public static bool IsOpenAICompatibleVendor(string? vendor) =>
+        !string.IsNullOrWhiteSpace(vendor) && OpenAICompatibleVendors.Contains(vendor.Trim());
+
+    /// <summary>
+    /// Normalizes a user-supplied base URL: trims, drops a trailing
+    /// "/chat/completions" or "/models" the user may have pasted from a
+    /// dashboard, and removes trailing slashes. "" stays "".
+    /// </summary>
+    public static string NormalizeBaseUrl(string? url)
+    {
+        var u = (url ?? "").Trim().TrimEnd('/');
+        foreach (var suffix in new[] { "/chat/completions", "/models", "/v1/models" })
+        {
+            if (u.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
+            {
+                u = u[..^suffix.Length].TrimEnd('/');
+                break;
+            }
+        }
+        return u;
+    }
+
+    /// <summary>
+    /// Resolves the endpoint for the GUI loops.
+    /// <paramref name="secretFor"/> returns a saved key by credential account
+    /// name (or null); <paramref name="env"/> reads an environment variable.
+    /// Environment overrides (VOXCLICK_PROVIDER / VOXCLICK_MODEL /
+    /// VOXCLICK_BASE_URL / VOXCLICK_API_KEY, plus the brain's
+    /// FREEFALL_&lt;VENDOR&gt;_BASE_URL convention) win over Settings so a
+    /// user can repoint without touching the UI. VOXCLICK_VISION_MODEL, the
+    /// pre-existing override, still wins for the model name on Gemini.
+    /// </summary>
+    public static ModelEndpoint Resolve(
+        string? providerName,
+        string? configuredModel,
+        string? configuredBaseUrl,
+        string? settingsApiKey,
+        Func<string, string?> secretFor,
+        Func<string, string?> env)
+    {
+        secretFor ??= _ => null;
+        env ??= name => Environment.GetEnvironmentVariable(name);
+
+        var envProvider = env("VOXCLICK_PROVIDER");
+        var effectiveProvider = !string.IsNullOrWhiteSpace(envProvider) ? envProvider : providerName;
+        var info = BrainLaunch.ProviderForName(effectiveProvider ?? "");
+        var vendor = info?.Vendor
+            ?? (effectiveProvider ?? "").Trim().ToLowerInvariant().Replace(" ", "-");
+        if (vendor.StartsWith("9router")) vendor = "openai-compatible";
+
+        string EnvOr(params string[] names)
+        {
+            foreach (var n in names)
+            {
+                var v = env(n);
+                if (!string.IsNullOrWhiteSpace(v)) return v.Trim();
+            }
+            return "";
+        }
+
+        var envVendorKey = "FREEFALL_" + vendor.ToUpperInvariant().Replace("-", "_") + "_BASE_URL";
+        var envBaseUrl = EnvOr("VOXCLICK_BASE_URL", envVendorKey);
+        var baseUrl = NormalizeBaseUrl(
+            envBaseUrl.Length > 0 ? envBaseUrl :
+            !string.IsNullOrWhiteSpace(configuredBaseUrl) ? configuredBaseUrl :
+            info?.DefaultBaseUrl ?? "");
+
+        var account = info?.KeyAccount;
+        var apiKey = EnvOr("VOXCLICK_API_KEY");
+        if (string.IsNullOrWhiteSpace(apiKey) && account != null)
+        {
+            var saved = secretFor(account);
+            if (!string.IsNullOrWhiteSpace(saved)) apiKey = saved.Trim();
+        }
+        if (string.IsNullOrWhiteSpace(apiKey) && !string.IsNullOrWhiteSpace(settingsApiKey))
+        {
+            apiKey = settingsApiKey.Trim();
+        }
+        // Brain-convention env key for this vendor (e.g. OPENAI_COMPATIBLE_API_KEY).
+        if (string.IsNullOrWhiteSpace(apiKey) && account != null)
+        {
+            var fromEnv = env(account);
+            if (!string.IsNullOrWhiteSpace(fromEnv)) apiKey = fromEnv.Trim();
+        }
+
+        var protocol = IsOpenAICompatibleVendor(vendor) ? ModelProtocol.OpenAICompatible : ModelProtocol.Gemini;
+
+        string model;
+        if (protocol == ModelProtocol.Gemini)
+        {
+            // Historical behaviour: the GUI loop is pinned to the fast
+            // flash-lite unless the user picked a flash-lite themselves or
+            // set VOXCLICK_VISION_MODEL. AppState.ResolveVisionModel keeps
+            // that contract (and its tests); reuse it here.
+            var envVisionModel = EnvOr("VOXCLICK_VISION_MODEL");
+            model = AppState.ResolveVisionModel(envVisionModel.Length > 0 ? envVisionModel : configuredModel);
+            // A custom Gemini-compatible base (e.g. a router's /v1beta
+            // surface) may serve non-Gemini model ids; honour an explicit
+            // model from env/settings then.
+            if (!string.IsNullOrWhiteSpace(baseUrl) &&
+                !baseUrl.Contains("generativelanguage.googleapis.com", StringComparison.OrdinalIgnoreCase) &&
+                !string.IsNullOrWhiteSpace(configuredModel))
+            {
+                model = configuredModel.Trim();
+            }
+        }
+        else
+        {
+            var envModel = EnvOr("VOXCLICK_MODEL", "VOXCLICK_VISION_MODEL");
+            model = envModel.Length > 0 ? envModel :
+                !string.IsNullOrWhiteSpace(configuredModel) ? configuredModel.Trim() :
+                info?.DefaultModel ?? "";
+        }
+
+        var requiresKey = !KeylessVendors.Contains(vendor);
+        return new ModelEndpoint(
+            protocol, vendor, baseUrl, apiKey.Trim(), model.Trim(),
+            requiresKey, string.IsNullOrWhiteSpace(info?.Name) ? vendor : info!.Name);
+    }
+
+    /// <summary>
+    /// Translates a Gemini generateContent payload (the shape every GUI
+    /// caller already builds) into an OpenAI-compatible chat-completions
+    /// payload for <paramref name="endpoint"/>. Images become image_url
+    /// data URLs; inline audio becomes input_audio (servers/models without
+    /// audio input will reject that part — the caller can retry text-only).
+    /// Returned as JSON with stream/m-token fields left to the transport.
+    /// </summary>
+    public static string ToOpenAIChatPayload(ModelEndpoint endpoint, string geminiPayloadJson)
+    {
+        var root = JsonNode.Parse(geminiPayloadJson) as JsonObject ?? new JsonObject();
+        var messages = new JsonArray();
+
+        var systemText = string.Join("\n", PartsText(root["systemInstruction"]?["parts"] as JsonArray));
+        if (systemText.Length > 0)
+        {
+            messages.Add(new JsonObject { ["role"] = "system", ["content"] = systemText });
+        }
+
+        if (root["contents"] is JsonArray contents)
+        {
+            foreach (var content in contents.OfType<JsonObject>())
+            {
+                var role = content["role"]?.GetValue<string>() ?? "user";
+                var parts = content["parts"] as JsonArray;
+                var textParts = PartsText(parts);
+                var hasMedia = parts != null && parts.OfType<JsonObject>().Any(p => p["inlineData"] != null);
+                JsonNode contentNode;
+                if (!hasMedia)
+                {
+                    contentNode = JsonValue.Create(string.Join("\n", textParts));
+                }
+                else
+                {
+                    var arr = new JsonArray();
+                    foreach (var t in textParts.Where(t => t.Length > 0))
+                    {
+                        arr.Add(new JsonObject { ["type"] = "text", ["text"] = t });
+                    }
+                    if (parts != null)
+                    {
+                        foreach (var part in parts.OfType<JsonObject>())
+                        {
+                            var data = part["inlineData"] as JsonObject;
+                            if (data == null) continue;
+                            var mime = data["mimeType"]?.GetValue<string>() ?? "image/jpeg";
+                            var b64 = data["data"]?.GetValue<string>() ?? "";
+                            if (mime.StartsWith("image/", StringComparison.OrdinalIgnoreCase))
+                            {
+                                arr.Add(new JsonObject
+                                {
+                                    ["type"] = "image_url",
+                                    ["image_url"] = new JsonObject { ["url"] = $"data:{mime};base64,{b64}" },
+                                });
+                            }
+                            else if (mime.StartsWith("audio/", StringComparison.OrdinalIgnoreCase))
+                            {
+                                var format = mime.Contains("wav", StringComparison.OrdinalIgnoreCase) ? "wav"
+                                    : mime.Contains("mp3", StringComparison.OrdinalIgnoreCase) || mime.Contains("mpeg", StringComparison.OrdinalIgnoreCase) ? "mp3"
+                                    : "wav";
+                                arr.Add(new JsonObject
+                                {
+                                    ["type"] = "input_audio",
+                                    ["input_audio"] = new JsonObject { ["data"] = b64, ["format"] = format },
+                                });
+                            }
+                        }
+                    }
+                    contentNode = arr;
+                }
+                messages.Add(new JsonObject { ["role"] = role, ["content"] = contentNode });
+            }
+        }
+
+        var gen = root["generationConfig"] as JsonObject;
+        var payload = new JsonObject
+        {
+            ["model"] = endpoint.Model,
+            ["messages"] = messages,
+            ["temperature"] = gen?["temperature"]?.DeepClone() ?? JsonValue.Create(0.1),
+        };
+        if (gen?["maxOutputTokens"] != null) payload["max_tokens"] = gen["maxOutputTokens"]!.DeepClone();
+
+        // Structured JSON: ask for it where the server is known to support
+        // response_format; local Ollama/LM Studio compat layers vary, and
+        // every GUI prompt already demands JSON-only, so skip it there.
+        var wantsJson = gen?["responseMimeType"]?.GetValue<string>() == "application/json";
+        if (wantsJson && !endpoint.Vendor.Equals("ollama", StringComparison.OrdinalIgnoreCase) &&
+            !endpoint.Vendor.Equals("lmstudio", StringComparison.OrdinalIgnoreCase))
+        {
+            payload["response_format"] = new JsonObject { ["type"] = "json_object" };
+        }
+
+        return payload.ToJsonString();
+    }
+
+    private static IEnumerable<string> PartsText(JsonArray? parts)
+    {
+        if (parts == null) yield break;
+        foreach (var part in parts.OfType<JsonObject>())
+        {
+            var text = part["text"]?.GetValue<string>();
+            if (!string.IsNullOrEmpty(text)) yield return text!;
+        }
+    }
+
+    /// <summary>One discovered model id.</summary>
+    public sealed record DiscoveredModel(string Id, bool Vision, bool AudioInput);
+
+    /// <summary>
+    /// Parses an OpenAI-style GET /models response. Vision flags come from
+    /// the router's capabilities extension when present (9Router emits
+    /// capabilities.vision); unknown means "not advertised", treated as
+    /// text-only for the vision filter so a coding-only model never
+    /// silently replaces the screen planner.
+    /// </summary>
+    public static IReadOnlyList<DiscoveredModel> ParseModels(string modelsJson)
+    {
+        var result = new List<DiscoveredModel>();
+        try
+        {
+            using var doc = JsonDocument.Parse(modelsJson);
+            if (!doc.RootElement.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Array)
+            {
+                return result;
+            }
+            foreach (var item in data.EnumerateArray())
+            {
+                var id = item.TryGetProperty("id", out var idEl) ? idEl.GetString() : null;
+                if (string.IsNullOrWhiteSpace(id)) continue;
+                var vision = false;
+                var audio = false;
+                if (item.TryGetProperty("capabilities", out var caps) && caps.ValueKind == JsonValueKind.Object)
+                {
+                    vision = caps.TryGetProperty("vision", out var v) && v.ValueKind == JsonValueKind.True;
+                    audio = caps.TryGetProperty("audioInput", out var a) && a.ValueKind == JsonValueKind.True;
+                }
+                result.Add(new DiscoveredModel(id!.Trim(), vision, audio));
+            }
+        }
+        catch (JsonException)
+        {
+            // Not a models document: return what we have (nothing).
+        }
+        return result;
+    }
+
+    /// <summary>Strips a ```json fence a chat model may wrap around its JSON reply.</summary>
+    public static string StripCodeFence(string text)
+    {
+        var t = (text ?? "").Trim();
+        if (!t.StartsWith("```", StringComparison.Ordinal)) return t;
+        var end = t.Length;
+        if (t.EndsWith("```", StringComparison.Ordinal) && t.Length > 3) end -= 3;
+        var body = t[3..end];
+        if (body.StartsWith("json", StringComparison.OrdinalIgnoreCase)) body = body[4..];
+        return body.Trim();
+    }
+}

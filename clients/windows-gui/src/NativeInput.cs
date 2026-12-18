@@ -72,28 +72,32 @@ internal static class NativeInput
     [DllImport("user32.dll")]
     private static extern uint MapVirtualKey(uint uCode, uint uMapType);
 
+    /// <summary>Test seams: replace the Win32 calls so failure/partial-send paths can be verified.</summary>
+    internal static Func<int, int, bool>? SetCursorPosOverride;
+    internal static Func<int, int, int>? SendInputOverride;
+
     /// <summary>Clicks at physical screen coordinates with the left mouse button.</summary>
-    public static void Click(int x, int y)
+    public static bool Click(int x, int y)
     {
-        SetCursorPos(x, y);
+        if (!MoveCursor(x, y)) return false;
         var inputs = new[]
         {
             MouseInput(MouseEventFLeftDown, 0),
             MouseInput(MouseEventFLeftUp, 0),
         };
-        SendAll(inputs);
+        return SendAll(inputs);
     }
 
     /// <summary>Positive delta scrolls up, negative scrolls down (120 = one notch).</summary>
-    public static void Scroll(int delta)
+    public static bool Scroll(int delta)
     {
-        SendAll(new[] { MouseInput(MouseEventFWheel, unchecked((uint)delta)) });
+        return SendAll(new[] { MouseInput(MouseEventFWheel, unchecked((uint)delta)) });
     }
 
     /// <summary>Types text as Unicode key events (no clipboard, no PowerShell).</summary>
-    public static void SendText(string? text)
+    public static bool SendText(string? text)
     {
-        if (string.IsNullOrEmpty(text)) return;
+        if (string.IsNullOrEmpty(text)) return true;
 
         var inputs = new List<INPUT>(text.Length * 2);
         foreach (var ch in text)
@@ -117,7 +121,7 @@ internal static class NativeInput
             }
         }
 
-        SendAll(inputs);
+        return SendAll(inputs);
     }
 
     /// <summary>
@@ -126,12 +130,13 @@ internal static class NativeInput
     /// </summary>
     public static bool SendKey(string? key)
     {
-        if (!DynamicAgent.TryParseKeyCombo(key, out var vk, out var ctrl, out var alt, out var shift))
+        if (!DynamicAgent.TryParseKeyCombo(key, out var vk, out var ctrl, out var alt, out var shift, out var win))
         {
             return false;
         }
 
-        var inputs = new List<INPUT>(10);
+        var inputs = new List<INPUT>(12);
+        if (win) AppendVirtualKey(inputs, VkLWin, extended: true, down: true);
         if (ctrl) AppendVirtualKey(inputs, VkControl, extended: false, down: true);
         if (alt) AppendVirtualKey(inputs, VkMenu, extended: false, down: true);
         if (shift) AppendVirtualKey(inputs, VkShift, extended: false, down: true);
@@ -143,13 +148,14 @@ internal static class NativeInput
         if (shift) AppendVirtualKey(inputs, VkShift, extended: false, down: false);
         if (alt) AppendVirtualKey(inputs, VkMenu, extended: false, down: false);
         if (ctrl) AppendVirtualKey(inputs, VkControl, extended: false, down: false);
+        if (win) AppendVirtualKey(inputs, VkLWin, extended: true, down: false);
 
-        SendAll(inputs);
-        return true;
+        return SendAll(inputs);
     }
 
     private static bool IsExtendedKey(ushort vk) => vk is
-        0x21 or 0x22 or 0x23 or 0x24 or 0x25 or 0x26 or 0x27 or 0x28 or 0x2D or 0x2E or 0x5B;
+        0x21 or 0x22 or 0x23 or 0x24 or 0x25 or 0x26 or 0x27 or 0x28 or 0x2C or 0x2D or 0x2E or 0x5B
+        or 0xAD or 0xAE or 0xAF or 0xB0 or 0xB1 or 0xB2 or 0xB3;
 
     private static void AppendVirtualKey(List<INPUT> inputs, ushort vk, bool extended, bool down)
     {
@@ -207,9 +213,23 @@ internal static class NativeInput
         }
     };
 
-    private static void SendAll(IReadOnlyList<INPUT> inputs)
+    private static bool MoveCursor(int x, int y)
     {
-        if (inputs.Count == 0) return;
+        var over = SetCursorPosOverride;
+        return over != null ? over(x, y) : SetCursorPos(x, y);
+    }
+
+    private static int SendInputBatch(INPUT[] inputs, int size)
+    {
+        var over = SendInputOverride;
+        return over != null
+            ? over(inputs.Length, size)
+            : (int)SendInput((uint)inputs.Length, inputs, size);
+    }
+
+    private static bool SendAll(IReadOnlyList<INPUT> inputs)
+    {
+        if (inputs.Count == 0) return true;
         var batch = inputs as INPUT[] ?? ToArray(inputs);
         var size = Marshal.SizeOf<INPUT>();
         var offset = 0;
@@ -218,11 +238,12 @@ internal static class NativeInput
         {
             var remaining = new INPUT[batch.Length - offset];
             Array.Copy(batch, offset, remaining, 0, remaining.Length);
-            var sent = (int)SendInput((uint)remaining.Length, remaining, size);
+            var sent = SendInputBatch(remaining, size);
             if (sent <= 0) break;
             offset += sent;
             attempts++;
         }
+        return offset >= batch.Length;
     }
 
     private static INPUT[] ToArray(IReadOnlyList<INPUT> inputs)

@@ -44,20 +44,28 @@ public static class BrainLaunch
     {
         return (name ?? string.Empty).Trim().ToLowerInvariant() switch
         {
-            "openai" => new ProviderInfo("OpenAI", "openai", "OPENAI_API_KEY", "gpt-6-luna"),
-            "anthropic" => new ProviderInfo("Anthropic", "anthropic", "ANTHROPIC_API_KEY", "claude-haiku-5-5"),
-            "gemini" => new ProviderInfo("Google Gemini", "gemini", "GEMINI_API_KEY", "gemini-3.1-flash-lite"),
-            "openrouter" => new ProviderInfo("OpenRouter", "openrouter", "OPENROUTER_API_KEY", "anthropic/claude-haiku-5.5"),
-            "gemini-live" => new ProviderInfo("Google Gemini Live", "gemini-live", "GEMINI_API_KEY", "gemini-2.5-flash-live"),
-            "google gemini" => new ProviderInfo("Google Gemini", "gemini", "GEMINI_API_KEY", "gemini-3.1-flash-lite"),
-            "lm studio" => new ProviderInfo("LM Studio (local)", "lmstudio", null, "local-model"),
-            "ollama (local)" => new ProviderInfo("Ollama (local)", "ollama", null, "llama3.1"),
-            "vercel ai gateway" => new ProviderInfo("Vercel AI Gateway", "vercel", "AI_GATEWAY_API_KEY", "vercel/llama-3.1-70b"),
-            "deepseek" => new ProviderInfo("DeepSeek", "deepseek", "DEEPSEEK_API_KEY", "deepseek-flash"),
-            "vercel" => new ProviderInfo("Vercel AI Gateway", "vercel", "AI_GATEWAY_API_KEY", "vercel/llama-3.1-70b"),
-            "ollama" => new ProviderInfo("Ollama (local)", "ollama", null, "llama3.1"),
-            "lmstudio" => new ProviderInfo("LM Studio (local)", "lmstudio", null, "local-model"),
-            "vllm" => new ProviderInfo("vLLM (local)", "vllm", null, "local-model"),
+            "openai" => new ProviderInfo("OpenAI", "openai", "OPENAI_API_KEY", "gpt-6-luna", "https://api.openai.com/v1"),
+            "anthropic" => new ProviderInfo("Anthropic", "anthropic", "ANTHROPIC_API_KEY", "claude-haiku-5-5", "https://api.anthropic.com/v1"),
+            "gemini" => new ProviderInfo("Google Gemini", "gemini", "GEMINI_API_KEY", "gemini-3.1-flash-lite", "https://generativelanguage.googleapis.com/v1beta"),
+            "openrouter" => new ProviderInfo("OpenRouter", "openrouter", "OPENROUTER_API_KEY", "anthropic/claude-haiku-5.5", "https://openrouter.ai/api/v1"),
+            "gemini-live" => new ProviderInfo("Google Gemini Live", "gemini-live", "GEMINI_API_KEY", "gemini-2.5-flash-live", "https://generativelanguage.googleapis.com/v1beta"),
+            "google gemini" => new ProviderInfo("Google Gemini", "gemini", "GEMINI_API_KEY", "gemini-3.1-flash-lite", "https://generativelanguage.googleapis.com/v1beta"),
+            "lm studio" => new ProviderInfo("LM Studio (local)", "lmstudio", null, "local-model", "http://localhost:1234/v1"),
+            "ollama (local)" => new ProviderInfo("Ollama (local)", "ollama", null, "llama3.1", "http://localhost:11434/v1"),
+            "vercel ai gateway" => new ProviderInfo("Vercel AI Gateway", "vercel", "AI_GATEWAY_API_KEY", "vercel/llama-3.1-70b", "https://ai-gateway.vercel.sh/v1"),
+            "deepseek" => new ProviderInfo("DeepSeek", "deepseek", "DEEPSEEK_API_KEY", "deepseek-flash", "https://api.deepseek.com/v1"),
+            "vercel" => new ProviderInfo("Vercel AI Gateway", "vercel", "AI_GATEWAY_API_KEY", "vercel/llama-3.1-70b", "https://ai-gateway.vercel.sh/v1"),
+            "ollama" => new ProviderInfo("Ollama (local)", "ollama", null, "llama3.1", "http://localhost:11434/v1"),
+            "lmstudio" => new ProviderInfo("LM Studio (local)", "lmstudio", null, "local-model", "http://localhost:1234/v1"),
+            "vllm" => new ProviderInfo("vLLM (local)", "vllm", null, "local-model", "http://localhost:8000/v1"),
+            // Dynamic OpenAI-compatible endpoints: the URL/model/key are the
+            // user's (Settings or env), these are only sensible defaults.
+            // 9Router (localhost:20128) is one such server; the model id is
+            // whatever the router/combo exposes, discovered from /v1/models.
+            "9router" or "9router (openai-compatible)" or "9 router" =>
+                new ProviderInfo("9Router (OpenAI-compatible)", "openai-compatible", "OPENAI_COMPATIBLE_API_KEY", "", "http://localhost:20128/v1"),
+            "openai-compatible" or "openai compatible" or "custom (openai-compatible)" or "custom" =>
+                new ProviderInfo("OpenAI-compatible (custom)", "openai-compatible", "OPENAI_COMPATIBLE_API_KEY", "", "http://localhost:8000/v1"),
             "chatgpt" => new ProviderInfo("ChatGPT Plan", "chatgpt", null, "chatgpt"),
             "demo" => new ProviderInfo("Demo", "fake", null, "demo"),
             "local" or "local only" or "local-only" or "offline" or "local only (no key, no network)" =>
@@ -219,5 +227,5 @@ public static class BrainLaunch
         return args.ToArray();
     }
 
-    public record ProviderInfo(string Name, string Vendor, string? KeyAccount, string DefaultModel);
+    public record ProviderInfo(string Name, string Vendor, string? KeyAccount, string DefaultModel, string DefaultBaseUrl = "");
 }

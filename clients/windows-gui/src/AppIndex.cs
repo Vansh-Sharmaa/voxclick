@@ -3,9 +3,10 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
-using System.Text;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace Freefall.Windows;
@@ -13,22 +14,38 @@ namespace Freefall.Windows;
 /// <summary>
 /// In-memory index of installed apps built once at startup from the Start
 /// Menu shortcuts and Get-StartApps. Lets "open &lt;app&gt;" launch locally in
-/// milliseconds with zero model calls.
+/// milliseconds with zero model calls. Kept fresh while running (Start Menu
+/// watcher + on-miss refresh) so newly installed software is found too.
 /// </summary>
 internal static class AppIndex
 {
     internal sealed class AppEntry
     {
         public string Name { get; init; } = "";
+        public string Normalized { get; set; } = "";
         public string LaunchTarget { get; init; } = "";
         public bool IsAppId { get; init; }
+
+        // Resolved lazily (or in the background warm task) from a .lnk.
+        public bool ResolveTried;
+        public string TargetExe = "";
+        public string Arguments = "";
+        public string WorkingDirectory = "";
     }
 
     private static readonly object Gate = new();
     private static readonly List<AppEntry> Entries = new();
     private static readonly HashSet<string> SeenNames = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly Dictionary<string, AppEntry> ExactIndex = new(StringComparer.Ordinal);
+    private static readonly Dictionary<string, AppEntry> CompactIndex = new(StringComparer.Ordinal);
+    private static readonly Dictionary<string, List<AppEntry>> TokenIndex = new(StringComparer.Ordinal);
+    private static readonly Dictionary<string, List<AppEntry>> PrefixIndex = new(StringComparer.Ordinal);
+    private static readonly List<FileSystemWatcher> Watchers = new();
     private static bool _started;
     private static Task? _warmTask;
+    private static long _lastStartAppsTick;
+    private static int _refreshScheduled;
+    private static volatile string _lastLaunchedNormalized = "";
 
     /// <summary>Starts the background index build. Safe to call more than once.</summary>
     public static void Prewarm()
@@ -42,11 +59,31 @@ internal static class AppIndex
         // Start Menu shortcuts are quick to enumerate; run them right away so
         // the first "open ..." already has most apps available.
         try { ScanShortcuts(); } catch { }
+        StartWatchers();
 
         _warmTask = Task.Run(() =>
         {
-            try { AddStartApps(); } catch { }
+            try { AddStartApps(12000); } catch { }
+            try { ResolveTopShortcuts(64); } catch { }
+            ResolveAllShortcuts();
         });
+    }
+
+    /// <summary>Names of indexed apps (used to build the on-device speech grammar).</summary>
+    public static string[] GetAppNames(int max = 120)
+    {
+        lock (Gate)
+        {
+            var names = new List<string>(Math.Min(max, Entries.Count));
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var entry in Entries)
+            {
+                if (names.Count >= max) break;
+                if (string.IsNullOrWhiteSpace(entry.Name)) continue;
+                if (seen.Add(entry.Name)) names.Add(entry.Name);
+            }
+            return names.ToArray();
+        }
     }
 
     /// <summary>Launches an installed app or URL matching the query. Returns false when nothing matches.</summary>
@@ -60,7 +97,10 @@ internal static class AppIndex
         if (raw.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
             raw.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
         {
-            return OpenShell(raw, raw, out launchedName);
+            if (!BrowserUrlPolicy.TryNormalizeHttpUrl(raw, out var safeUrl)) return false;
+            if (!BrowserDiscovery.OpenUrl(safeUrl).Success) return false;
+            launchedName = safeUrl;
+            return true;
         }
 
         if (File.Exists(raw) || Directory.Exists(raw))
@@ -69,50 +109,385 @@ internal static class AppIndex
         }
 
         var cleaned = NormalizeQuery(raw);
-        if (cleaned.Length == 0) return false;
+        var normalizedQuery = Normalize(cleaned);
+        if (normalizedQuery.Length == 0) return false;
 
-        EnsureIndex();
-        AppEntry? best = null;
-        var bestScore = 0;
-        List<AppEntry> snapshot;
-        lock (Gate) { snapshot = Entries.ToList(); }
+        EnsureIndex(normalizedQuery);
+        var best = FindBest(normalizedQuery, out var bestScore);
 
-        foreach (var entry in snapshot)
+        if (best == null || bestScore <= 0)
         {
-            var score = MatchScore(entry.Name, cleaned);
-            if (score > bestScore || (score == bestScore && score > 0 && best != null && entry.Name.Length < best.Name.Length))
-            {
-                bestScore = score;
-                best = entry;
-            }
+            // A newly installed app may not be indexed yet: refresh once and retry.
+            RefreshOnMiss();
+            best = FindBest(normalizedQuery, out bestScore);
         }
 
         if (best == null || bestScore <= 0)
         {
-            // "youtube.com"-style shorthand: open in the default browser.
+            // "youtube.com"-style shorthand: open in the user's/default browser.
             if (LooksLikeDomain(raw))
             {
-                return OpenShell("https://" + raw, raw, out launchedName);
+                if (!BrowserDiscovery.OpenUrl("https://" + raw).Success) return false;
+                launchedName = raw;
+                return true;
             }
             return false;
         }
 
         try
         {
-            if (best.IsAppId)
+            if (!TryLaunchEntry(best))
             {
-                var psi = new ProcessStartInfo("explorer.exe", $"shell:AppsFolder\\{best.LaunchTarget}")
-                {
-                    UseShellExecute = false,
-                    CreateNoWindow = true,
-                };
-                Process.Start(psi);
+                return false;
+            }
+            _lastLaunchedNormalized = best.Normalized;
+            RememberBrowserEntry(best);
+            launchedName = best.Name;
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Opens an app or URL: focuses an already-running matching window first,
+    /// otherwise launches it. Returns immediately after activation/spawn.
+    /// </summary>
+    public static bool TryOpenOrFocus(string query, out string displayName, out bool focusedExisting)
+    {
+        displayName = string.Empty;
+        focusedExisting = false;
+        var raw = (query ?? string.Empty).Trim().Trim('"', '\'').Trim();
+        if (raw.Length == 0) return false;
+
+        if (raw.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+            raw.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+        {
+            if (!BrowserUrlPolicy.TryNormalizeHttpUrl(raw, out var safeUrl)) return false;
+            if (!BrowserDiscovery.OpenUrl(safeUrl).Success) return false;
+            displayName = safeUrl;
+            return true;
+        }
+        if (File.Exists(raw) || Directory.Exists(raw))
+        {
+            return OpenShell(raw, Path.GetFileNameWithoutExtension(raw), out displayName);
+        }
+
+        var cleaned = NormalizeQuery(raw);
+        var normalizedQuery = Normalize(cleaned);
+        if (normalizedQuery.Length == 0) return false;
+
+        EnsureIndex(normalizedQuery);
+        var best = FindBest(normalizedQuery, out var bestScore);
+        if (best == null || bestScore <= 0)
+        {
+            RefreshOnMiss();
+            best = FindBest(normalizedQuery, out bestScore);
+        }
+        if (best == null || bestScore <= 0)
+        {
+            if (LooksLikeDomain(raw))
+            {
+                if (!BrowserDiscovery.OpenUrl("https://" + raw).Success) return false;
+                displayName = raw;
+                return true;
+            }
+            return false;
+        }
+
+        try
+        {
+            if (WindowFocus.TryFocus(best.Name, out var title))
+            {
+                _lastLaunchedNormalized = best.Normalized;
+                displayName = title.Length > 0 ? title : best.Name;
+                focusedExisting = true;
+                RememberBrowserEntry(best);
+                return true;
+            }
+            if (!string.Equals(best.Name, raw, StringComparison.OrdinalIgnoreCase) &&
+                WindowFocus.TryFocus(raw, out title))
+            {
+                _lastLaunchedNormalized = best.Normalized;
+                displayName = title.Length > 0 ? title : best.Name;
+                focusedExisting = true;
+                RememberBrowserEntry(best);
+                return true;
+            }
+        }
+        catch
+        {
+            // Focus is best effort; launching still works.
+        }
+
+        try
+        {
+            if (!TryLaunchEntry(best)) return false;
+            _lastLaunchedNormalized = best.Normalized;
+            displayName = best.Name;
+            RememberBrowserEntry(best);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static void RememberBrowserEntry(AppEntry entry)
+    {
+        if (entry.IsAppId) return;
+        try
+        {
+            lock (entry) { ResolveShortcutLocked(entry); }
+            if (!string.IsNullOrWhiteSpace(entry.TargetExe))
+            {
+                BrowserDiscovery.RememberOpenedExecutable(entry.TargetExe);
+            }
+        }
+        catch { }
+    }
+
+    private static AppEntry? FindBest(string normalizedQuery, out int bestScore)
+    {
+        bestScore = 0;
+        AppEntry? best = null;
+
+        AppEntry[] snapshot;
+        lock (Gate)
+        {
+            if (ExactIndex.TryGetValue(normalizedQuery, out var exact))
+            {
+                snapshot = new[] { exact };
             }
             else
             {
-                Process.Start(new ProcessStartInfo(best.LaunchTarget) { UseShellExecute = true });
+                var compactQuery = Compact(normalizedQuery);
+                if (compactQuery.Length > 0 && CompactIndex.TryGetValue(compactQuery, out var compact))
+                {
+                    snapshot = new[] { compact };
+                }
+                else
+                {
+                    snapshot = CollectCandidatesLocked(normalizedQuery);
+                }
             }
-            launchedName = best.Name;
+        }
+
+        var lastLaunched = _lastLaunchedNormalized;
+        foreach (var entry in snapshot)
+        {
+            var score = MatchScoreNormalized(entry.Normalized, normalizedQuery);
+            if (score > 0 && entry.Normalized == lastLaunched) score = Math.Min(100, score + 12);
+            if (score > bestScore ||
+                (score == bestScore && score > 0 && best != null && entry.Name.Length < best.Name.Length))
+            {
+                bestScore = score;
+                best = entry;
+            }
+        }
+        return best;
+    }
+
+    /// <summary>
+    /// O(1)-ish candidate collection for common queries: normalized tokens and
+    /// the leading 3-character bucket narrow the scan; only truly unknown
+    /// queries fall back to scoring the full index.
+    /// </summary>
+    private static AppEntry[] CollectCandidatesLocked(string normalizedQuery)
+    {
+        if (Entries.Count == 0) return Array.Empty<AppEntry>();
+        var seen = new HashSet<AppEntry>(ReferenceEqualityComparer.Instance);
+        var candidates = new List<AppEntry>();
+
+        void Add(AppEntry entry)
+        {
+            if (seen.Add(entry)) candidates.Add(entry);
+        }
+
+        if (ExactIndex.TryGetValue(normalizedQuery, out var exact)) Add(exact);
+        var compactQuery = Compact(normalizedQuery);
+        if (compactQuery.Length > 0 && CompactIndex.TryGetValue(compactQuery, out var compactEntry)) Add(compactEntry);
+        if (normalizedQuery.Length >= 3 && PrefixIndex.TryGetValue(normalizedQuery.Substring(0, 3), out var prefixBucket))
+        {
+            foreach (var entry in prefixBucket) Add(entry);
+        }
+        foreach (var token in normalizedQuery.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (TokenIndex.TryGetValue(token, out var tokenBucket))
+            {
+                foreach (var entry in tokenBucket) Add(entry);
+            }
+        }
+
+        if (candidates.Count == 0) return Entries.ToArray();
+        return candidates.ToArray();
+    }
+
+    private static string Compact(string normalized) => normalized.Replace(" ", "", StringComparison.Ordinal);
+
+    private static void ResolveTopShortcuts(int max)
+    {
+        AppEntry[] snapshot;
+        lock (Gate)
+        {
+            snapshot = Entries
+                .Where(e => !e.IsAppId)
+                .OrderBy(e => TopAppPriority(e.Normalized))
+                .ThenBy(e => e.Name.Length)
+                .Take(Math.Max(1, max))
+                .ToArray();
+        }
+        foreach (var entry in snapshot)
+        {
+            try { lock (entry) { ResolveShortcutLocked(entry); } }
+            catch { }
+        }
+    }
+
+    private static int TopAppPriority(string normalized)
+    {
+        string[] hot =
+        {
+            "chrome", "google chrome", "edge", "microsoft edge", "brave", "brave browser",
+            "firefox", "mozilla firefox", "notepad", "calculator", "spotify", "discord",
+            "slack", "visual studio code", "code", "word", "excel", "terminal",
+            "windows terminal", "command prompt", "file explorer", "settings",
+        };
+        for (var i = 0; i < hot.Length; i++)
+        {
+            if (normalized == hot[i] || normalized.StartsWith(hot[i] + " ", StringComparison.Ordinal))
+            {
+                return i;
+            }
+        }
+        return hot.Length;
+    }
+
+    private static bool TryLaunchEntry(AppEntry entry)
+    {
+        if (entry.IsAppId)
+        {
+            return TryActivateUwp(entry.LaunchTarget);
+        }
+
+        bool resolved;
+        lock (entry)
+        {
+            resolved = ResolveShortcutLocked(entry);
+        }
+
+        if (resolved && File.Exists(entry.TargetExe))
+        {
+            try
+            {
+                var workDir = Directory.Exists(entry.WorkingDirectory)
+                    ? entry.WorkingDirectory
+                    : Path.GetDirectoryName(entry.TargetExe) ?? "";
+                var psi = new ProcessStartInfo(entry.TargetExe)
+                {
+                    UseShellExecute = false,
+                    WorkingDirectory = workDir,
+                };
+                if (!string.IsNullOrEmpty(entry.Arguments)) psi.Arguments = entry.Arguments;
+                Process.Start(psi);
+                return true;
+            }
+            catch
+            {
+                // Elevated or special target: let the shell handle the shortcut.
+            }
+        }
+
+        Process.Start(new ProcessStartInfo(entry.LaunchTarget) { UseShellExecute = true });
+        return true;
+    }
+
+    private static void ResolveAllShortcuts()
+    {
+        AppEntry[] snapshot;
+        lock (Gate) { snapshot = Entries.ToArray(); }
+        foreach (var entry in snapshot)
+        {
+            if (entry.IsAppId) continue;
+            try
+            {
+                lock (entry) { ResolveShortcutLocked(entry); }
+            }
+            catch { }
+        }
+    }
+
+    private static bool ResolveShortcutLocked(AppEntry entry)
+    {
+        if (entry.ResolveTried) return !string.IsNullOrEmpty(entry.TargetExe);
+        entry.ResolveTried = true;
+        try
+        {
+            var shellType = Type.GetTypeFromProgID("WScript.Shell");
+            if (shellType == null) return false;
+            var shell = Activator.CreateInstance(shellType);
+            if (shell == null) return false;
+            var shortcut = shellType.InvokeMember(
+                "CreateShortcut",
+                System.Reflection.BindingFlags.InvokeMethod,
+                null,
+                shell,
+                new object[] { entry.LaunchTarget });
+            if (shortcut == null) return false;
+
+            var shortcutType = shortcut.GetType();
+            entry.TargetExe = (shortcutType.InvokeMember("TargetPath", System.Reflection.BindingFlags.GetProperty, null, shortcut, null) as string ?? "").Trim();
+            entry.Arguments = (shortcutType.InvokeMember("Arguments", System.Reflection.BindingFlags.GetProperty, null, shortcut, null) as string ?? "").Trim();
+            entry.WorkingDirectory = (shortcutType.InvokeMember("WorkingDirectory", System.Reflection.BindingFlags.GetProperty, null, shortcut, null) as string ?? "").Trim();
+            return !string.IsNullOrEmpty(entry.TargetExe);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    [ComImport, Guid("2e941141-7f97-4756-ba1d-9decde894a3d"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IApplicationActivationManager
+    {
+        [PreserveSig]
+        int ActivateApplication(
+            [MarshalAs(UnmanagedType.LPWStr)] string appUserModelId,
+            [MarshalAs(UnmanagedType.LPWStr)] string? arguments,
+            int options,
+            out uint processId);
+    }
+
+    private static bool TryActivateUwp(string appId)
+    {
+        try
+        {
+            var type = Type.GetTypeFromCLSID(new Guid("45BA127D-10A8-46EA-8AB7-56EA9078943C"));
+            if (type != null)
+            {
+                var manager = Activator.CreateInstance(type) as IApplicationActivationManager;
+                if (manager != null && manager.ActivateApplication(appId, null, 0, out _) == 0)
+                {
+                    return true;
+                }
+            }
+        }
+        catch
+        {
+            // Fall back to the AppsFolder shell route below.
+        }
+
+        try
+        {
+            var psi = new ProcessStartInfo("explorer.exe", $"shell:AppsFolder\\{appId}")
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            };
+            Process.Start(psi);
             return true;
         }
         catch
@@ -136,19 +511,58 @@ internal static class AppIndex
         }
     }
 
-    private static void EnsureIndex()
+    private static void EnsureIndex(string? normalizedQuery = null)
     {
         if (!_started) Prewarm();
 
         Task? warm;
-        lock (Gate) { warm = _warmTask; }
-        if (warm != null && !warm.IsCompleted)
+        var alreadyIndexed = false;
+        lock (Gate)
         {
-            try { warm.Wait(1200); } catch { }
+            warm = _warmTask;
+            if (!string.IsNullOrEmpty(normalizedQuery))
+            {
+                alreadyIndexed = HasFastCandidateLocked(normalizedQuery!);
+            }
+        }
+        if (warm != null && !warm.IsCompleted && !alreadyIndexed)
+        {
+            try { warm.Wait(600); } catch { }
         }
     }
 
-    private static void ScanShortcuts()
+    private static bool HasFastCandidateLocked(string normalizedQuery)
+    {
+        if (ExactIndex.ContainsKey(normalizedQuery)) return true;
+        var compact = Compact(normalizedQuery);
+        if (compact.Length > 0 && CompactIndex.ContainsKey(compact)) return true;
+        if (normalizedQuery.Length >= 3 &&
+            PrefixIndex.TryGetValue(normalizedQuery.Substring(0, 3), out var prefix) &&
+            prefix.Count > 0)
+        {
+            return true;
+        }
+        foreach (var token in normalizedQuery.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (TokenIndex.TryGetValue(token, out var bucket) && bucket.Count > 0) return true;
+        }
+        return false;
+    }
+
+    private static void RefreshOnMiss()
+    {
+        // Start Menu shortcuts are fast to re-scan; store apps come from
+        // Get-StartApps, which is throttled so a miss never stalls on spawns.
+        try { ScanShortcuts(); } catch { }
+        var now = Environment.TickCount64;
+        var last = Interlocked.Read(ref _lastStartAppsTick);
+        if (now - last > 15000)
+        {
+            try { AddStartApps(1200); } catch { }
+        }
+    }
+
+    private static List<string> StartMenuProgramsDirs()
     {
         var dirs = new List<string>();
         try
@@ -163,8 +577,58 @@ internal static class AppIndex
             if (!string.IsNullOrEmpty(user)) dirs.Add(Path.Combine(user, "Programs"));
         }
         catch { }
+        return dirs;
+    }
 
-        foreach (var dir in dirs)
+    private static void StartWatchers()
+    {
+        lock (Gate)
+        {
+            if (Watchers.Count > 0) return;
+            foreach (var dir in StartMenuProgramsDirs())
+            {
+                if (!Directory.Exists(dir)) continue;
+                try
+                {
+                    var watcher = new FileSystemWatcher(dir, "*.lnk")
+                    {
+                        IncludeSubdirectories = true,
+                        NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite | NotifyFilters.CreationTime,
+                        EnableRaisingEvents = true,
+                    };
+                    watcher.Created += (_, _) => ScheduleRefresh();
+                    watcher.Renamed += (_, _) => ScheduleRefresh();
+                    watcher.Changed += (_, _) => ScheduleRefresh();
+                    Watchers.Add(watcher);
+                }
+                catch
+                {
+                    // A watched folder we cannot open simply relies on misses.
+                }
+            }
+        }
+    }
+
+    private static void ScheduleRefresh()
+    {
+        if (Interlocked.Exchange(ref _refreshScheduled, 1) == 1) return;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(700);
+                try { ScanShortcuts(); } catch { }
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _refreshScheduled, 0);
+            }
+        });
+    }
+
+    private static void ScanShortcuts()
+    {
+        foreach (var dir in StartMenuProgramsDirs())
         {
             if (!Directory.Exists(dir)) continue;
             IEnumerable<string> files;
@@ -191,8 +655,9 @@ internal static class AppIndex
         }
     }
 
-    private static void AddStartApps()
+    private static void AddStartApps(int timeoutMs = 12000)
     {
+        Interlocked.Exchange(ref _lastStartAppsTick, Environment.TickCount64);
         var psi = new ProcessStartInfo
         {
             FileName = "powershell.exe",
@@ -208,7 +673,7 @@ internal static class AppIndex
 
         var stdout = proc.StandardOutput.ReadToEndAsync();
         var stderr = proc.StandardError.ReadToEndAsync();
-        if (!proc.WaitForExit(12000))
+        if (!proc.WaitForExit(timeoutMs))
         {
             try { proc.Kill(true); } catch { }
             return;
@@ -251,8 +716,51 @@ internal static class AppIndex
         lock (Gate)
         {
             if (!SeenNames.Add(key)) return;
+            entry.Normalized = key;
             Entries.Add(entry);
+            ExactIndex[key] = entry;
+            var compact = Compact(key);
+            if (compact.Length > 0 && !CompactIndex.ContainsKey(compact))
+            {
+                CompactIndex[compact] = entry;
+            }
+            if (key.Length >= 3)
+            {
+                var prefix = key.Substring(0, 3);
+                if (!PrefixIndex.TryGetValue(prefix, out var prefixBucket))
+                {
+                    prefixBucket = new List<AppEntry>();
+                    PrefixIndex[prefix] = prefixBucket;
+                }
+                prefixBucket.Add(entry);
+            }
+            foreach (var token in key.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+            {
+                if (!TokenIndex.TryGetValue(token, out var tokenBucket))
+                {
+                    tokenBucket = new List<AppEntry>();
+                    TokenIndex[token] = tokenBucket;
+                }
+                tokenBucket.Add(entry);
+            }
         }
+    }
+
+    internal static AppEntry? FindBestForTest(string query, out int bestScore)
+    {
+        var cleaned = NormalizeQuery(query ?? string.Empty);
+        var normalized = Normalize(cleaned);
+        if (normalized.Length == 0)
+        {
+            bestScore = 0;
+            return null;
+        }
+        return FindBest(normalized, out bestScore);
+    }
+
+    internal static void AddEntryForTest(string name, string launchTarget = "test.exe")
+    {
+        AddEntry(new AppEntry { Name = name, LaunchTarget = launchTarget, IsAppId = false });
     }
 
     private static string NormalizeQuery(string raw)
@@ -293,10 +801,34 @@ internal static class AppIndex
     }
 
     /// <summary>Ranks how well an app name matches a query; 0 means no match.</summary>
-    public static int MatchScore(string appName, string query)
+    public static int MatchScore(string appName, string query) =>
+        MatchScoreNormalized(Normalize(appName), Normalize(query));
+
+    /// <summary>
+    /// Best match score for a spoken query without launching anything. Used by
+    /// the live voice session to fire "open &lt;app&gt;" as soon as the spoken
+    /// target resolves to an indexed app.
+    /// </summary>
+    public static int BestMatchScore(string? query)
     {
-        var name = Normalize(appName);
-        var q = Normalize(query);
+        var cleaned = NormalizeQuery(query ?? string.Empty);
+        var q = Normalize(cleaned);
+        if (q.Length == 0) return 0;
+        EnsureIndex(q);
+        AppEntry[] snapshot;
+        lock (Gate) { snapshot = CollectCandidatesLocked(q); }
+        var best = 0;
+        foreach (var entry in snapshot)
+        {
+            var score = MatchScoreNormalized(entry.Normalized, q);
+            if (score > best) best = score;
+        }
+        return best;
+    }
+
+    /// <summary>Same scoring for already-normalized strings (hot path).</summary>
+    internal static int MatchScoreNormalized(string name, string q)
+    {
         if (name.Length == 0 || q.Length == 0) return 0;
 
         if (name == q) return 100;

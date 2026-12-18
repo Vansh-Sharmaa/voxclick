@@ -2,7 +2,6 @@ using System;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Media;
 
 namespace Freefall.Windows.UI;
 
@@ -12,8 +11,8 @@ namespace Freefall.Windows.UI;
 /// </summary>
 public sealed partial class ConfirmWindow : Window
 {
-    private const int WindowWidth = 460;
-    private const int WindowHeight = 340;
+    private const int WindowWidth = 480;
+    private const int WindowHeightDip = 360;
 
     private readonly AppState _state;
     private readonly string _confirmId;
@@ -29,75 +28,79 @@ public sealed partial class ConfirmWindow : Window
         _confirmId = confirmId;
         _remaining = countdownSeconds;
 
-        Title = "VoxClick needs your permission";
-        SystemBackdrop = new MicaBackdrop();
-        this.SetSize(WindowWidth, WindowHeight);
+        UiKit.ConfigureWindow(
+            this,
+            "VoxClick needs your permission",
+            WindowWidth,
+            WindowHeightDip,
+            resizable: false,
+            center: true,
+            mica: false,
+            extendContentIntoTitleBar: false);
 
-        _countdownText = new TextBlock
-        {
-            FontSize = 12,
-            Foreground = new SolidColorBrush(Microsoft.UI.Colors.Gray)
-        };
+        _countdownText = UiKit.Text(string.Empty, UiTextStyle.Caption, wrap: true);
+        _countdownText.VerticalAlignment = VerticalAlignment.Center;
 
-        _denyButton = new Button
-        {
-            Content = "Deny",
-            Padding = new Thickness(24, 10, 24, 10),
-            MinWidth = 120
-        };
-        _denyButton.Click += (_, _) => Answer(false, close: true);
-
-        var allowButton = new Button
-        {
-            Content = "Allow",
-            Padding = new Thickness(24, 10, 24, 10),
-            MinWidth = 120,
-            Background = (SolidColorBrush)Application.Current.Resources["FreefallPrimaryBrush"],
-            Foreground = new SolidColorBrush(Microsoft.UI.Colors.White)
-        };
-        allowButton.Click += (_, _) => Answer(true, close: true);
+        _denyButton = UiKit.SecondaryButton("Deny", () => Answer(false, close: true));
+        _denyButton.MinWidth = 104;
+        var allowButton = UiKit.PrimaryButton("Allow", () => Answer(true, close: true));
+        allowButton.MinWidth = 104;
 
         var buttons = new StackPanel
         {
             Orientation = Orientation.Horizontal,
             HorizontalAlignment = HorizontalAlignment.Right,
-            Spacing = 12,
-            Margin = new Thickness(0, 16, 0, 0)
+            Spacing = UiTokens.Space2,
+            VerticalAlignment = VerticalAlignment.Center,
         };
         buttons.Children.Add(_denyButton);
         buttons.Children.Add(allowButton);
 
-        var stack = new StackPanel { Spacing = 12, Margin = new Thickness(24) };
-        stack.Children.Add(new TextBlock
+        var footer = new Grid
         {
-            Text = "VoxClick wants to:",
-            FontSize = 13,
-            Foreground = new SolidColorBrush(Microsoft.UI.Colors.Gray)
-        });
-        stack.Children.Add(new TextBlock
-        {
-            Text = summary,
-            FontSize = 16,
-            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
-            TextWrapping = TextWrapping.Wrap
-        });
-        stack.Children.Add(_countdownText);
-        stack.Children.Add(buttons);
+            ColumnSpacing = UiTokens.Space3,
+            ColumnDefinitions =
+            {
+                new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) },
+                new ColumnDefinition { Width = GridLength.Auto },
+            },
+        };
+        Grid.SetColumn(_countdownText, 0);
+        Grid.SetColumn(buttons, 1);
+        footer.Children.Add(_countdownText);
+        footer.Children.Add(buttons);
 
-        Content = stack;
+        var body = new StackPanel { Spacing = UiTokens.Space2 };
+        body.Children.Add(UiKit.Text("Permission needed", UiTextStyle.Caption));
+        body.Children.Add(UiKit.Text("VoxClick wants to:", UiTextStyle.BodyStrong));
+        body.Children.Add(UiKit.Text(summary, UiTextStyle.Section, wrap: true));
+
+        var layout = new Grid
+        {
+            RowSpacing = UiTokens.Space4,
+            RowDefinitions =
+            {
+                new RowDefinition { Height = GridLength.Auto },
+                new RowDefinition { Height = new GridLength(1, GridUnitType.Star) },
+                new RowDefinition { Height = GridLength.Auto },
+            },
+        };
+        var badge = UiKit.IconBadge(AppIconKind.Lock, 42, accent: true);
+        Grid.SetRow(badge, 0);
+        Grid.SetRow(body, 1);
+        Grid.SetRow(footer, 2);
+        layout.Children.Add(badge);
+        layout.Children.Add(body);
+        layout.Children.Add(footer);
+
+        var root = UiKit.Root(layout, new Thickness(24, 22, 24, 22));
+        UiKit.ApplyControlResources(root);
+        Content = root;
 
         Closed += (_, _) => Answer(false, close: false);
 
         // Deny is what a stray Enter or Space would press.
         Activated += (_, _) => _denyButton.Focus(FocusState.Programmatic);
-
-        var bounds = Microsoft.UI.Windowing.DisplayArea.Primary?.WorkArea
-            ?? new global::Windows.Graphics.RectInt32(0, 0, 1920, 1080);
-        AppWindow.MoveAndResize(new global::Windows.Graphics.RectInt32(
-            (bounds.Width - WindowWidth) / 2,
-            (bounds.Height - WindowHeight) / 2,
-            WindowWidth,
-            WindowHeight));
 
         StartCountdown();
     }

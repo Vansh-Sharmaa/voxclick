@@ -59,7 +59,7 @@ engine, `freefall-windows.exe --serve`, which the GUI starts and talks to.
 ## Features
 
 ### System Tray
-- Orange dot when active (listening/thinking/working)
+- Monochrome tray mark that inverts for light/dark taskbars and reflects idle/active/error states
 - Tooltip shows what's being shared and to whom
 - Left-click: open command box
 - Right-click: context menu (Open, Settings, Quit)

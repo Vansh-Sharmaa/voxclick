@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading.Tasks;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
@@ -12,28 +13,38 @@ namespace Freefall.Windows.UI;
 
 public sealed partial class CommandBoxWindow : Window
 {
-    private const int WindowWidth = 640;
-    private const int WindowHeight = 320;
+    private const int WindowWidth = 720;
+    private const int WindowHeight = 560;
+
+    private static readonly (InputMode Mode, string Label)[] ModeOptions =
+    {
+        (InputMode.DryRun, "Dry run"),
+        (InputMode.Background, "Background"),
+        (InputMode.Drive, "Drive"),
+        (InputMode.Guide, "Guide"),
+    };
+
+    private static readonly string[] ExampleCommands =
+    {
+        "Summarize what's on my screen",
+        "Open Notepad and type hello",
+        "Click the first search result",
+    };
 
     private readonly AppState _state;
     private TextBox _inputBox = null!;
     private Button _sendButton = null!;
-    private ComboBox _modeSelector = null!;
-
-    private static readonly Dictionary<string, InputMode> Modes = new()
-    {
-        ["Dry-run"] = InputMode.DryRun,
-        ["Background"] = InputMode.Background,
-        ["Drive"] = InputMode.Drive,
-        ["Guide"] = InputMode.Guide
-    };
-    private Border _buddyIndicator = null!;
+    private Button _micButton = null!;
+    private Grid? _dragRegion;
+    private Ellipse _buddyIndicator = null!;
     private TextBlock _buddyText = null!;
     private StackPanel _recentTasks = null!;
-    private Grid _mainGrid = null!;
-    private TextBlock _contextText = null!;
-    private Button _clearContextButton = null!;
+    private StackPanel _contextHost = null!;
+    private TextBlock _modeHint = null!;
     private Button _approvalChip = null!;
+    private Ellipse _connectionDot = null!;
+    private readonly Dictionary<InputMode, Button> _modeButtons = new();
+    private EventHandler<AppTheme>? _themeHandler;
 
     public CommandBoxWindow(AppState state)
     {
@@ -41,359 +52,497 @@ public sealed partial class CommandBoxWindow : Window
         InitializeComponent();
         SetupWindow();
         BindEvents();
+        HookThemeChanges();
         UpdateUI();
     }
 
     private void InitializeComponent()
     {
         Title = "VoxClick";
-        SystemBackdrop = new MicaBackdrop();
-        
-        this.SetSize(WindowWidth, WindowHeight);
+        SystemBackdrop = null;
+        _modeButtons.Clear();
 
-        _mainGrid = new Grid
+        var mainGrid = new Grid
         {
-            Background = new SolidColorBrush(Microsoft.UI.ColorHelper.FromArgb(255, 17, 19, 24)),
-            Padding = new Thickness(14, 34, 14, 14),
+            Padding = new Thickness(20, 4, 20, 14),
             RowDefinitions =
             {
                 new RowDefinition { Height = GridLength.Auto },
+                new RowDefinition { Height = GridLength.Auto },
                 new RowDefinition { Height = new GridLength(1, GridUnitType.Star) },
-                new RowDefinition { Height = GridLength.Auto }
-            }
+                new RowDefinition { Height = GridLength.Auto },
+            },
         };
 
-        // Floating pill bar
-        var pillBorder = new Border
+        // ---- Header (custom title bar) --------------------------------
+        var header = new Grid
         {
-            CornerRadius = new CornerRadius(16),
-            Background = new SolidColorBrush(Microsoft.UI.ColorHelper.FromArgb(255, 17, 19, 24)),
-            BorderBrush = new SolidColorBrush(Microsoft.UI.ColorHelper.FromArgb(255, 42, 47, 58)),
-            BorderThickness = new Thickness(1),
-            Padding = new Thickness(14, 10, 12, 10),
-            Margin = new Thickness(0, 0, 0, 10)
+            Height = 44,
+            ColumnSpacing = 8,
+            ColumnDefinitions =
+            {
+                new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) },
+                new ColumnDefinition { Width = GridLength.Auto },
+            },
         };
 
-        var pillGrid = new Grid
+        var dragRegion = new Grid
         {
+            Height = 44,
             ColumnSpacing = 10,
+            Background = ResolveBrush("Transparent"),
+            VerticalAlignment = VerticalAlignment.Center,
             ColumnDefinitions =
             {
                 new ColumnDefinition { Width = GridLength.Auto },
+                new ColumnDefinition { Width = GridLength.Auto },
                 new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) },
-                new ColumnDefinition { Width = GridLength.Auto },
-                new ColumnDefinition { Width = GridLength.Auto },
-                new ColumnDefinition { Width = GridLength.Auto },
-                new ColumnDefinition { Width = GridLength.Auto },
-                new ColumnDefinition { Width = GridLength.Auto },
-                new ColumnDefinition { Width = GridLength.Auto }
-            }
+            },
         };
 
-        // Left: App icon badge
-        var appBadge = new Border
+        var markBadge = new Border
         {
-            Width = 34,
-            Height = 34,
-            CornerRadius = new CornerRadius(10),
-            Background = new SolidColorBrush(Microsoft.UI.ColorHelper.FromArgb(255, 37, 99, 235)),
+            Width = 28,
+            Height = 28,
+            CornerRadius = new CornerRadius(9),
+            Background = UiKit.Brush("AppAccentBrush"),
             VerticalAlignment = VerticalAlignment.Center,
-            Child = new FontIcon
-            {
-                Glyph = "\uE945",
-                FontSize = 16,
-                Foreground = new SolidColorBrush(Microsoft.UI.Colors.White)
-            }
+            Child = AppIcons.Create(AppIconKind.Mark, 16, UiKit.Brush("AppAccentTextBrush")),
         };
-        Grid.SetColumn(appBadge, 0);
-        pillGrid.Children.Add(appBadge);
+        Grid.SetColumn(markBadge, 0);
+        dragRegion.Children.Add(markBadge);
 
-        // Center: Input + status subtitle
-        _inputBox = new TextBox
-        {
-            PlaceholderText = "Ask VoxClick...",
-            FontSize = 15,
-            BorderThickness = new Thickness(0),
-            Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
-            Padding = new Thickness(0, 2, 0, 2)
-        };
-        _inputBox.PreviewKeyDown += InputBox_KeyDown;
-        StartWakeWordListener();
+        var appTitle = UiKit.Text("VoxClick", UiTextStyle.CardTitle);
+        appTitle.VerticalAlignment = VerticalAlignment.Center;
+        Grid.SetColumn(appTitle, 1);
+        dragRegion.Children.Add(appTitle);
 
-        _buddyIndicator = new Border
+        _buddyIndicator = new Ellipse
         {
-            Width = 8,
-            Height = 8,
-            CornerRadius = new CornerRadius(4),
-            Background = new SolidColorBrush(Microsoft.UI.ColorHelper.FromArgb(255, 16, 185, 129)),
-            VerticalAlignment = VerticalAlignment.Center
+            Width = 7,
+            Height = 7,
+            Fill = UiKit.Brush("AppTextMutedBrush"),
+            VerticalAlignment = VerticalAlignment.Center,
         };
-        _buddyText = new TextBlock
-        {
-            Text = "Google Gemini · gemini-4-live",
-            FontSize = 11,
-            Opacity = 0.7,
-            VerticalAlignment = VerticalAlignment.Center
-        };
+        _buddyText = UiKit.Text("Ready", UiTextStyle.Meta);
+        _buddyText.VerticalAlignment = VerticalAlignment.Center;
+        _buddyText.MaxWidth = 360;
         var statusLine = new StackPanel
         {
             Orientation = Orientation.Horizontal,
             Spacing = 6,
-            Children = { _buddyIndicator, _buddyText }
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(6, 0, 0, 0),
+            Children = { _buddyIndicator, _buddyText },
         };
+        Grid.SetColumn(statusLine, 2);
+        dragRegion.Children.Add(statusLine);
 
-        var centerStack = new StackPanel
+        _dragRegion = dragRegion;
+        Grid.SetColumn(dragRegion, 0);
+        header.Children.Add(dragRegion);
+
+        var settingsButton = UiKit.IconButton(AppIconKind.Settings, "Settings", OpenSettings, 32);
+        settingsButton.Margin = new Thickness(0, 0, 140, 0);
+        Grid.SetColumn(settingsButton, 1);
+        header.Children.Add(settingsButton);
+
+        Grid.SetRow(header, 0);
+        mainGrid.Children.Add(header);
+
+        // ---- Composer card --------------------------------------------
+        _inputBox = new TextBox
         {
+            PlaceholderText = "Ask VoxClick...",
+            FontSize = 16,
+            FontFamily = new FontFamily(UiTokens.FontTextFamily),
+            Foreground = UiKit.Brush("AppTextPrimaryBrush"),
+            Background = ResolveBrush("Transparent"),
+            BorderThickness = new Thickness(0),
+            Padding = new Thickness(2, 4, 2, 4),
+            MinHeight = 36,
+            AcceptsReturn = false,
+            IsSpellCheckEnabled = false,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        ApplyTextBoxResources(_inputBox);
+        _inputBox.PreviewKeyDown += InputBox_KeyDown;
+
+        var segmentPanel = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
             Spacing = 2,
+        };
+        foreach (var option in ModeOptions)
+        {
+            var label = new TextBlock
+            {
+                Text = option.Label,
+                FontFamily = new FontFamily(UiTokens.FontTextFamily),
+                FontSize = UiTokens.FontMeta,
+                VerticalAlignment = VerticalAlignment.Center,
+                HorizontalAlignment = HorizontalAlignment.Center,
+            };
+            var mode = option.Mode;
+            var button = new Button
+            {
+                Content = label,
+                MinWidth = 82,
+                MinHeight = 28,
+                Padding = new Thickness(10, 4, 10, 4),
+                CornerRadius = new CornerRadius(7),
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            button.Click += (_, _) =>
+            {
+                _state.SelectMode(mode);
+                UpdateUI();
+            };
+            _modeButtons[mode] = button;
+            segmentPanel.Children.Add(button);
+        }
+        var segmentBorder = new Border
+        {
+            Background = UiKit.Brush("AppSurfaceSunkenBrush"),
+            BorderBrush = UiKit.Brush("AppBorderSubtleBrush"),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(10),
+            Padding = new Thickness(3),
+            HorizontalAlignment = HorizontalAlignment.Left,
+            Child = segmentPanel,
+        };
+
+        _modeHint = UiKit.Text("Takes over the mouse and keyboard to finish the task.", UiTextStyle.Caption, wrap: true);
+
+        _contextHost = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 6,
             VerticalAlignment = VerticalAlignment.Center,
-            Children = { _inputBox, statusLine }
         };
-        Grid.SetColumn(centerStack, 1);
-        pillGrid.Children.Add(centerStack);
 
-        // Mode selector
-        _modeSelector = new ComboBox
-        {
-            ItemsSource = Modes.Keys.ToList(),
-            SelectedItem = "Drive",
-            FontSize = 12,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        _modeSelector.SelectionChanged += ModeSelector_SelectionChanged;
-        Grid.SetColumn(_modeSelector, 2);
-        pillGrid.Children.Add(_modeSelector);
+        var regionButton = UiKit.IconButton(
+            AppIconKind.Region,
+            "Select a screen region for the next request",
+            PickRegion,
+            32);
+        var referenceButton = UiKit.IconButton(
+            AppIconKind.Image,
+            "Attach a reference image to the next request",
+            () => _ = PickReferenceAsync(),
+            32);
 
-        // Region picker: select a crop of the screen for the next request
-        var regionButton = new Button
+        _micButton = new Button
         {
-            Content = new FontIcon { Glyph = "\uE123", FontSize = 15 },
-            Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
-            BorderThickness = new Thickness(0),
-            Padding = new Thickness(8),
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        ToolTipService.SetToolTip(regionButton, "Select a screen region for the next request");
-        regionButton.Click += (_, _) => PickRegion();
-        Grid.SetColumn(regionButton, 3);
-        pillGrid.Children.Add(regionButton);
-
-        // Reference image: attach a picture for the next request
-        var referenceButton = new Button
-        {
-            Content = new FontIcon { Glyph = "\uE8B9", FontSize = 15 },
-            Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
-            BorderThickness = new Thickness(0),
-            Padding = new Thickness(8),
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        ToolTipService.SetToolTip(referenceButton, "Attach a reference image to the next request");
-        referenceButton.Click += async (_, _) => await PickReferenceAsync();
-        Grid.SetColumn(referenceButton, 4);
-        pillGrid.Children.Add(referenceButton);
-
-        // Settings icon button (toggles inline settings inside the same window)
-        var settingsButton = new Button
-        {
-            Content = new FontIcon { Glyph = "\uE713", FontSize = 15 },
-            Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
-            BorderThickness = new Thickness(0),
-            Padding = new Thickness(8),
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        ToolTipService.SetToolTip(settingsButton, "Settings");
-        Grid.SetColumn(settingsButton, 5);
-        pillGrid.Children.Add(settingsButton);
-
-        // Blue circular Mic button
-        var micButton = new Button
-        {
-            Width = 38,
-            Height = 38,
-            CornerRadius = new CornerRadius(19),
+            Width = 40,
+            Height = 40,
+            MinWidth = 40,
+            MinHeight = 40,
+            CornerRadius = new CornerRadius(20),
             Padding = new Thickness(0),
-            Background = new SolidColorBrush(Microsoft.UI.ColorHelper.FromArgb(255, 37, 99, 235)),
-            Foreground = new SolidColorBrush(Microsoft.UI.Colors.White),
-            BorderThickness = new Thickness(0),
             VerticalAlignment = VerticalAlignment.Center,
-            Content = new FontIcon { Glyph = "\uE720", FontSize = 16 }
+            Content = AppIcons.Create(AppIconKind.Mic, 18, UiKit.Brush("AppAccentTextBrush")),
         };
-        ToolTipService.SetToolTip(micButton, "Voice (Ctrl+Space)");
-        micButton.Click += (s, e) => StartLocalVoice();
-        Grid.SetColumn(micButton, 6);
-        pillGrid.Children.Add(micButton);
+        StyleButton(
+            _micButton,
+            "AppAccentBrush", "AppAccentHoverBrush", "AppAccentPressedBrush",
+            "AppAccentTextBrush", "AppAccentTextBrush",
+            "Transparent", "Transparent", "Transparent",
+            bordered: false);
+        ToolTipService.SetToolTip(_micButton, $"Voice ({_state.Companion.Talk.Display})");
+        _micButton.Click += (_, _) => StartLocalVoice();
 
-        // Send button
-        _sendButton = new Button
-        {
-            Content = new FontIcon { Glyph = "\uE724", FontSize = 14 },
-            Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
-            BorderThickness = new Thickness(0),
-            Padding = new Thickness(8),
-            VerticalAlignment = VerticalAlignment.Center
-        };
+        _sendButton = UiKit.SecondaryButton("Send", SendCommand, AppIconKind.Send);
+        _sendButton.MinHeight = 36;
+        _sendButton.Padding = new Thickness(14, 7, 14, 7);
         ToolTipService.SetToolTip(_sendButton, "Send (Enter)");
-        _sendButton.Click += SendButton_Click;
-        Grid.SetColumn(_sendButton, 7);
-        pillGrid.Children.Add(_sendButton);
 
-        pillBorder.Child = pillGrid;
-        Grid.SetRow(pillBorder, 0);
-        _mainGrid.Children.Add(pillBorder);
+        var actionRow = new Grid
+        {
+            ColumnSpacing = 8,
+            ColumnDefinitions =
+            {
+                new ColumnDefinition { Width = GridLength.Auto },
+                new ColumnDefinition { Width = GridLength.Auto },
+                new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) },
+                new ColumnDefinition { Width = GridLength.Auto },
+                new ColumnDefinition { Width = GridLength.Auto },
+            },
+        };
+        Grid.SetColumn(regionButton, 0);
+        actionRow.Children.Add(regionButton);
+        Grid.SetColumn(referenceButton, 1);
+        actionRow.Children.Add(referenceButton);
+        Grid.SetColumn(_contextHost, 2);
+        actionRow.Children.Add(_contextHost);
+        Grid.SetColumn(_micButton, 3);
+        actionRow.Children.Add(_micButton);
+        Grid.SetColumn(_sendButton, 4);
+        actionRow.Children.Add(_sendButton);
 
-        // Recent tasks
-        _recentTasks = new StackPanel { Spacing = 4 };
+        var composerStack = new StackPanel { Spacing = 10 };
+        composerStack.Children.Add(_inputBox);
+        composerStack.Children.Add(segmentBorder);
+        composerStack.Children.Add(_modeHint);
+        composerStack.Children.Add(actionRow);
+
+        var composer = UiKit.Card(composerStack, padding: 16, radius: UiTokens.RadiusLarge, raised: true, bordered: true);
+        composer.Margin = new Thickness(0, 10, 0, 12);
+        Grid.SetRow(composer, 1);
+        mainGrid.Children.Add(composer);
+
+        // ---- Activity -------------------------------------------------
+        var timelineGrid = new Grid
+        {
+            RowDefinitions =
+            {
+                new RowDefinition { Height = GridLength.Auto },
+                new RowDefinition { Height = new GridLength(1, GridUnitType.Star) },
+            },
+        };
+        var timelineHeader = new Grid
+        {
+            Margin = new Thickness(2, 0, 2, 8),
+            ColumnDefinitions =
+            {
+                new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) },
+                new ColumnDefinition { Width = GridLength.Auto },
+            },
+        };
+        timelineHeader.Children.Add(UiKit.Text("Activity", UiTextStyle.CardTitle));
+        var activityHint = UiKit.Text("Recent and running", UiTextStyle.Caption);
+        activityHint.VerticalAlignment = VerticalAlignment.Center;
+        Grid.SetColumn(activityHint, 1);
+        timelineHeader.Children.Add(activityHint);
+        Grid.SetRow(timelineHeader, 0);
+        timelineGrid.Children.Add(timelineHeader);
+
+        _recentTasks = new StackPanel { Spacing = 8 };
         var scrollViewer = new ScrollViewer
         {
             Content = _recentTasks,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
-            MaxHeight = 200
         };
         Grid.SetRow(scrollViewer, 1);
-        _mainGrid.Children.Add(scrollViewer);
+        timelineGrid.Children.Add(scrollViewer);
 
-        // Inline Settings panel (toggled by gear icon)
-        var inlineSettings = new Pivot
+        Grid.SetRow(timelineGrid, 2);
+        mainGrid.Children.Add(timelineGrid);
+
+        // ---- Footer ---------------------------------------------------
+        var footer = new Grid
         {
-            Visibility = Visibility.Collapsed,
-            Items =
+            Margin = new Thickness(2, 10, 2, 0),
+            ColumnSpacing = 12,
+            ColumnDefinitions =
             {
-                new PivotItem { Header = "Connection", Content = new ConnectionSettingsPage(_state) },
-                new PivotItem { Header = "Permissions", Content = new PermissionsSettingsPage(_state) },
-                new PivotItem { Header = "Preferences", Content = new PreferencesSettingsPage(_state) },
-                new PivotItem { Header = "History", Content = new HistorySettingsPage(_state) },
-                new PivotItem { Header = "App Notes", Content = new AppNotesSettingsPage() },
-                new PivotItem { Header = "Practice", Content = new PracticeSettingsPage(_state) },
-            }
-        };
-        Grid.SetRow(inlineSettings, 1);
-        _mainGrid.Children.Add(inlineSettings);
-
-        settingsButton.Click += (_, _) =>
-        {
-            bool show = inlineSettings.Visibility == Visibility.Collapsed;
-            inlineSettings.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
-            scrollViewer.Visibility = show ? Visibility.Collapsed : Visibility.Visible;
-            this.SetSize(show ? 760 : WindowWidth, show ? 560 : WindowHeight);
+                new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) },
+                new ColumnDefinition { Width = GridLength.Auto },
+            },
         };
 
-        // Status bar
-        var statusBar = new StackPanel
+        var footerLeft = new StackPanel
         {
             Orientation = Orientation.Horizontal,
-            Spacing = 12,
-            Margin = new Thickness(0, 8, 0, 0)
+            Spacing = 8,
+            VerticalAlignment = VerticalAlignment.Center,
         };
-        
-        var statusText = new TextBlock
+        _connectionDot = new Ellipse
         {
-            Text = "Not connected",
-            FontSize = 11,
-            Foreground = new SolidColorBrush(Microsoft.UI.Colors.Gray),
-            VerticalAlignment = VerticalAlignment.Center
+            Width = 6,
+            Height = 6,
+            Fill = UiKit.Brush("AppTextMutedBrush"),
+            VerticalAlignment = VerticalAlignment.Center,
         };
+        var statusText = UiKit.Text("Not connected", UiTextStyle.Meta);
+        statusText.Foreground = UiKit.Brush("AppTextMutedBrush");
+        statusText.VerticalAlignment = VerticalAlignment.Center;
         statusText.SetBinding(TextBlock.TextProperty, new Microsoft.UI.Xaml.Data.Binding
         {
             Source = _state,
             Path = new PropertyPath(nameof(AppState.Status)),
-            Converter = new StatusToStringConverter()
+            Converter = new StatusToStringConverter(),
         });
-        
-        var sendingText = new TextBlock
-        {
-            Text = "",
-            FontSize = 11,
-            Foreground = new SolidColorBrush(Microsoft.UI.Colors.Orange),
-            VerticalAlignment = VerticalAlignment.Center,
-            TextWrapping = TextWrapping.Wrap
-        };
+
+        var sendingText = UiKit.Text("", UiTextStyle.Meta);
+        sendingText.Foreground = UiKit.Brush("AppTextSecondaryBrush");
+        sendingText.VerticalAlignment = VerticalAlignment.Center;
+        sendingText.MaxWidth = 200;
         sendingText.SetBinding(TextBlock.TextProperty, new Microsoft.UI.Xaml.Data.Binding
         {
             Source = _state,
-            Path = new PropertyPath(nameof(AppState.SendingText))
+            Path = new PropertyPath(nameof(AppState.SendingText)),
         });
 
-        statusBar.Children.Add(statusText);
-        statusBar.Children.Add(sendingText);
-
-        var stopText = new TextBlock
-        {
-            Text = "",
-            FontSize = 11,
-            Foreground = new SolidColorBrush(Microsoft.UI.Colors.Orange),
-            VerticalAlignment = VerticalAlignment.Center,
-            TextWrapping = TextWrapping.Wrap
-        };
+        var stopText = UiKit.Text("", UiTextStyle.Meta);
+        stopText.Foreground = UiKit.Brush("AppTextSecondaryBrush");
+        stopText.VerticalAlignment = VerticalAlignment.Center;
+        stopText.MaxWidth = 200;
         stopText.SetBinding(TextBlock.TextProperty, new Microsoft.UI.Xaml.Data.Binding
         {
             Source = _state,
-            Path = new PropertyPath(nameof(AppState.StopNote))
+            Path = new PropertyPath(nameof(AppState.StopNote)),
         });
-        statusBar.Children.Add(stopText);
 
-        // Approval-mode chip: visible current preset, click cycles smart -> every -> never.
+        footerLeft.Children.Add(_connectionDot);
+        footerLeft.Children.Add(statusText);
+        footerLeft.Children.Add(sendingText);
+        footerLeft.Children.Add(stopText);
+        Grid.SetColumn(footerLeft, 0);
+        footer.Children.Add(footerLeft);
+
+        var footerRight = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 8,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+
         _approvalChip = new Button
         {
             Content = "Approval: smart",
-            FontSize = 11,
-            Padding = new Thickness(6, 2, 6, 2),
-            Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
-            BorderThickness = new Thickness(0),
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        ToolTipService.SetToolTip(_approvalChip, "Click to switch approval mode: smart → every → never");
-        _approvalChip.Click += (_, _) => CycleApprovalMode();
-        statusBar.Children.Add(_approvalChip);
-
-        // One-shot context (region / reference image) attached to the next request.
-        _contextText = new TextBlock
-        {
-            FontSize = 11,
-            Foreground = new SolidColorBrush(Microsoft.UI.ColorHelper.FromArgb(255, 96, 165, 250)),
+            FontSize = UiTokens.FontMeta,
+            Padding = new Thickness(10, 4, 10, 4),
+            MinHeight = 0,
+            CornerRadius = new CornerRadius(UiTokens.RadiusPill),
             VerticalAlignment = VerticalAlignment.Center,
-            TextWrapping = TextWrapping.Wrap
         };
-        _clearContextButton = new Button
-        {
-            Content = "Clear",
-            FontSize = 11,
-            Padding = new Thickness(6, 2, 6, 2),
-            Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
-            BorderThickness = new Thickness(0),
-            Visibility = Visibility.Collapsed,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        _clearContextButton.Click += (_, _) =>
-        {
-            _state.SetSelectedRegion(null);
-            _state.ClearPendingContext();
-            UpdateUI();
-        };
-        statusBar.Children.Add(_contextText);
-        statusBar.Children.Add(_clearContextButton);
+        StyleButton(
+            _approvalChip,
+            "AppSurfaceRaisedBrush", "AppSurfaceHoverBrush", "AppSurfaceSunkenBrush",
+            "AppTextSecondaryBrush", "AppTextPrimaryBrush",
+            "AppBorderSubtleBrush", "AppBorderStrongBrush", "AppBorderStrongBrush");
+        ToolTipService.SetToolTip(_approvalChip, "Click to switch approval mode: smart -> every -> never");
+        _approvalChip.Click += (_, _) => CycleApprovalMode();
 
-        Grid.SetRow(statusBar, 3);
-        _mainGrid.Children.Add(statusBar);
+        var shortcutHint = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 6,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children =
+            {
+                UiKit.Keycap(_state.Companion.Talk.Display),
+            },
+        };
+        var shortcutLabel = UiKit.Text("voice", UiTextStyle.Caption);
+        shortcutLabel.VerticalAlignment = VerticalAlignment.Center;
+        shortcutHint.Children.Add(shortcutLabel);
 
-        Content = _mainGrid;
+        footerRight.Children.Add(_approvalChip);
+        footerRight.Children.Add(shortcutHint);
+        Grid.SetColumn(footerRight, 1);
+        footer.Children.Add(footerRight);
+
+        Grid.SetRow(footer, 3);
+        mainGrid.Children.Add(footer);
+
+        Content = UiKit.Root(mainGrid);
+    }
+
+    private static SolidColorBrush ResolveBrush(string key) =>
+        string.Equals(key, "Transparent", StringComparison.Ordinal)
+            ? new SolidColorBrush(global::Windows.UI.Color.FromArgb(0, 0, 0, 0))
+            : UiKit.Brush(key);
+
+    private static void ApplyTextBoxResources(TextBox box)
+    {
+        var transparent = ResolveBrush("Transparent");
+        var resources = box.Resources;
+        resources["TextControlBackground"] = transparent;
+        resources["TextControlBackgroundPointerOver"] = transparent;
+        resources["TextControlBackgroundFocused"] = transparent;
+        resources["TextControlBackgroundDisabled"] = transparent;
+        resources["TextControlBorderBrush"] = transparent;
+        resources["TextControlBorderBrushPointerOver"] = transparent;
+        resources["TextControlBorderBrushFocused"] = transparent;
+        resources["TextControlBorderBrushDisabled"] = transparent;
+        resources["TextControlForeground"] = UiKit.Brush("AppTextPrimaryBrush");
+        resources["TextControlForegroundPointerOver"] = UiKit.Brush("AppTextPrimaryBrush");
+        resources["TextControlForegroundFocused"] = UiKit.Brush("AppTextPrimaryBrush");
+        resources["TextControlPlaceholderForeground"] = UiKit.Brush("AppTextMutedBrush");
+        resources["TextControlPlaceholderForegroundPointerOver"] = UiKit.Brush("AppTextMutedBrush");
+        resources["TextControlPlaceholderForegroundFocused"] = UiKit.Brush("AppTextMutedBrush");
+    }
+
+    private static void StyleButton(
+        Button button,
+        string background, string hover, string pressed,
+        string foreground, string foregroundHover,
+        string border, string borderHover, string borderPressed,
+        bool bordered = true,
+        string? foregroundPressed = null,
+        string? backgroundDisabled = null)
+    {
+        button.Background = ResolveBrush(background);
+        button.Foreground = ResolveBrush(foreground);
+        button.BorderBrush = ResolveBrush(border);
+        button.BorderThickness = new Thickness(bordered ? 1 : 0);
+        button.FontFamily = new FontFamily(UiTokens.FontTextFamily);
+        button.FontWeight = Microsoft.UI.Text.FontWeights.SemiBold;
+
+        var resources = button.Resources;
+        resources["ButtonBackground"] = ResolveBrush(background);
+        resources["ButtonBackgroundPointerOver"] = ResolveBrush(hover);
+        resources["ButtonBackgroundPressed"] = ResolveBrush(pressed);
+        resources["ButtonBackgroundDisabled"] = ResolveBrush(backgroundDisabled ?? "AppSurfaceRaisedBrush");
+        resources["ButtonForeground"] = ResolveBrush(foreground);
+        resources["ButtonForegroundPointerOver"] = ResolveBrush(foregroundHover);
+        resources["ButtonForegroundPressed"] = ResolveBrush(foregroundPressed ?? foregroundHover);
+        resources["ButtonForegroundDisabled"] = ResolveBrush("AppTextMutedBrush");
+        resources["ButtonBorderBrush"] = ResolveBrush(border);
+        resources["ButtonBorderBrushPointerOver"] = ResolveBrush(borderHover);
+        resources["ButtonBorderBrushPressed"] = ResolveBrush(borderPressed);
+        resources["ButtonBorderBrushDisabled"] = ResolveBrush("AppBorderSubtleBrush");
     }
 
     private void SetupWindow()
     {
-        // Center on screen
-        var bounds = Microsoft.UI.Windowing.DisplayArea.Primary?.WorkArea ?? new global::Windows.Graphics.RectInt32(0, 0, 1920, 1080);
-        var x = (bounds.Width - WindowWidth) / 2;
-        var y = (bounds.Height - WindowHeight) / 2;
-        AppWindow.MoveAndResize(new global::Windows.Graphics.RectInt32((int)x, (int)y, WindowWidth, WindowHeight));
-
-        // Hide title bar
-        AppWindow.TitleBar.ExtendsContentIntoTitleBar = true;
-        AppWindow.TitleBar.ButtonBackgroundColor = Microsoft.UI.Colors.Transparent;
-        AppWindow.TitleBar.ButtonInactiveBackgroundColor = Microsoft.UI.Colors.Transparent;
-
+        UiKit.ConfigureWindow(this, "VoxClick", WindowWidth, WindowHeight, resizable: false, center: true, mica: false, extendContentIntoTitleBar: true);
+        SystemBackdrop = null;
+        ApplyTitleBar();
         CaptureExclusion.Apply(this);
+        Activated += (_, _) => _inputBox?.Focus(FocusState.Programmatic);
+    }
 
-        Activated += (s, e) => _inputBox.Focus(FocusState.Programmatic);
+    private void ApplyTitleBar()
+    {
+        if (_dragRegion == null) return;
+        try
+        {
+            SetTitleBar(_dragRegion);
+        }
+        catch
+        {
+            // Custom title bar drag regions require Windows App SDK 1.4+.
+        }
+    }
+
+    private void HookThemeChanges()
+    {
+        _themeHandler = (_, _) => DispatcherQueue.TryEnqueue(RebuildForTheme);
+        ThemeManager.ThemeChanged += _themeHandler;
+        Closed += (_, _) =>
+        {
+            if (_themeHandler != null)
+            {
+                ThemeManager.ThemeChanged -= _themeHandler;
+                _themeHandler = null;
+            }
+        };
+    }
+
+    private void RebuildForTheme()
+    {
+        var text = _inputBox?.Text ?? string.Empty;
+        var selection = _inputBox?.SelectionStart ?? 0;
+        InitializeComponent();
+        ApplyTitleBar();
+        ThemeManager.ApplyToWindow(this);
+        UpdateUI();
+        _inputBox.Text = text;
+        _inputBox.SelectionStart = Math.Min(selection, text.Length);
     }
 
     private void BindEvents()
@@ -409,106 +558,293 @@ public sealed partial class CommandBoxWindow : Window
 
     private void UpdateUI()
     {
-        // Update buddy indicator
-        var color = _state.Label switch
-        {
-            BuddyState.Idle => Microsoft.UI.Colors.Gray,
-            BuddyState.Listening => Microsoft.UI.Colors.Orange,
-            BuddyState.Thinking => Microsoft.UI.Colors.Blue,
-            BuddyState.Working => Microsoft.UI.Colors.Green,
-            BuddyState.Waiting => Microsoft.UI.Colors.Yellow,
-            BuddyState.Paused => Microsoft.UI.Colors.Orange,
-            BuddyState.Error => Microsoft.UI.Colors.Red,
-            BuddyState.Done => Microsoft.UI.Colors.Green,
-            _ => Microsoft.UI.Colors.Gray
-        };
+        if (_inputBox == null) return;
 
-        _buddyIndicator.Background = new SolidColorBrush(color);
-        _buddyIndicator.BorderBrush = new SolidColorBrush(color);
-        if (_buddyIndicator.Child is TextBlock indicatorText)
-        {
-            indicatorText.Foreground = new SolidColorBrush(color);
-        }
+        // Status label + dot, monochrome: solid accent when active, muted when idle.
+        var active = _state.Label is BuddyState.Listening or BuddyState.Thinking or BuddyState.Working or BuddyState.Done;
+        _buddyIndicator.Fill = UiKit.Brush(active ? "AppAccentBrush" : "AppTextMutedBrush");
         _buddyText.Text = string.IsNullOrEmpty(_state.LabelText) ? _state.Label.ToString() : _state.LabelText!;
-        _buddyText.Foreground = new SolidColorBrush(color);
+        _buddyText.Foreground = UiKit.Brush(active ? "AppTextPrimaryBrush" : "AppTextSecondaryBrush");
 
         if (_state.Label == BuddyState.Listening && !string.IsNullOrEmpty(_state.LabelText))
         {
             _inputBox.PlaceholderText = _state.LabelText!;
         }
-        else if (_state.Label != BuddyState.Listening)
+        else
         {
             _inputBox.PlaceholderText = "Ask VoxClick...";
         }
 
-        // Update mode selector
-        _modeSelector.SelectedItem = Modes.FirstOrDefault(m => m.Value == _state.Mode).Key;
+        UpdateModeUi();
+        UpdateContextUi();
+        UpdateApprovalUi();
+        UpdateConnectionUi();
+        UpdateMicButtonUi();
+        UpdateTasksUi();
+    }
 
-        // One-shot context line
-        var contextNote = _state.ContextNote;
-        _contextText.Text = string.IsNullOrEmpty(contextNote) ? "" : $"Context: {contextNote}";
-        _clearContextButton.Visibility = string.IsNullOrEmpty(contextNote) ? Visibility.Collapsed : Visibility.Visible;
+    private void UpdateModeUi()
+    {
+        foreach (var (mode, button) in _modeButtons)
+        {
+            var selected = mode == _state.Mode;
+            StyleButton(
+                button,
+                selected ? "AppAccentBrush" : "Transparent",
+                selected ? "AppAccentHoverBrush" : "AppSurfaceHoverBrush",
+                selected ? "AppAccentPressedBrush" : "AppSurfaceRaisedBrush",
+                selected ? "AppAccentTextBrush" : "AppTextSecondaryBrush",
+                selected ? "AppAccentTextBrush" : "AppTextPrimaryBrush",
+                "Transparent", "Transparent", "Transparent",
+                bordered: false,
+                foregroundPressed: selected ? "AppAccentTextBrush" : "AppTextPrimaryBrush",
+                backgroundDisabled: "Transparent");
+            if (button.Content is TextBlock label)
+            {
+                label.Foreground = UiKit.Brush(selected ? "AppAccentTextBrush" : "AppTextSecondaryBrush");
+                label.FontWeight = selected
+                    ? Microsoft.UI.Text.FontWeights.SemiBold
+                    : Microsoft.UI.Text.FontWeights.Normal;
+            }
+        }
 
-        // Approval-mode chip
+        _modeHint.Text = _state.Mode switch
+        {
+            InputMode.DryRun => "Shows what VoxClick would do without touching your screen.",
+            InputMode.Background => "Runs quietly in the background without stealing focus.",
+            InputMode.Drive => "Takes over the mouse and keyboard to finish the task.",
+            InputMode.Guide => "Points to the next step and waits for you.",
+            _ => string.Empty,
+        };
+    }
+
+    private void UpdateContextUi()
+    {
+        _contextHost.Children.Clear();
+        var note = _state.ContextNote;
+        if (string.IsNullOrWhiteSpace(note)) return;
+
+        var icon = note.Contains("region", StringComparison.OrdinalIgnoreCase)
+            ? AppIconKind.Region
+            : AppIconKind.Image;
+        _contextHost.Children.Add(UiKit.Chip(note, icon, ClearPendingContext));
+    }
+
+    private void ClearPendingContext()
+    {
+        _state.SetSelectedRegion(null);
+        _state.ClearPendingContext();
+        UpdateUI();
+    }
+
+    private void UpdateApprovalUi()
+    {
         _approvalChip.Content = _state.ApprovalMode switch
         {
             "every" => "Approval: every action",
             "never" => "Approval: never ask",
             _ => "Approval: smart"
         };
+    }
 
-        // Update recent tasks
-        _recentTasks.Children.Clear();
-        foreach (var task in _state.Tasks.Take(5))
+    private void UpdateConnectionUi()
+    {
+        _connectionDot.Fill = UiKit.Brush(_state.Status switch
         {
-            var taskPanel = new Border
-            {
-                Background = new SolidColorBrush(Microsoft.UI.ColorHelper.FromArgb(255, 26, 29, 36)),
-                BorderBrush = new SolidColorBrush(Microsoft.UI.ColorHelper.FromArgb(255, 42, 47, 58)),
-                BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(8),
-                Padding = new Thickness(10, 8, 10, 8),
-                Margin = new Thickness(0, 2, 0, 2),
-                Child = new StackPanel
-                {
-                    Spacing = 2,
-                    Children =
-                    {
-                        new TextBlock
-                        {
-                            Text = task.Title,
-                            FontSize = 13,
-                            FontWeight = task.State == "active" ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal,
-                            TextTrimming = TextTrimming.CharacterEllipsis
-                        },
-                        new TextBlock
-                        {
-                            Text = $"{task.State} • {task.Mode} • {task.Duration:F0}s",
-                            FontSize = 11,
-                            Foreground = new SolidColorBrush(Microsoft.UI.Colors.Gray)
-                        }
-                    }
-                }
-            };
-            taskPanel.PointerPressed += (_, _) =>
-            {
-                _inputBox.Text = task.Title;
-                _inputBox.Focus(FocusState.Programmatic);
-            };
-            _recentTasks.Children.Add(taskPanel);
-        }
+            ConnectionStatus.Connected => "AppAccentBrush",
+            ConnectionStatus.Connecting => "AppTextSecondaryBrush",
+            _ => "AppTextMutedBrush",
+        });
+    }
 
+    private void UpdateMicButtonUi()
+    {
+        if (_micButton == null) return;
+        var recording = _isRecording;
+        _micButton.Content = AppIcons.Create(
+            recording ? AppIconKind.Stop : AppIconKind.Mic,
+            recording ? 15 : 18,
+            UiKit.Brush("AppAccentTextBrush"));
+        ToolTipService.SetToolTip(
+            _micButton,
+            recording ? "Stop listening (Ctrl+Space)" : $"Voice ({_state.Companion.Talk.Display})");
+    }
+
+    private void UpdateTasksUi()
+    {
+        _recentTasks.Children.Clear();
         if (_state.Tasks.Count == 0)
         {
-            _recentTasks.Children.Add(new TextBlock
-            {
-                Text = "No recent tasks",
-                FontSize = 13,
-                Foreground = new SolidColorBrush(Microsoft.UI.Colors.Gray),
-                HorizontalAlignment = HorizontalAlignment.Center,
-                Margin = new Thickness(0, 20, 0, 20)
-            });
+            _recentTasks.Children.Add(BuildEmptyState());
+            return;
         }
+
+        foreach (var task in _state.Tasks.Take(5))
+        {
+            _recentTasks.Children.Add(BuildTaskRow(task));
+        }
+    }
+
+    private static string StateLabel(string? state)
+    {
+        if (string.IsNullOrWhiteSpace(state)) return "Task";
+        var trimmed = state.Trim();
+        return char.ToUpperInvariant(trimmed[0]) + trimmed[1..];
+    }
+
+    private FrameworkElement BuildTaskRow(TaskRecord task)
+    {
+        var active = string.Equals(task.State, "active", StringComparison.OrdinalIgnoreCase);
+        var dot = new Ellipse
+        {
+            Width = 7,
+            Height = 7,
+            Fill = UiKit.Brush(active ? "AppAccentBrush" : "AppTextMutedBrush"),
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+
+        var title = UiKit.Text(task.Title, active ? UiTextStyle.BodyStrong : UiTextStyle.Body);
+        title.TextTrimming = TextTrimming.CharacterEllipsis;
+        var meta = UiKit.Text($"{StateLabel(task.State)} · {task.Mode} · {task.Duration:F0}s", UiTextStyle.Caption);
+        var texts = new StackPanel
+        {
+            Spacing = 2,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children = { title, meta },
+        };
+
+        var grid = new Grid
+        {
+            ColumnSpacing = 10,
+            ColumnDefinitions =
+            {
+                new ColumnDefinition { Width = GridLength.Auto },
+                new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) },
+            },
+        };
+        Grid.SetColumn(dot, 0);
+        grid.Children.Add(dot);
+        Grid.SetColumn(texts, 1);
+        grid.Children.Add(texts);
+
+        var button = new Button
+        {
+            Content = grid,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            Padding = new Thickness(12, 9, 12, 9),
+            MinHeight = 0,
+            CornerRadius = new CornerRadius(UiTokens.RadiusMedium),
+        };
+        StyleButton(
+            button,
+            "AppSurfaceBrush", "AppSurfaceHoverBrush", "AppSurfaceRaisedBrush",
+            "AppTextPrimaryBrush", "AppTextPrimaryBrush",
+            active ? "AppBorderStrongBrush" : "AppBorderSubtleBrush",
+            "AppBorderStrongBrush", "AppBorderStrongBrush",
+            backgroundDisabled: "AppSurfaceBrush");
+        button.Click += (_, _) => UsePrompt(task.Title);
+        return button;
+    }
+
+    private FrameworkElement BuildEmptyState()
+    {
+        var stack = new StackPanel
+        {
+            Spacing = 10,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            MaxWidth = 440,
+            Margin = new Thickness(0, 18, 0, 8),
+        };
+
+        var badge = new Border
+        {
+            Width = 44,
+            Height = 44,
+            CornerRadius = new CornerRadius(14),
+            Background = UiKit.Brush("AppSurfaceRaisedBrush"),
+            BorderBrush = UiKit.Brush("AppBorderSubtleBrush"),
+            BorderThickness = new Thickness(1),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Child = AppIcons.Create(AppIconKind.Mark, 22, UiKit.Brush("AppTextPrimaryBrush")),
+        };
+        stack.Children.Add(badge);
+
+        var title = UiKit.Text("What should VoxClick do?", UiTextStyle.CardTitle);
+        title.HorizontalAlignment = HorizontalAlignment.Center;
+        stack.Children.Add(title);
+
+        var subtitle = UiKit.Text(
+            "Type a command or press the mic. Recent tasks and examples show up here.",
+            UiTextStyle.Secondary,
+            wrap: true);
+        subtitle.TextAlignment = TextAlignment.Center;
+        subtitle.HorizontalAlignment = HorizontalAlignment.Center;
+        stack.Children.Add(subtitle);
+
+        var examples = new StackPanel
+        {
+            Spacing = 6,
+            Margin = new Thickness(0, 6, 0, 0),
+        };
+        foreach (var example in ExampleCommands)
+        {
+            examples.Children.Add(BuildExampleButton(example));
+        }
+        stack.Children.Add(examples);
+
+        return stack;
+    }
+
+    private FrameworkElement BuildExampleButton(string example)
+    {
+        var text = UiKit.Text(example, UiTextStyle.Body);
+        var keycap = UiKit.Keycap("Enter");
+        var row = new Grid
+        {
+            ColumnSpacing = 10,
+            ColumnDefinitions =
+            {
+                new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) },
+                new ColumnDefinition { Width = GridLength.Auto },
+            },
+        };
+        Grid.SetColumn(text, 0);
+        row.Children.Add(text);
+        Grid.SetColumn(keycap, 1);
+        row.Children.Add(keycap);
+
+        var button = new Button
+        {
+            Content = row,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            Padding = new Thickness(12, 8, 10, 8),
+            MinHeight = 0,
+            CornerRadius = new CornerRadius(UiTokens.RadiusSmall),
+        };
+        StyleButton(
+            button,
+            "AppSurfaceBrush", "AppSurfaceHoverBrush", "AppSurfaceRaisedBrush",
+            "AppTextPrimaryBrush", "AppTextPrimaryBrush",
+            "AppBorderSubtleBrush", "AppBorderStrongBrush", "AppBorderStrongBrush",
+            backgroundDisabled: "AppSurfaceBrush");
+        button.Click += (_, _) => UsePrompt(example);
+        return button;
+    }
+
+    private void UsePrompt(string text)
+    {
+        _inputBox.Text = text;
+        _inputBox.Focus(FocusState.Programmatic);
+        _inputBox.SelectionStart = _inputBox.Text.Length;
+    }
+
+    private void OpenSettings()
+    {
+        var app = Microsoft.UI.Xaml.Application.Current as App;
+        app?.ParkWindow("commandBox");
+        app?.GetOrCreateWindow("settings", () => new SettingsWindow(_state));
     }
 
     private void InputBox_KeyDown(object sender, KeyRoutedEventArgs e)
@@ -530,194 +866,462 @@ public sealed partial class CommandBoxWindow : Window
         }
     }
 
-    [System.Runtime.InteropServices.DllImport("winmm.dll", EntryPoint = "mciSendStringA", CharSet = System.Runtime.InteropServices.CharSet.Ansi)]
-    private static extern int mciSendString(string lpstrCommand, System.Text.StringBuilder lpstrReturnString, int uReturnLength, IntPtr hwndCallback);
-
-    private bool _isRecording;
+    private volatile bool _isRecording;
     private volatile bool _stopRecordingRequested;
 
-    private void StartWakeWordListener()
-    {
-        _ = System.Threading.Tasks.Task.Run(async () =>
-        {
-            while (true)
-            {
-                try
-                {
-                    if (_isRecording)
-                    {
-                        await System.Threading.Tasks.Task.Delay(500);
-                        continue;
-                    }
-                    var psi = new System.Diagnostics.ProcessStartInfo
-                    {
-                        FileName = "powershell.exe",
-                        Arguments = "-NoProfile -Command \"Add-Type -AssemblyName System.Speech; $r = New-Object System.Speech.Recognition.SpeechRecognitionEngine; $c = New-Object System.Speech.Recognition.Choices; $c.Add([string[]]@('hey vox','hi vox','hey voxclick','hi voxclick','hey jarvis')); $r.LoadGrammar((New-Object System.Speech.Recognition.Grammar (New-Object System.Speech.Recognition.GrammarBuilder $c))); $r.SetInputToDefaultAudioDevice(); $res = $r.Recognize([TimeSpan]::FromSeconds(10)); if ($res -and $res.Confidence -ge 0.78) { Write-Output 'WAKE' }\"",
-                        RedirectStandardOutput = true,
-                        UseShellExecute = false,
-                        CreateNoWindow = true
-                    };
-                    using var proc = System.Diagnostics.Process.Start(psi);
-                    var output = proc?.StandardOutput.ReadToEnd().Trim() ?? "";
-                    proc?.WaitForExit();
-                    if (output == "WAKE" && !_isRecording)
-                    {
-                        DispatcherQueue.TryEnqueue(() => StartLocalVoice());
-                        await System.Threading.Tasks.Task.Delay(3000);
-                    }
-                }
-                catch
-                {
-                    await System.Threading.Tasks.Task.Delay(2000);
-                }
-            }
-        });
-    }
+    public bool IsRecording => _isRecording;
 
-    public void StartLocalVoice()
+    public void StartLocalVoice(bool fromWake = false)
     {
         if (_isRecording)
         {
+            StartupLog.Note("voice", "stop requested");
             _stopRecordingRequested = true;
             return;
         }
+        StartupLog.Note("voice", "StartLocalVoice");
+
         // Instant barge-in: talking cancels a running vision loop and any speech.
         _state?.BargeIn();
+        _state?.OnVoiceTurnStarted();
         _isRecording = true;
         _stopRecordingRequested = false;
+        _ = System.Threading.Tasks.Task.Run(() =>
+        {
+            try { Console.Beep(880, 80); } catch { }
+        });
+        DispatcherQueue.TryEnqueue(UpdateMicButtonUi);
+        var trace = LatencyTrace.Begin("voice-stream");
+
+        // StartLocalVoice is called on the UI thread (mic button, Ctrl+Space),
+        // so the pill is created here with no race against the capture task.
+        VoiceOverlayWindow? overlay = null;
+        try { overlay = new VoiceOverlayWindow(); } catch { }
+
         _ = System.Threading.Tasks.Task.Run(async () =>
         {
-            var wavPath = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "voxclick_voice.wav");
-            VoiceOverlayWindow? overlay = null;
             try
             {
-                if (System.IO.File.Exists(wavPath)) System.IO.File.Delete(wavPath);
-
-                DispatcherQueue.TryEnqueue(() =>
+                // Live streaming mode: each command runs the moment it is
+                // recognized while the user keeps talking. Only when the
+                // in-process recognizer is unavailable does the old
+                // record-then-transcribe batch path run.
+                if (!await RunStreamingVoiceAsync(overlay, trace, fromWake))
                 {
-                    _buddyText.Text = "Listening... Speak now!";
-                    _inputBox.PlaceholderText = "Speak now...";
-                    // The pill is click-through and never takes focus, so the
-                    // recording does not pull focus from the user's window.
-                    overlay = new VoiceOverlayWindow();
-                });
-
-                int err = mciSendString("open new Type waveaudio Alias voxrec", null, 0, IntPtr.Zero);
-                if (err != 0) throw new Exception($"Mic open failed (MCI {err})");
-                err = mciSendString("record voxrec", null, 0, IntPtr.Zero);
-                if (err != 0) throw new Exception($"Mic record failed (MCI {err})");
-                var frames = new[] { "● ○ ○  Listening (press again to stop)...", "○ ● ○  Listening (press again to stop)...", "○ ○ ●  Listening (press again to stop)...", "○ ● ○  Listening (press again to stop)..." };
-                for (int i = 0; i < 20 && !_stopRecordingRequested; i++)
-                {
-                    var f = frames[i % frames.Length];
-                    DispatcherQueue.TryEnqueue(() =>
-                    {
-                        _buddyText.Text = f;
-                        overlay?.SetWave(f);
-                    });
-                    await System.Threading.Tasks.Task.Delay(250);
-                }
-                mciSendString("stop voxrec", null, 0, IntPtr.Zero);
-                err = mciSendString($"save voxrec \"{wavPath}\"", null, 0, IntPtr.Zero);
-                mciSendString("close voxrec", null, 0, IntPtr.Zero);
-                if (err != 0) throw new Exception($"Mic save failed (MCI {err})");
-
-                DispatcherQueue.TryEnqueue(() => _buddyText.Text = "Transcribing...");
-
-                string text = "";
-                var apiKey = CredentialManager.Read("GEMINI_API_KEY") ?? Environment.GetEnvironmentVariable("GEMINI_API_KEY");
-                if (!string.IsNullOrWhiteSpace(apiKey) && System.IO.File.Exists(wavPath))
-                {
-                    // Single-call pipeline: the recorded audio goes together
-                    // with the screen and the clickable UIA elements to the
-                    // model in one request, so there is no separate
-                    // transcription round trip.
-                    var wavBytes = await System.IO.File.ReadAllBytesAsync(wavPath);
-                    DispatcherQueue.TryEnqueue(() =>
-                    {
-                        _inputBox.PlaceholderText = "Ask VoxClick...";
-                        _buddyText.Text = "Working...";
-                        try { overlay?.Close(); } catch { }
-                        _state?.AskVoice(wavBytes);
-                    });
-                    return;
-                }
-                else if (System.IO.File.Exists(wavPath))
-                {
-                    var safePath = wavPath.Replace("'", "''");
-                    var psi = new System.Diagnostics.ProcessStartInfo
-                    {
-                        FileName = "powershell.exe",
-                        Arguments = $"-NoProfile -Command \"Add-Type -AssemblyName System.Speech; $r = New-Object System.Speech.Recognition.SpeechRecognitionEngine; $r.LoadGrammar((New-Object System.Speech.Recognition.DictationGrammar)); $r.SetInputToWaveFile('{safePath}'); $res = $r.Recognize(); if ($res) {{ Write-Output $res.Text }}\"",
-                        RedirectStandardOutput = true,
-                        RedirectStandardError = true,
-                        UseShellExecute = false,
-                        CreateNoWindow = true
-                    };
-                    using var proc = System.Diagnostics.Process.Start(psi);
-                    if (proc != null)
-                    {
-                        var stdoutTask = proc.StandardOutput.ReadToEndAsync();
-                        var stderrTask = proc.StandardError.ReadToEndAsync();
-                        if (!proc.WaitForExit(15000))
-                        {
-                            try { proc.Kill(true); } catch { }
-                        }
-                        else
-                        {
-                            text = stdoutTask.GetAwaiter().GetResult().Trim();
-                        }
-                    }
-                }
-
-                DispatcherQueue.TryEnqueue(() =>
-                {
-                    _inputBox.PlaceholderText = "Ask VoxClick...";
-                    if (!string.IsNullOrWhiteSpace(text))
-                    {
-                        overlay?.ShowTranscript(text);
-                        _inputBox.Text = text;
-                        SendCommand();
-                    }
-                    else
-                    {
-                        overlay?.Close();
-                        _buddyText.Text = "Didn't catch that. Try again.";
-                    }
-                });
-                if (!string.IsNullOrWhiteSpace(text))
-                {
-                    await System.Threading.Tasks.Task.Delay(1500);
-                    DispatcherQueue.TryEnqueue(() => { try { overlay?.Close(); } catch { } });
+                    await RunBatchVoiceAsync(overlay);
                 }
             }
             catch (Exception ex)
             {
-                mciSendString("close voxrec", null, 0, IntPtr.Zero);
+                StartupLog.Write("voice task", ex);
                 DispatcherQueue.TryEnqueue(() =>
                 {
-                    overlay?.Close();
+                    try { overlay?.Close(); } catch { }
+                    _inputBox.PlaceholderText = "Ask VoxClick...";
                     _buddyText.Text = $"Mic: {ex.Message}";
                 });
             }
             finally
             {
                 _isRecording = false;
+                _stopRecordingRequested = false;
+                _state?.OnVoiceTurnEnded();
+                DispatcherQueue.TryEnqueue(UpdateMicButtonUi);
             }
         });
+    }
+
+    /// <summary>
+    /// Continuous push-to-talk session: recognizes commands while the user is
+    /// still speaking and executes each one immediately, in spoken order.
+    /// Returns false when no in-process recognizer is available so the caller
+    /// can fall back to the batch pipeline.
+    /// </summary>
+    private async Task<bool> RunStreamingVoiceAsync(VoiceOverlayWindow? overlay, LatencyTrace trace, bool fromWake)
+    {
+        var cts = new System.Threading.CancellationTokenSource();
+        var queue = System.Threading.Channels.Channel.CreateUnbounded<VoicePlanSignal>(
+            new System.Threading.Channels.UnboundedChannelOptions { SingleReader = true });
+        var inFlight = new List<System.Threading.Tasks.Task>();
+        var inFlightGate = new object();
+
+        StreamingVoiceSession? session = null;
+        try
+        {
+            session = new StreamingVoiceSession(
+                hasPersonalCommand: t => _state.PersonalCommands.TryMatch(t, out _),
+                personalPhrases: _state.PersonalCommands.Commands
+                    .SelectMany(c => c.Phrases ?? new List<string>())
+                    .ToList(),
+                trace: trace,
+                useWarmMic: !(_state?.HandsFree ?? false) && (_state?.HotMic ?? true),
+                usePreRoll: !fromWake);
+
+            session.PartialTranscript += text => DispatcherQueue.TryEnqueue(() =>
+            {
+                _buddyText.Text = text;
+                overlay?.ShowPartial(text);
+            });
+            session.PlanSignal += signal => { queue.Writer.TryWrite(signal); };
+
+            if (!await session.StartAsync())
+            {
+                StartupLog.Note("voice", "streaming unavailable, falling back to batch");
+                return false;
+            }
+
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                _buddyText.Text = "Listening... Speak now!";
+                _inputBox.PlaceholderText = "Speak now...";
+                var device = (session.DeviceName ?? "").Trim();
+                if (device.Length > 0) _buddyText.Text = $"Listening · {device}";
+                overlay?.ShowListening();
+            });
+
+            // Non-blocking pump: signals are dispatched immediately (the
+            // scheduler handles ordering/parallelism); only this pump drains
+            // in-flight work before the session closes.
+            var pump = System.Threading.Tasks.Task.Run(async () =>
+            {
+                await foreach (var signal in queue.Reader.ReadAllAsync())
+                {
+                    if (cts.IsCancellationRequested) break;
+                    try
+                    {
+                        if (signal.Kind != VoiceSignalKind.Speculative)
+                        {
+                            var text = signal.Text ?? string.Empty;
+                            var display = text.Length > 64 ? text.Substring(0, 64) + "…" : text;
+                            if (display.Length > 0)
+                            {
+                                DispatcherQueue.TryEnqueue(() =>
+                                {
+                                    overlay?.ShowActing(display);
+                                    _buddyText.Text = display;
+                                });
+                            }
+                            trace.Mark("cmd");
+                            StartupLog.Transcript("voice exec", text);
+                            var lower = text.Trim().ToLowerInvariant();
+                            if (lower is "stop" or "cancel" or "stop everything")
+                            {
+                                _stopRecordingRequested = true;
+                            }
+                        }
+
+                        var work = RunSignalAsync(signal);
+                        if (!work.IsCompleted)
+                        {
+                            lock (inFlightGate) inFlight.Add(work);
+                        }
+                        else
+                        {
+                            await work;
+                        }
+                    }
+                    catch (OperationCanceledException) { }
+                    catch (Exception ex) { StartupLog.Write("stream voice exec", ex); }
+                }
+
+                System.Threading.Tasks.Task[] pending;
+                lock (inFlightGate)
+                {
+                    pending = inFlight.Where(t => !t.IsCompleted).ToArray();
+                }
+                if (pending.Length > 0)
+                {
+                    try { await System.Threading.Tasks.Task.WhenAll(pending); } catch { }
+                }
+            });
+
+            async System.Threading.Tasks.Task RunSignalAsync(VoicePlanSignal signal)
+            {
+                try
+                {
+                    await _state.SubmitVoiceSignalAsync(signal, cts.Token);
+                    if (signal.Kind != VoiceSignalKind.Speculative)
+                    {
+                        trace.Mark("exec");
+                        StartupLog.Note("voice exec done", $"chars={(signal.Text ?? string.Empty).Length}");
+                    }
+                }
+                catch (OperationCanceledException) { }
+                catch (Exception ex) { StartupLog.Write("stream voice exec", ex); }
+            }
+
+            var started = Environment.TickCount64;
+            var stopReason = "manual";
+            while (!_stopRecordingRequested && Environment.TickCount64 - started < 60000 && session.IsRunning)
+            {
+                // Auto end-of-turn: a short trailing silence after speech ends
+                // the turn without a second keypress; if nobody speaks at all
+                // the session gives up after a few seconds. MsSinceSpeech is
+                // refreshed by every VAD speech frame, so the endpoint is tight.
+                if (session.HasSpeech && session.MsSinceSpeech >= StreamingVoiceSession.SilenceAutoStopMs)
+                {
+                    stopReason = "silence";
+                    break;
+                }
+                if (!session.HasSpeech && session.MsSinceSpeech >= StreamingVoiceSession.NoSpeechAutoStopMs)
+                {
+                    stopReason = "no-speech";
+                    break;
+                }
+
+                var level = session.Level;
+                DispatcherQueue.TryEnqueue(() => overlay?.SetLevel(level));
+                await System.Threading.Tasks.Task.Delay(40);
+            }
+            if (stopReason == "manual" && !session.IsRunning)
+            {
+                stopReason = session.EndedReason == "mic-lost" ? "mic-lost" : "session-ended";
+            }
+            if (stopReason == "manual" && Environment.TickCount64 - started >= 60000) stopReason = "cap";
+            StartupLog.Note("voice", $"loop exit reason={stopReason} heard={session.HasSpeech}");
+
+            if (stopReason == "session-ended" && !session.HeardSpeech)
+            {
+                // The recognizer ended before any speech (for example the
+                // speech service was denied microphone access): fall back to
+                // the batch record-and-transcribe pipeline instead of doing
+                // nothing at all.
+                session.Stop();
+                queue.Writer.TryComplete();
+                StartupLog.Note("voice", "streaming ended early; falling back to batch");
+                return false;
+            }
+
+            // Graceful stop: finalize the phrase being spoken (it still fires),
+            // then let queued commands finish before closing the pill.
+            session.Stop();
+            trace.Mark("stop");
+            queue.Writer.TryComplete();
+            try { await System.Threading.Tasks.Task.WhenAny(pump, System.Threading.Tasks.Task.Delay(4000)); } catch { }
+            cts.Cancel();
+
+            if (stopReason == "mic-lost")
+            {
+                DispatcherQueue.TryEnqueue(() =>
+                {
+                    _buddyText.Text = "Microphone disconnected. Reconnect it and try again.";
+                    overlay?.ShowError("Microphone disconnected. Reconnect it and try again.");
+                });
+                await System.Threading.Tasks.Task.Delay(1500);
+            }
+            else if ((stopReason is "no-speech" or "session-ended") && !session.HeardSpeech)
+            {
+                var hadInput = session.MicHeardSignal;
+                var device = session.DeviceName;
+                var detail = hadInput
+                    ? $"Sound detected on {device} but no words. Try speaking closer."
+                    : $"No sound from {device}. Check Settings → Permissions → Audio Input.";
+                DispatcherQueue.TryEnqueue(() =>
+                {
+                    _buddyText.Text = detail;
+                    overlay?.ShowError(hadInput
+                        ? "Heard sound, no words — try again"
+                        : "Didn't hear anything — check microphone");
+                });
+                await System.Threading.Tasks.Task.Delay(1200);
+            }
+            else
+            {
+                await System.Threading.Tasks.Task.Delay(180);
+            }
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                _inputBox.PlaceholderText = "Ask VoxClick...";
+                try { overlay?.Close(); } catch { }
+            });
+            return true;
+        }
+        finally
+        {
+            try { session?.Dispose(); } catch { }
+            try { cts.Dispose(); } catch { }
+            trace.Log("voice-stream");
+        }
+    }
+
+    /// <summary>Record-then-transcribe fallback used when streaming STT is unavailable.</summary>
+    private async Task RunBatchVoiceAsync(VoiceOverlayWindow? overlay)
+    {
+        var trace = LatencyTrace.Begin("voice");
+        StreamingMicCapture? recorder = null;
+        var fallbackPcm = new System.IO.MemoryStream();
+        try
+        {
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                _buddyText.Text = "Listening... Speak now!";
+                _inputBox.PlaceholderText = "Speak now...";
+                overlay?.ShowListening();
+            });
+
+            // Device-aware, wall-clock-corrected capture (16 kHz mono PCM16).
+            var vad = new VoiceActivityDetector
+            {
+                SilenceStopMs = 800,
+                StartTimeoutMs = 5000,
+                MaxDurationMs = 12000,
+                MinSpeechMs = 120,
+            };
+            recorder = new StreamingMicCapture();
+            recorder.ChunkReady += chunk =>
+            {
+                if (chunk == null || chunk.Length == 0) return;
+                var frameMs = (int)Math.Round(chunk.Length / 2 * 1000.0 / StreamingMicCapture.SampleRate);
+                if (frameMs <= 0) frameMs = 80;
+                lock (fallbackPcm)
+                {
+                    fallbackPcm.Write(chunk, 0, chunk.Length);
+                    vad.AddFrame(AudioLevel.LevelPcm16(chunk), frameMs);
+                }
+            };
+            if (!await recorder.StartAsync())
+            {
+                DispatcherQueue.TryEnqueue(() =>
+                {
+                    _inputBox.PlaceholderText = "Ask VoxClick...";
+                    try { overlay?.Close(); } catch { }
+                    _buddyText.Text = "Microphone unavailable.";
+                });
+                return;
+            }
+            trace.Mark("mic");
+
+            var batchStarted = Environment.TickCount64;
+            var frameIndex = 0;
+            while (!_stopRecordingRequested && Environment.TickCount64 - batchStarted < 12500)
+            {
+                VadState vadState;
+                lock (fallbackPcm) vadState = vad.State;
+                if (vadState == VadState.Done) break;
+
+                if (frameIndex % 2 == 0)
+                {
+                    var level = recorder.Level;
+                    DispatcherQueue.TryEnqueue(() => overlay?.SetLevel(level));
+                }
+                frameIndex++;
+                await System.Threading.Tasks.Task.Delay(80);
+            }
+
+            byte[] pcmSnapshot;
+            bool vadHeard;
+            string vadStop;
+            lock (fallbackPcm)
+            {
+                pcmSnapshot = fallbackPcm.ToArray();
+                vadHeard = vad.HasSpeech;
+                vadStop = vad.StopReason;
+            }
+            var wavBytes = VoiceWav.FromPcm16(
+                pcmSnapshot,
+                StreamingMicCapture.SampleRate,
+                StreamingMicCapture.Channels);
+            recorder.Stop();
+            recorder.Dispose();
+            recorder = null;
+            trace.Mark("record");
+
+            if (wavBytes.Length <= 44 || (!vadHeard && vadStop == "no-speech" && !_stopRecordingRequested))
+            {
+                DispatcherQueue.TryEnqueue(() =>
+                {
+                    _inputBox.PlaceholderText = "Ask VoxClick...";
+                    try { overlay?.Close(); } catch { }
+                    _buddyText.Text = "Didn't catch that. Try again.";
+                });
+                return;
+            }
+
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                _buddyText.Text = "Transcribing...";
+                overlay?.ShowThinking("Transcribing...");
+            });
+
+            var apiKey = CredentialManager.Read("GEMINI_API_KEY") ?? Environment.GetEnvironmentVariable("GEMINI_API_KEY");
+            var hasKey = !string.IsNullOrWhiteSpace(apiKey) || (_state?.HasUsableModel() ?? false);
+
+            // Local-first: transcribe on this PC in-process (no cloud round trip).
+            LocalTranscript local;
+            try { local = await LocalSpeech.TranscribeAsync(wavBytes); }
+            catch { local = new LocalTranscript { Source = "error" }; }
+            trace.Mark("stt");
+
+            var transcript = local.Text;
+            var useLocalText = LocalSpeech.ShouldUseTranscript(local, hasKey);
+
+            if (useLocalText)
+            {
+                DispatcherQueue.TryEnqueue(() =>
+                {
+                    _inputBox.PlaceholderText = "Ask VoxClick...";
+                    _buddyText.Text = transcript;
+                    try { overlay?.Close(); } catch { }
+                    _state?.Ask(transcript);
+                });
+                trace.Mark("route");
+                trace.Log("voice-local");
+                return;
+            }
+
+            if (hasKey)
+            {
+                // Local STT was unsure: fall back to the single-call audio
+                // pipeline (Gemini transcribes and acts in one request).
+                DispatcherQueue.TryEnqueue(() =>
+                {
+                    _inputBox.PlaceholderText = "Ask VoxClick...";
+                    _buddyText.Text = "Working...";
+                    try { overlay?.Close(); } catch { }
+                    _state?.AskVoice(wavBytes);
+                });
+                trace.Mark("fallback");
+                trace.Log("voice-fallback");
+                return;
+            }
+
+            if (!string.IsNullOrWhiteSpace(transcript))
+            {
+                DispatcherQueue.TryEnqueue(() =>
+                {
+                    _inputBox.PlaceholderText = "Ask VoxClick...";
+                    try { overlay?.Close(); } catch { }
+                    _state?.Ask(transcript);
+                });
+                trace.Log("voice-local");
+                return;
+            }
+
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                _inputBox.PlaceholderText = "Ask VoxClick...";
+                try { overlay?.Close(); } catch { }
+                _buddyText.Text = "Didn't catch that. Try again.";
+            });
+        }
+        catch (Exception ex)
+        {
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                try { overlay?.Close(); } catch { }
+                _inputBox.PlaceholderText = "Ask VoxClick...";
+                _buddyText.Text = $"Mic: {ex.Message}";
+            });
+        }
+        finally
+        {
+            try { recorder?.Dispose(); } catch { }
+        }
     }
 
     private void SendButton_Click(object sender, RoutedEventArgs e)
     {
         SendCommand();
-    }
-
-    private void ModeSelector_SelectionChanged(object sender, SelectionChangedEventArgs e)
-    {
-        if (_modeSelector.SelectedItem is string modeLabel && Modes.TryGetValue(modeLabel, out var mode))
-        {
-            _state.SelectMode(mode);
-        }
     }
 
     private void SendCommand()

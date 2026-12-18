@@ -1,0 +1,159 @@
+using System;
+using System.Collections.Generic;
+using System.Text.Json;
+using Xunit;
+using FluentAssertions;
+using Freefall.Windows;
+
+namespace Freefall.Windows.Tests;
+
+public class ModelEndpointTests
+{
+    private static ModelEndpoint Resolve(
+        string? provider, string? model, string? baseUrl,
+        Dictionary<string, string>? secrets = null,
+        Dictionary<string, string>? env = null) =>
+        ModelEndpoints.Resolve(provider, model, baseUrl, "",
+            a => secrets != null && secrets.TryGetValue(a, out var v) ? v : null,
+            n => env != null && env.TryGetValue(n, out var v) ? v : null);
+
+    [Fact]
+    public void NineRouterPreset_ResolvesDefaultLocalEndpoint()
+    {
+        var ep = Resolve("9Router (OpenAI-compatible)", "oc-gpt", "");
+        ep.Protocol.Should().Be(ModelProtocol.OpenAICompatible);
+        ep.Vendor.Should().Be("openai-compatible");
+        ep.BaseUrl.Should().Be("http://localhost:20128/v1");
+        ep.Model.Should().Be("oc-gpt");
+        ep.RequiresApiKey.Should().BeFalse();
+        ep.Usable.Should().BeTrue();
+    }
+
+    [Fact]
+    public void CustomBaseUrl_WinsOverPreset_AndIsNormalized()
+    {
+        var ep = Resolve("9Router (OpenAI-compatible)", "m", "http://localhost:20128/v1/chat/completions/");
+        ep.BaseUrl.Should().Be("http://localhost:20128/v1");
+    }
+
+    [Fact]
+    public void EnvOverrides_Settings()
+    {
+        var ep = Resolve("Google Gemini", "gemini-3.1-flash-lite", "",
+            env: new Dictionary<string, string>
+            {
+                ["VOXCLICK_PROVIDER"] = "9Router (OpenAI-compatible)",
+                ["VOXCLICK_BASE_URL"] = "http://localhost:9999/v1",
+                ["VOXCLICK_MODEL"] = "env-model",
+                ["VOXCLICK_API_KEY"] = "env-key",
+            });
+        ep.Protocol.Should().Be(ModelProtocol.OpenAICompatible);
+        ep.BaseUrl.Should().Be("http://localhost:9999/v1");
+        ep.Model.Should().Be("env-model");
+        ep.ApiKey.Should().Be("env-key");
+    }
+
+    [Fact]
+    public void PerProviderSecret_IsUsed()
+    {
+        var ep = Resolve("OpenAI-compatible (custom)", "m", "http://h:1/v1",
+            secrets: new Dictionary<string, string> { ["OPENAI_COMPATIBLE_API_KEY"] = "sk-router" });
+        ep.ApiKey.Should().Be("sk-router");
+    }
+
+    [Fact]
+    public void GeminiDefault_KeepsFlashLitePin_AndRequiresKey()
+    {
+        var ep = Resolve("Google Gemini", "", "");
+        ep.Protocol.Should().Be(ModelProtocol.Gemini);
+        ep.Model.Should().Be(AppState.FastVisionModel);
+        ep.RequiresApiKey.Should().BeTrue();
+        ep.Usable.Should().BeFalse();
+    }
+
+    [Fact]
+    public void MissingModel_IsUnusable_WithReason()
+    {
+        var ep = Resolve("9Router (OpenAI-compatible)", "", "");
+        ep.Usable.Should().BeFalse();
+        ep.UnusableReason.Should().Contain("No model");
+    }
+
+    [Fact]
+    public void ToOpenAIChatPayload_TranslatesSystemImageAudioAndGenConfig()
+    {
+        var ep = Resolve("9Router (OpenAI-compatible)", "oc-gpt", "");
+        var gemini = """
+            {"systemInstruction":{"parts":[{"text":"SYS"}]},
+             "contents":[{"role":"user","parts":[
+               {"text":"hello"},
+               {"inlineData":{"mimeType":"image/jpeg","data":"IMG"}},
+               {"inlineData":{"mimeType":"audio/wav","data":"AUD"}}]}],
+             "generationConfig":{"responseMimeType":"application/json","temperature":0.1,"maxOutputTokens":260}}
+            """;
+        var json = ModelEndpoints.ToOpenAIChatPayload(ep, gemini);
+        using var doc = JsonDocument.Parse(json);
+        var root = doc.RootElement;
+        root.GetProperty("model").GetString().Should().Be("oc-gpt");
+        root.GetProperty("max_tokens").GetInt32().Should().Be(260);
+        root.GetProperty("response_format").GetProperty("type").GetString().Should().Be("json_object");
+        var messages = root.GetProperty("messages");
+        messages[0].GetProperty("role").GetString().Should().Be("system");
+        messages[0].GetProperty("content").GetString().Should().Be("SYS");
+        var parts = messages[1].GetProperty("content");
+        parts[0].GetProperty("type").GetString().Should().Be("text");
+        parts[1].GetProperty("type").GetString().Should().Be("image_url");
+        parts[1].GetProperty("image_url").GetProperty("url").GetString()
+            .Should().Be("data:image/jpeg;base64,IMG");
+        parts[2].GetProperty("type").GetString().Should().Be("input_audio");
+        parts[2].GetProperty("input_audio").GetProperty("format").GetString().Should().Be("wav");
+    }
+
+    [Fact]
+    public void ToOpenAIChatPayload_OllamaOmitsResponseFormat()
+    {
+        var ep = Resolve("Ollama (Local)", "llama3.1", "");
+        var json = ModelEndpoints.ToOpenAIChatPayload(ep,
+            """{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"generationConfig":{"responseMimeType":"application/json"}}""");
+        json.Should().NotContain("response_format");
+    }
+
+    [Fact]
+    public void ParseModels_ReadsVisionCapabilities()
+    {
+        var models = ModelEndpoints.ParseModels("""
+            {"data":[
+              {"id":"oc-gpt","capabilities":{"vision":true,"audioInput":true}},
+              {"id":"text-only","capabilities":{"vision":false}},
+              {"id":"plain"}]}
+            """);
+        models.Should().HaveCount(3);
+        models[0].Vision.Should().BeTrue();
+        models[0].AudioInput.Should().BeTrue();
+        models[1].Vision.Should().BeFalse();
+        models[2].Vision.Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData("```json\n{\"a\":1}\n```", "{\"a\":1}")]
+    [InlineData("{\"a\":1}", "{\"a\":1}")]
+    [InlineData("```\n{\"a\":1}\n```", "{\"a\":1}")]
+    public void StripCodeFence_RemovesFences(string input, string expected)
+    {
+        ModelEndpoints.StripCodeFence(input).Should().Be(expected);
+    }
+
+    [Fact]
+    public void BrainLaunch_NineRouterProviderInfo()
+    {
+        var info = BrainLaunch.ProviderForName("9Router (OpenAI-compatible)");
+        info.Should().NotBeNull();
+        info!.Vendor.Should().Be("openai-compatible");
+        info.KeyAccount.Should().Be("OPENAI_COMPATIBLE_API_KEY");
+        info.DefaultBaseUrl.Should().Be("http://localhost:20128/v1");
+        BrainLaunch.ProviderSpec("9Router (OpenAI-compatible)", "oc-gpt")
+            .Should().Be("openai-compatible:oc-gpt");
+        BrainLaunch.BrainKeyAccounts("9Router (OpenAI-compatible)", "")
+            .Should().Contain("OPENAI_COMPATIBLE_API_KEY");
+    }
+}

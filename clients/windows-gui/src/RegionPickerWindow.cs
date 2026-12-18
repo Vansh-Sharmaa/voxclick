@@ -20,8 +20,10 @@ public sealed class RegionPickerWindow : Window
     private readonly Action<RectInt32?> _onPicked;
     private readonly RectInt32 _bounds;
     private readonly double _scale;
-    private readonly Canvas _canvas;
-    private readonly Border _selection;
+    private Canvas _canvas = null!;
+    private Border _selection = null!;
+    private Button _cancelButton = null!;
+    private EventHandler<AppTheme>? _themeHandler;
     private Point _start;
     private bool _dragging;
     private bool _done;
@@ -40,62 +42,11 @@ public sealed class RegionPickerWindow : Window
             presenter.SetBorderAndTitleBar(false, false);
         }
 
-        _canvas = new Canvas
-        {
-            Background = new SolidColorBrush(Microsoft.UI.ColorHelper.FromArgb(110, 0, 0, 0))
-        };
-        _canvas.PointerPressed += OnPressed;
-        _canvas.PointerMoved += OnMoved;
-        _canvas.PointerReleased += OnReleased;
-        _canvas.PointerCanceled += OnCanceled;
+        Content = BuildContent();
+        ThemeManager.RegisterWindow(this);
 
-        _selection = new Border
-        {
-            BorderBrush = new SolidColorBrush(Microsoft.UI.Colors.DodgerBlue),
-            BorderThickness = new Thickness(2),
-            Background = new SolidColorBrush(Microsoft.UI.ColorHelper.FromArgb(40, 59, 130, 246)),
-            Visibility = Visibility.Collapsed,
-            IsHitTestVisible = false
-        };
-        _canvas.Children.Add(_selection);
-
-        var hint = new TextBlock
-        {
-            Text = "Drag to select a region for the next request.",
-            Foreground = new SolidColorBrush(Microsoft.UI.Colors.White),
-            FontSize = 16,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        var cancel = new Button
-        {
-            Content = "Cancel (Esc)",
-            Padding = new Thickness(14, 6, 14, 6),
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        var escape = new KeyboardAccelerator { Key = global::Windows.System.VirtualKey.Escape };
-        escape.Invoked += (_, args) =>
-        {
-            args.Handled = true;
-            ClosePicker(null);
-        };
-        cancel.KeyboardAccelerators.Add(escape);
-        cancel.Click += (_, _) => ClosePicker(null);
-
-        var topBar = new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            HorizontalAlignment = HorizontalAlignment.Right,
-            VerticalAlignment = VerticalAlignment.Top,
-            Spacing = 12,
-            Margin = new Thickness(0, 16, 24, 0)
-        };
-        topBar.Children.Add(hint);
-        topBar.Children.Add(cancel);
-
-        var root = new Grid();
-        root.Children.Add(_canvas);
-        root.Children.Add(topBar);
-        Content = root;
+        _themeHandler = (_, _) => DispatcherQueue.TryEnqueue(RebuildForTheme);
+        ThemeManager.ThemeChanged += _themeHandler;
 
         AppWindow.MoveAndResize(_bounds);
 
@@ -107,6 +58,12 @@ public sealed class RegionPickerWindow : Window
 
         Closed += (_, _) =>
         {
+            if (_themeHandler != null)
+            {
+                ThemeManager.ThemeChanged -= _themeHandler;
+                _themeHandler = null;
+            }
+
             if (!_done)
             {
                 _done = true;
@@ -121,8 +78,119 @@ public sealed class RegionPickerWindow : Window
             {
                 SetWindowPos(h, new IntPtr(-1), _bounds.X, _bounds.Y, _bounds.Width, _bounds.Height, 0x0040);
             }
-            cancel.Focus(FocusState.Programmatic);
+            _cancelButton.Focus(FocusState.Programmatic);
         };
+    }
+
+    private Grid BuildContent()
+    {
+        _canvas = new Canvas
+        {
+            Background = UiKit.Brush("AppScrimBrush"),
+        };
+        _canvas.PointerPressed += OnPressed;
+        _canvas.PointerMoved += OnMoved;
+        _canvas.PointerReleased += OnReleased;
+        _canvas.PointerCanceled += OnCanceled;
+
+        var accent = UiKit.Color("AppAccentBrush");
+        _selection = new Border
+        {
+            BorderBrush = UiKit.Brush("AppAccentBrush"),
+            BorderThickness = new Thickness(2),
+            CornerRadius = new CornerRadius(4),
+            Background = new SolidColorBrush(global::Windows.UI.Color.FromArgb(36, accent.R, accent.G, accent.B)),
+            Visibility = Visibility.Collapsed,
+            IsHitTestVisible = false,
+        };
+        _canvas.Children.Add(_selection);
+
+        var title = UiKit.Text("Select a region", UiTextStyle.BodyStrong);
+        var hint = UiKit.Text("Drag to capture. Esc or right-click cancels.", UiTextStyle.Caption);
+        var copy = new StackPanel
+        {
+            Spacing = 1,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children = { title, hint },
+        };
+
+        var divider = new Border
+        {
+            Width = 1,
+            Height = 22,
+            Background = UiKit.Brush("AppBorderSubtleBrush"),
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(2, 0, 2, 0),
+        };
+
+        var escKey = UiKit.Keycap("Esc");
+        escKey.VerticalAlignment = VerticalAlignment.Center;
+
+        _cancelButton = UiKit.GhostButton("Cancel", () => ClosePicker(null));
+        _cancelButton.Padding = new Thickness(10, 5, 10, 5);
+        _cancelButton.MinHeight = 30;
+
+        var escape = new KeyboardAccelerator { Key = global::Windows.System.VirtualKey.Escape };
+        escape.Invoked += (_, args) =>
+        {
+            args.Handled = true;
+            ClosePicker(null);
+        };
+        _cancelButton.KeyboardAccelerators.Add(escape);
+
+        var barRow = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            VerticalAlignment = VerticalAlignment.Center,
+            Spacing = 10,
+            Children =
+            {
+                UiKit.IconBadge(AppIconKind.Region, 32, accent: true, radius: UiTokens.RadiusSmall),
+                copy,
+                divider,
+                escKey,
+                _cancelButton,
+            },
+        };
+
+        var topBar = new Border
+        {
+            Background = UiKit.Brush("AppHudSurfaceBrush"),
+            BorderBrush = UiKit.Brush("AppHudBorderBrush"),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(UiTokens.RadiusLarge),
+            Padding = new Thickness(12, 8, 10, 8),
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Top,
+            Margin = new Thickness(0, 16, 24, 0),
+            Child = barRow,
+        };
+
+        var root = new Grid();
+        root.Children.Add(_canvas);
+        root.Children.Add(topBar);
+        UiKit.ApplyControlResources(root);
+        return root;
+    }
+
+    private void RebuildForTheme()
+    {
+        if (_done) return;
+
+        var selectionVisible = _selection.Visibility;
+        var left = Canvas.GetLeft(_selection);
+        var top = Canvas.GetTop(_selection);
+        var width = _selection.Width;
+        var height = _selection.Height;
+
+        Content = BuildContent();
+        _selection.Visibility = selectionVisible;
+        Canvas.SetLeft(_selection, left);
+        Canvas.SetTop(_selection, top);
+        _selection.Width = width;
+        _selection.Height = height;
+        ThemeManager.ApplyToWindow(this);
+        _cancelButton.Focus(FocusState.Programmatic);
     }
 
     private void OnPressed(object sender, PointerRoutedEventArgs e)

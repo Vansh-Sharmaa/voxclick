@@ -1,5 +1,4 @@
 using System;
-using System.Runtime.InteropServices;
 using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -17,8 +16,8 @@ namespace Freefall.Windows.UI;
 /// </summary>
 public sealed partial class ShortcutPickerWindow : Window
 {
-    private const int WindowWidthDip = 420;
-    private const int WindowHeightDip = 330;
+    private const int WindowWidthDip = 440;
+    private const int WindowHeightDip = 360;
 
     private readonly AppState _state;
     private readonly string _propertyName;
@@ -41,69 +40,65 @@ public sealed partial class ShortcutPickerWindow : Window
         _allowNone = propertyName == "Stop";
         _onChanged = onChanged;
 
-        Title = "Change shortcut";
+        UiKit.ConfigureWindow(
+            this,
+            "Change shortcut",
+            WindowWidthDip,
+            WindowHeightDip,
+            resizable: false,
+            center: true,
+            mica: false,
+            extendContentIntoTitleBar: false);
 
         _captureText = new TextBlock
         {
             Text = "Press your shortcut",
-            FontSize = 16,
-            FontFamily = new FontFamily("Consolas"),
+            FontSize = UiTokens.FontTitle,
+            FontFamily = new FontFamily(UiTokens.FontMonoFamily),
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            Foreground = UiKit.Brush("AppTextPrimaryBrush"),
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center,
-            TextAlignment = TextAlignment.Center
+            TextAlignment = TextAlignment.Center,
+            TextWrapping = TextWrapping.Wrap,
         };
 
         _captureButton = new Button
         {
             Content = _captureText,
-            Height = 64,
+            Height = 68,
             HorizontalAlignment = HorizontalAlignment.Stretch,
             HorizontalContentAlignment = HorizontalAlignment.Center,
             VerticalContentAlignment = VerticalAlignment.Center,
-            Background = Brush("SurfaceElevatedBrush"),
-            BorderBrush = Brush("BorderFocusBrush"),
-            BorderThickness = new Thickness(2),
-            CornerRadius = new CornerRadius(8)
+            CornerRadius = new CornerRadius(UiTokens.RadiusSmall),
+            Padding = new Thickness(12, 8, 12, 8),
         };
+        UiKit.ApplyButtonVisuals(_captureButton, UiButtonKind.Secondary);
+        var captureResources = _captureButton.Resources;
+        captureResources["ButtonBackground"] = UiKit.Brush("AppSurfaceSunkenBrush");
+        captureResources["ButtonBackgroundPointerOver"] = UiKit.Brush("AppSurfaceRaisedBrush");
+        captureResources["ButtonBackgroundPressed"] = UiKit.Brush("AppSurfaceRaisedBrush");
+        captureResources["ButtonBorderBrush"] = UiKit.Brush("AppBorderStrongBrush");
+        captureResources["ButtonBorderBrushPointerOver"] = UiKit.Brush("AppFocusRingBrush");
+        captureResources["ButtonBorderBrushPressed"] = UiKit.Brush("AppFocusRingBrush");
         _captureButton.Click += (_, _) => _captureButton.Focus(FocusState.Programmatic);
         _captureButton.Loaded += (_, _) => _captureButton.Focus(FocusState.Programmatic);
 
-        _hintText = new TextBlock
-        {
-            Text = "Hold Ctrl, Alt or Win with a letter, number, F-key, Space, Tab or Enter.",
-            FontSize = 12,
-            Foreground = Brush("TextSecondaryBrush"),
-            TextWrapping = TextWrapping.Wrap,
-            MinHeight = 34
-        };
+        _hintText = UiKit.Text(
+            "Hold Ctrl, Alt or Win with a letter, number, F-key, Space, Tab or Enter.",
+            UiTextStyle.Caption,
+            wrap: true);
+        _hintText.MinHeight = 34;
 
-        _clearButton = new Button
-        {
-            Content = "Clear",
-            Padding = new Thickness(16, 8, 16, 8),
-            HorizontalAlignment = HorizontalAlignment.Left,
-            Visibility = _allowNone ? Visibility.Visible : Visibility.Collapsed
-        };
-        _clearButton.Click += (_, _) => ClearCapture();
+        _clearButton = UiKit.SecondaryButton("Clear", ClearCapture);
+        _clearButton.HorizontalAlignment = HorizontalAlignment.Left;
+        _clearButton.Visibility = _allowNone ? Visibility.Visible : Visibility.Collapsed;
 
-        var cancelButton = new Button
-        {
-            Content = "Cancel",
-            Padding = new Thickness(16, 8, 16, 8)
-        };
-        cancelButton.Click += (_, _) => Close();
+        var cancelButton = UiKit.SecondaryButton("Cancel", () => Close());
+        _saveButton = UiKit.PrimaryButton("Save", Save);
+        _saveButton.IsEnabled = false;
 
-        _saveButton = new Button
-        {
-            Content = "Save",
-            Padding = new Thickness(20, 8, 20, 8),
-            IsEnabled = false,
-            Background = Brush("FreefallPrimaryBrush"),
-            Foreground = new SolidColorBrush(Microsoft.UI.Colors.White)
-        };
-        _saveButton.Click += (_, _) => Save();
-
-        var buttons = new Grid { ColumnSpacing = 8, Margin = new Thickness(0, 6, 0, 0) };
+        var buttons = new Grid { ColumnSpacing = UiTokens.Space2, Margin = new Thickness(0, 4, 0, 0) };
         buttons.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         buttons.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         buttons.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -114,26 +109,26 @@ public sealed partial class ShortcutPickerWindow : Window
         buttons.Children.Add(cancelButton);
         buttons.Children.Add(_saveButton);
 
-        var stack = new StackPanel { Margin = new Thickness(24), Spacing = 12 };
-        stack.Children.Add(new TextBlock
-        {
-            Text = "Change shortcut",
-            FontSize = 20,
-            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold
-        });
-        stack.Children.Add(new TextBlock
-        {
-            Text = $"Press the keys you want to use for {label}.",
-            FontSize = 13,
-            Foreground = Brush("TextSecondaryBrush"),
-            TextWrapping = TextWrapping.Wrap
-        });
-        stack.Children.Add(_captureButton);
-        stack.Children.Add(_hintText);
-        stack.Children.Add(buttons);
+        var heading = new StackPanel { Spacing = UiTokens.Space1 };
+        heading.Children.Add(UiKit.Text("Change shortcut", UiTextStyle.Title));
+        heading.Children.Add(UiKit.Text($"Press the keys you want to use for {label}.", UiTextStyle.Secondary, wrap: true));
 
-        var root = new Grid { Background = Brush("SurfaceBrush") };
+        var stack = new StackPanel
+        {
+            Spacing = UiTokens.Space3,
+            Children =
+            {
+                heading,
+                _captureButton,
+                _hintText,
+                buttons,
+            },
+        };
+        stack.Margin = new Thickness(24, 20, 24, 22);
+
+        var root = new Grid { Background = UiKit.Brush("AppCanvasBrush") };
         root.Children.Add(stack);
+        UiKit.ApplyControlResources(root);
         root.PreviewKeyDown += OnPreviewKeyDown;
         root.PreviewKeyUp += OnPreviewKeyUp;
         root.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(OnRootPointerPressed), true);
@@ -148,8 +143,6 @@ public sealed partial class ShortcutPickerWindow : Window
                 DispatcherQueue.TryEnqueue(() => _captureButton.Focus(FocusState.Programmatic));
             }
         };
-
-        CenterOnScreen();
     }
 
     private void OnRootPointerPressed(object sender, PointerRoutedEventArgs e)
@@ -175,8 +168,6 @@ public sealed partial class ShortcutPickerWindow : Window
             $"shortcut-picker:{propertyName}",
             () => new ShortcutPickerWindow(state, propertyName, label, onChanged));
     }
-
-    private static SolidColorBrush Brush(string key) => (SolidColorBrush)Application.Current.Resources[key];
 
     private static bool IsDown(VirtualKey key)
     {
@@ -296,9 +287,10 @@ public sealed partial class ShortcutPickerWindow : Window
     private void ShowHint(string text, bool warning)
     {
         _hintText.Text = text;
-        _hintText.Foreground = warning
-            ? new SolidColorBrush(Microsoft.UI.Colors.Orange)
-            : Brush("TextSecondaryBrush");
+        _hintText.Foreground = UiKit.Brush(warning ? "AppTextPrimaryBrush" : "AppTextSecondaryBrush");
+        _hintText.FontWeight = warning
+            ? Microsoft.UI.Text.FontWeights.SemiBold
+            : Microsoft.UI.Text.FontWeights.Normal;
     }
 
     private void Save()
@@ -350,23 +342,4 @@ public sealed partial class ShortcutPickerWindow : Window
         _onChanged?.Invoke();
         Close();
     }
-
-    private void CenterOnScreen()
-    {
-        var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
-        var dpi = GetDpiForWindow(hwnd);
-        var scale = dpi > 0 ? dpi / 96.0 : 1.0;
-        var bounds = Microsoft.UI.Windowing.DisplayArea.Primary?.WorkArea
-            ?? new global::Windows.Graphics.RectInt32(0, 0, 1920, 1080);
-        var width = Math.Min((int)Math.Round(WindowWidthDip * scale), bounds.Width);
-        var height = Math.Min((int)Math.Round(WindowHeightDip * scale), bounds.Height);
-        AppWindow.MoveAndResize(new global::Windows.Graphics.RectInt32(
-            bounds.X + (bounds.Width - width) / 2,
-            bounds.Y + (bounds.Height - height) / 2,
-            width,
-            height));
-    }
-
-    [DllImport("user32.dll")]
-    private static extern uint GetDpiForWindow(IntPtr hwnd);
 }

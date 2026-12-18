@@ -1,17 +1,16 @@
 using System;
-using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Media;
+using Freefall.Windows.UI;
 
 namespace Freefall.Windows;
 
 /// <summary>
-/// A small always-on-top Confirm / Cancel pill shown before the autonomous
+/// A small always-on-top Confirm / Cancel dialog shown before the autonomous
 /// agent runs a destructive PowerShell command (deleting files, stopping
 /// processes, shutting down, ...). Closing it, pressing Escape or letting the
 /// countdown run out is a Cancel: the command is never run without an explicit
@@ -19,8 +18,8 @@ namespace Freefall.Windows;
 /// </summary>
 public sealed class ActionConfirmWindow : Window
 {
-    private const int WindowWidthDip = 460;
-    private const int WindowHeightDip = 210;
+    private const int WindowWidthDip = 500;
+    private const int WindowHeightDip = 270;
     private const int CountdownSeconds = 20;
 
     private readonly TaskCompletionSource<bool> _result = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -31,66 +30,83 @@ public sealed class ActionConfirmWindow : Window
     private int _remaining = CountdownSeconds;
     private bool _answered;
 
-    private ActionConfirmWindow(string summary)
+    private ActionConfirmWindow(string summary, string? heading = null)
     {
-        Title = "VoxClick needs your permission";
-        SystemBackdrop = new MicaBackdrop();
+        UiKit.ConfigureWindow(
+            this,
+            "VoxClick needs your permission",
+            WindowWidthDip,
+            WindowHeightDip,
+            resizable: false,
+            center: true,
+            mica: false,
+            extendContentIntoTitleBar: false);
 
-        _countdownText = new TextBlock
-        {
-            FontSize = 12,
-            Foreground = new SolidColorBrush(Microsoft.UI.Colors.Gray)
-        };
+        _countdownText = UiKit.Text(string.Empty, UiTextStyle.Caption, wrap: true);
+        _countdownText.VerticalAlignment = VerticalAlignment.Center;
 
-        _cancelButton = new Button
-        {
-            Content = "Cancel",
-            Padding = new Thickness(20, 8, 20, 8),
-            MinWidth = 110
-        };
-        _cancelButton.Click += (_, _) => Answer(false);
-
-        var runButton = new Button
-        {
-            Content = "Run",
-            Padding = new Thickness(20, 8, 20, 8),
-            MinWidth = 110,
-            Background = new SolidColorBrush(Microsoft.UI.ColorHelper.FromArgb(255, 220, 38, 38)),
-            Foreground = new SolidColorBrush(Microsoft.UI.Colors.White)
-        };
-        runButton.Click += (_, _) => Answer(true);
+        _cancelButton = UiKit.SecondaryButton("Cancel", () => Answer(false));
+        _cancelButton.MinWidth = 100;
+        var runButton = UiKit.PrimaryButton("Run", () => Answer(true));
+        runButton.MinWidth = 100;
 
         var buttons = new StackPanel
         {
             Orientation = Orientation.Horizontal,
             HorizontalAlignment = HorizontalAlignment.Right,
-            Spacing = 10,
-            Margin = new Thickness(0, 12, 0, 0)
+            Spacing = UiTokens.Space2,
+            VerticalAlignment = VerticalAlignment.Center,
         };
         buttons.Children.Add(_cancelButton);
         buttons.Children.Add(runButton);
 
-        var stack = new StackPanel { Spacing = 10, Margin = new Thickness(20) };
-        stack.Children.Add(new TextBlock
+        var footer = new Grid
         {
-            Text = "VoxClick wants to run a destructive command:",
-            FontSize = 13,
-            Foreground = new SolidColorBrush(Microsoft.UI.Colors.Gray),
-            TextWrapping = TextWrapping.Wrap
-        });
-        stack.Children.Add(new TextBlock
-        {
-            Text = summary,
-            FontSize = 14,
-            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
-            TextWrapping = TextWrapping.Wrap,
-            MaxLines = 4,
-            TextTrimming = TextTrimming.CharacterEllipsis
-        });
-        stack.Children.Add(_countdownText);
-        stack.Children.Add(buttons);
+            ColumnSpacing = UiTokens.Space3,
+            ColumnDefinitions =
+            {
+                new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) },
+                new ColumnDefinition { Width = GridLength.Auto },
+            },
+        };
+        Grid.SetColumn(_countdownText, 0);
+        Grid.SetColumn(buttons, 1);
+        footer.Children.Add(_countdownText);
+        footer.Children.Add(buttons);
 
-        Content = stack;
+        var textStack = new StackPanel { Spacing = UiTokens.Space2, VerticalAlignment = VerticalAlignment.Center };
+        textStack.Children.Add(UiKit.Text(heading ?? "VoxClick wants to run a destructive command:", UiTextStyle.Meta, wrap: true));
+        var summaryText = UiKit.Text(summary, UiTextStyle.BodyStrong, wrap: true);
+        summaryText.MaxLines = 4;
+        summaryText.TextTrimming = TextTrimming.CharacterEllipsis;
+        textStack.Children.Add(summaryText);
+
+        var header = new Grid { ColumnSpacing = UiTokens.Space3 };
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        var badge = UiKit.IconBadge(AppIconKind.Alert, 40, accent: true);
+        Grid.SetColumn(badge, 0);
+        Grid.SetColumn(textStack, 1);
+        header.Children.Add(badge);
+        header.Children.Add(textStack);
+
+        var layout = new Grid
+        {
+            RowSpacing = UiTokens.Space4,
+            RowDefinitions =
+            {
+                new RowDefinition { Height = new GridLength(1, GridUnitType.Star) },
+                new RowDefinition { Height = GridLength.Auto },
+            },
+        };
+        Grid.SetRow(header, 0);
+        Grid.SetRow(footer, 1);
+        layout.Children.Add(header);
+        layout.Children.Add(footer);
+
+        var root = UiKit.Root(layout, new Thickness(24, 20, 24, 20));
+        UiKit.ApplyControlResources(root);
+        Content = root;
 
         Closed += (_, _) =>
         {
@@ -114,19 +130,6 @@ public sealed class ActionConfirmWindow : Window
             p.IsMaximizable = false;
         }
 
-        var area = DisplayArea.Primary?.WorkArea ?? new global::Windows.Graphics.RectInt32(0, 0, 1920, 1080);
-        var scale = 1.0;
-        var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
-        var dpi = GetDpiForWindow(hwnd);
-        if (dpi > 0) scale = dpi / 96.0;
-        var physW = (int)Math.Round(WindowWidthDip * scale);
-        var physH = (int)Math.Round(WindowHeightDip * scale);
-        AppWindow.MoveAndResize(new global::Windows.Graphics.RectInt32(
-            area.X + Math.Max(0, (area.Width - physW) / 2),
-            area.Y + Math.Max(0, (area.Height - physH) / 2),
-            physW,
-            physH));
-
         StartCountdown();
     }
 
@@ -136,6 +139,13 @@ public sealed class ActionConfirmWindow : Window
     /// A cancelled token or a closed dialog answers false.
     /// </summary>
     public static Task<bool> AskAsync(DispatcherQueue dispatcher, string summary, CancellationToken token)
+        => AskAsync(dispatcher, summary, token, null);
+
+    public static Task<bool> AskAsync(
+        DispatcherQueue dispatcher,
+        string summary,
+        CancellationToken token,
+        string? heading)
     {
         var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         if (token.IsCancellationRequested)
@@ -148,7 +158,7 @@ public sealed class ActionConfirmWindow : Window
         {
             try
             {
-                var window = new ActionConfirmWindow(summary);
+                var window = new ActionConfirmWindow(summary, heading);
                 window._registration = token.Register(() =>
                     dispatcher.TryEnqueue(() =>
                     {
@@ -213,7 +223,4 @@ public sealed class ActionConfirmWindow : Window
         _result.TrySetResult(accept);
         try { Close(); } catch { }
     }
-
-    [DllImport("user32.dll")]
-    private static extern uint GetDpiForWindow(IntPtr hwnd);
 }

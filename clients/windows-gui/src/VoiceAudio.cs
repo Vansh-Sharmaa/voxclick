@@ -50,6 +50,33 @@ public static class AudioLevel
         var db = 20 * Math.Log10(rms);
         return Math.Min(1, Math.Max(0, (db + 50) / 50));
     }
+
+    /// <summary>RMS level 0...1 for little-endian PCM16 bytes, same scale as <see cref="Level"/>.</summary>
+    public static double LevelPcm16(ReadOnlySpan<byte> pcm16)
+    {
+        var count = pcm16.Length / 2;
+        if (count == 0)
+        {
+            return 0;
+        }
+
+        var sum = 0.0;
+        for (var i = 0; i < count; i++)
+        {
+            var sample = (short)(pcm16[i * 2] | (pcm16[i * 2 + 1] << 8));
+            var f = sample / 32768.0;
+            sum += f * f;
+        }
+
+        var rms = Math.Sqrt(sum / count);
+        if (rms <= 0)
+        {
+            return 0;
+        }
+
+        var db = 20 * Math.Log10(rms);
+        return Math.Min(1, Math.Max(0, (db + 50) / 50));
+    }
 }
 
 /// <summary>
@@ -268,6 +295,18 @@ public sealed class VoicePlayer : IDisposable
     private bool _failed;
 
     public bool Running { get; private set; }
+
+    /// <summary>True while queued audio is still playing or waiting to play.</summary>
+    public bool IsPlaying
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _current != null || _queue.Count > 0;
+            }
+        }
+    }
 
     public async Task<bool> StartAsync()
     {

@@ -89,4 +89,73 @@ public class DynamicAgentTests
     {
         DynamicAgent.SendKeysFor(key).Should().Be(expected);
     }
+
+    [Fact]
+    public void EarlyAction_ReturnsOnceActionObjectCloses()
+    {
+        const string partial =
+            "{\"reply\":\"Opening Notepad\",\"transcript\":\"open notepad\",\"action\":{\"type\":\"open\",\"target\":\"notepad\"},";
+
+        var action = DynamicAgent.TryParseEarlyAction(partial);
+
+        action.Should().NotBeNull();
+        action!.Type.Should().Be("open");
+        action.Target.Should().Be("notepad");
+        action.Reply.Should().Be("Opening Notepad");
+        action.Transcript.Should().Be("open notepad");
+    }
+
+    [Fact]
+    public void EarlyAction_WaitsForCompleteActionObject()
+    {
+        const string partial =
+            "{\"reply\":\"Clicking\",\"action\":{\"type\":\"click\",\"element\":3";
+
+        DynamicAgent.TryParseEarlyAction(partial).Should().BeNull();
+    }
+
+    [Fact]
+    public void EarlyAction_HandlesNestedBracesInsideStrings()
+    {
+        const string partial =
+            "{\"reply\":\"Typing\",\"transcript\":\"type {hello}\",\"action\":{\"type\":\"type\",\"text\":\"a {b} c\"}";
+
+        var action = DynamicAgent.TryParseEarlyAction(partial);
+
+        action.Should().NotBeNull();
+        action!.Type.Should().Be("type");
+        action.Text.Should().Be("a {b} c");
+        action.Transcript.Should().Be("type {hello}");
+    }
+
+    [Theory]
+    [InlineData("win+up", 0x26, false, false, false, true)]
+    [InlineData("ctrl+win+left", 0x25, true, false, false, true)]
+    [InlineData("windows+d", 0x44, false, false, false, true)]
+    [InlineData("media_play_pause", 0xB3, false, false, false, false)]
+    [InlineData("media_next", 0xB0, false, false, false, false)]
+    [InlineData("media_prev", 0xB1, false, false, false, false)]
+    [InlineData("volume_mute", 0xAD, false, false, false, false)]
+    [InlineData("volume_up", 0xAF, false, false, false, false)]
+    [InlineData("volume_down", 0xAE, false, false, false, false)]
+    public void ParseKeyCombo_SupportsWinAndMediaKeys(
+        string combo, int expectedVk, bool expectedCtrl, bool expectedAlt, bool expectedShift, bool expectedWin)
+    {
+        DynamicAgent.TryParseKeyCombo(combo, out var vk, out var ctrl, out var alt, out var shift, out var win)
+            .Should().BeTrue();
+        vk.Should().Be((ushort)expectedVk);
+        ctrl.Should().Be(expectedCtrl);
+        alt.Should().Be(expectedAlt);
+        shift.Should().Be(expectedShift);
+        win.Should().Be(expectedWin);
+    }
+
+    [Theory]
+    [InlineData("hyper+a")]
+    [InlineData("win+notakey")]
+    [InlineData("")]
+    public void ParseKeyCombo_RejectsUnknownModifiersOrKeys(string combo)
+    {
+        DynamicAgent.TryParseKeyCombo(combo, out _, out _, out _, out _, out _).Should().BeFalse();
+    }
 }

@@ -22,6 +22,7 @@ public sealed partial class App : Application
     public void Initialize(IServiceProvider services)
     {
         _services = services;
+        ThemeManager.Initialize(services.GetService<SettingsManager>());
     }
 
     protected override void OnLaunched(LaunchActivatedEventArgs args)
@@ -42,6 +43,7 @@ public sealed partial class App : Application
         // Keep VoxClick's own HUD out of screen captures (the agent never sees
         // its own windows, and screen shares do not show them).
         CaptureExclusion.Apply(window);
+        ThemeManager.RegisterWindow(window);
         _windows[name] = window;
         window.Closed += (s, e) => _windows.Remove(name);
         window.Activate();

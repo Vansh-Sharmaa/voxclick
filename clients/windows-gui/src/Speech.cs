@@ -32,6 +32,18 @@ public sealed class SystemSpeech : IDisposable
     /// <summary>0...1, 0.5 is normal speed.</summary>
     public double Rate { get; set; } = 0.5;
 
+    /// <summary>True while a spoken reply is queued or playing.</summary>
+    public bool IsSpeaking
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _draining;
+            }
+        }
+    }
+
     public void Speak(string text)
     {
         var line = text?.Trim();

@@ -63,11 +63,12 @@ internal static class GeminiClient
         string model,
         string payloadJson,
         Action<string>? onText,
-        CancellationToken token)
+        CancellationToken token,
+        string? baseUrl = null)
     {
         try
         {
-            return await StreamAsync(apiKey, model, payloadJson, onText, token).ConfigureAwait(false);
+            return await StreamAsync(apiKey, model, payloadJson, onText, token, baseUrl).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
@@ -78,7 +79,7 @@ internal static class GeminiClient
             // Retry once without streaming so a streaming quirk never breaks the action.
             try
             {
-                var text = await GenerateAsync(apiKey, model, payloadJson, token).ConfigureAwait(false);
+                var text = await GenerateAsync(apiKey, model, payloadJson, token, baseUrl).ConfigureAwait(false);
                 if (!string.IsNullOrEmpty(text)) onText?.Invoke(text);
                 return text;
             }
@@ -95,14 +96,28 @@ internal static class GeminiClient
         }
     }
 
+    /// <summary>
+    /// Gemini base URL for a call: the user's custom endpoint when set
+    /// (a v1beta under a router/proxy), else Google's. A trailing
+    /// "/v1/models/…" style paste is trimmed back to the API root.
+    /// </summary>
+    private static string GeminiBase(string? baseUrl)
+    {
+        var b = (baseUrl ?? "").Trim().TrimEnd('/');
+        if (b.Length == 0) return "https://generativelanguage.googleapis.com/v1beta";
+        if (b.EndsWith("/models", StringComparison.OrdinalIgnoreCase)) b = b[..^"/models".Length].TrimEnd('/');
+        return b.EndsWith("/v1beta", StringComparison.OrdinalIgnoreCase) ? b : b + "/v1beta";
+    }
+
     private static async Task<string> StreamAsync(
         string apiKey,
         string model,
         string payloadJson,
         Action<string>? onText,
-        CancellationToken token)
+        CancellationToken token,
+        string? baseUrl = null)
     {
-        var url = $"https://generativelanguage.googleapis.com/v1beta/models/{model}:streamGenerateContent?alt=sse&key={apiKey}";
+        var url = $"{GeminiBase(baseUrl)}/models/{model}:streamGenerateContent?alt=sse&key={apiKey}";
         using var req = new HttpRequestMessage(HttpMethod.Post, url)
         {
             Content = new StringContent(payloadJson, Encoding.UTF8, "application/json"),
@@ -171,9 +186,10 @@ internal static class GeminiClient
         string apiKey,
         string model,
         string payloadJson,
-        CancellationToken token)
+        CancellationToken token,
+        string? baseUrl = null)
     {
-        var url = $"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={apiKey}";
+        var url = $"{GeminiBase(baseUrl)}/models/{model}:generateContent?key={apiKey}";
         using var req = new HttpRequestMessage(HttpMethod.Post, url)
         {
             Content = new StringContent(payloadJson, Encoding.UTF8, "application/json"),

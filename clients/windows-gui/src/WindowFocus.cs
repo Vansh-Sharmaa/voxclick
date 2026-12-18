@@ -1,79 +1,213 @@
 using System;
+using System.Collections.Generic;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
 
 namespace Freefall.Windows;
 
 /// <summary>
 /// Local fast path for "focus &lt;window&gt;": finds an open top-level window by
-/// title and brings it to the foreground without asking a model. Returns false
-/// when no window matches so the caller can fall back to the agent.
+/// title or process name and brings it to the foreground without asking a
+/// model. A small in-memory index of recently focused windows is checked first
+/// so repeated "switch to chrome"/"focus slack" commands skip the window walk.
+/// Returns false when no window matches so the caller can fall back to the agent.
 /// </summary>
 internal static class WindowFocus
 {
     private const int SwRestore = 9;
     private const byte VkMenu = 0x12;
     private const uint KeyEventKeyUp = 0x0002;
+    private const int MaxRecent = 12;
+
+    private sealed class RecentWindow
+    {
+        public IntPtr Hwnd;
+        public string Title = "";
+        public string Process = "";
+    }
+
+    private static readonly object RecentGate = new();
+    private static readonly List<RecentWindow> Recent = new();
 
     public static bool TryFocus(string label, out string matchedTitle, bool excludeOwnProcess = true)
     {
         matchedTitle = string.Empty;
         var wanted = UiaMatch.NormalizeWindowLabel(label);
         if (wanted.Length == 0) return false;
-
-        var best = IntPtr.Zero;
-        var bestScore = 0;
-        var bestTitle = string.Empty;
         var ownPid = (uint)Environment.ProcessId;
 
-        EnumWindows((hwnd, _) =>
+        IntPtr best = IntPtr.Zero;
+        var bestScore = 0;
+        var bestTitle = string.Empty;
+
+        // 1) Recently focused windows first: no top-level window walk.
+        RecentWindow[] snapshot;
+        lock (RecentGate) { snapshot = Recent.ToArray(); }
+        List<IntPtr>? stale = null;
+        foreach (var entry in snapshot)
         {
-            if (!IsWindowVisible(hwnd)) return true;
-            var length = GetWindowTextLengthW(hwnd);
-            if (length <= 0) return true;
+            if (!IsWindow(entry.Hwnd) || !IsWindowVisible(entry.Hwnd))
+            {
+                (stale ??= new List<IntPtr>()).Add(entry.Hwnd);
+                continue;
+            }
 
-            var sb = new StringBuilder(length + 1);
-            GetWindowTextW(hwnd, sb, sb.Capacity);
-            var title = sb.ToString().Trim();
-            if (title.Length == 0) return true;
+            GetWindowThreadProcessId(entry.Hwnd, out var pid);
+            if (excludeOwnProcess && pid == ownPid) continue;
 
-            GetWindowThreadProcessId(hwnd, out var pid);
-            if (excludeOwnProcess && pid == ownPid) return true;
+            var title = ReadTitle(entry.Hwnd);
+            if (title.Length == 0) title = entry.Title;
+            if (title.Length == 0) continue;
 
-            var score = UiaMatch.WindowScore(title, wanted);
+            var score = ScoreWindow(title, entry.Process, wanted);
             if (score > bestScore)
             {
                 bestScore = score;
-                best = hwnd;
+                best = entry.Hwnd;
                 bestTitle = title;
             }
-            return true;
-        }, IntPtr.Zero);
+        }
+        if (stale != null)
+        {
+            lock (RecentGate) { Recent.RemoveAll(r => stale.Contains(r.Hwnd)); }
+        }
+
+        // 2) Full visible-window scan on a miss.
+        if (best == IntPtr.Zero)
+        {
+            var processByPid = new Dictionary<uint, string>();
+            EnumWindows((hwnd, _) =>
+            {
+                if (!IsWindowVisible(hwnd)) return true;
+                var title = ReadTitle(hwnd);
+                if (title.Length == 0) return true;
+
+                GetWindowThreadProcessId(hwnd, out var pid);
+                if (excludeOwnProcess && pid == ownPid) return true;
+
+                var score = UiaMatch.WindowScore(title, wanted);
+                if (score == 0)
+                {
+                    if (!processByPid.TryGetValue(pid, out var process))
+                    {
+                        process = ProcessName(pid);
+                        processByPid[pid] = process;
+                    }
+                    score = UiaMatch.WindowScore(process, wanted);
+                }
+
+                if (score > bestScore)
+                {
+                    bestScore = score;
+                    best = hwnd;
+                    bestTitle = title;
+                }
+                return true;
+            }, IntPtr.Zero);
+        }
 
         if (best == IntPtr.Zero) return false;
 
-        if (IsIconic(best))
+        if (!Activate(best)) return false;
+        matchedTitle = bestTitle;
+        GetWindowThreadProcessId(best, out var bestPid);
+        Remember(best, bestTitle, ProcessName(bestPid));
+        return true;
+    }
+
+    private static bool Activate(IntPtr hwnd)
+    {
+        if (IsIconic(hwnd))
         {
-            ShowWindow(best, SwRestore);
+            ShowWindow(hwnd, SwRestore);
         }
 
-        if (!SetForegroundWindow(best))
+        if (!SetForegroundWindow(hwnd))
         {
             // Foreground lock: a tap of Alt lets us hand focus over.
             keybd_event(VkMenu, 0, 0, UIntPtr.Zero);
-            SetForegroundWindow(best);
+            SetForegroundWindow(hwnd);
             keybd_event(VkMenu, 0, KeyEventKeyUp, UIntPtr.Zero);
         }
 
-        BringWindowToTop(best);
-        matchedTitle = bestTitle;
-        return true;
+        BringWindowToTop(hwnd);
+        for (var attempt = 0; attempt < 8; attempt++)
+        {
+            if (IsForeground(hwnd)) return true;
+            Thread.Sleep(10);
+        }
+        return IsForeground(hwnd);
+    }
+
+    internal static bool IsForeground(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero) return false;
+        var foreground = GetForegroundWindow();
+        if (foreground == hwnd) return true;
+        if (foreground == IntPtr.Zero) return false;
+        return GetAncestor(foreground, 2) == hwnd || GetAncestor(hwnd, 2) == foreground;
+    }
+
+    private static int ScoreWindow(string title, string process, string wanted)
+    {
+        var score = UiaMatch.WindowScore(title, wanted);
+        if (score == 0 && !string.IsNullOrWhiteSpace(process))
+        {
+            score = UiaMatch.WindowScore(process, wanted);
+        }
+        return score;
+    }
+
+    private static void Remember(IntPtr hwnd, string title, string process)
+    {
+        if (hwnd == IntPtr.Zero) return;
+        lock (RecentGate)
+        {
+            Recent.RemoveAll(r => r.Hwnd == hwnd);
+            Recent.Insert(0, new RecentWindow { Hwnd = hwnd, Title = title, Process = process });
+            if (Recent.Count > MaxRecent) Recent.RemoveRange(MaxRecent, Recent.Count - MaxRecent);
+        }
+    }
+
+    private static string ReadTitle(IntPtr hwnd)
+    {
+        try
+        {
+            var length = GetWindowTextLengthW(hwnd);
+            if (length <= 0) return string.Empty;
+            var sb = new StringBuilder(length + 1);
+            GetWindowTextW(hwnd, sb, sb.Capacity);
+            return sb.ToString().Trim();
+        }
+        catch
+        {
+            return string.Empty;
+        }
+    }
+
+    private static string ProcessName(uint pid)
+    {
+        if (pid == 0) return string.Empty;
+        try
+        {
+            using var process = Process.GetProcessById((int)pid);
+            return process.ProcessName;
+        }
+        catch
+        {
+            return string.Empty;
+        }
     }
 
     private delegate bool EnumWindowsProc(IntPtr hwnd, IntPtr lParam);
 
     [DllImport("user32.dll")]
     private static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    private static extern bool IsWindow(IntPtr hWnd);
 
     [DllImport("user32.dll")]
     private static extern bool IsWindowVisible(IntPtr hWnd);
@@ -95,6 +229,12 @@ internal static class WindowFocus
 
     [DllImport("user32.dll")]
     private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetAncestor(IntPtr hWnd, uint gaFlags);
 
     [DllImport("user32.dll")]
     private static extern bool BringWindowToTop(IntPtr hWnd);

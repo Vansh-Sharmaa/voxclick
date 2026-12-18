@@ -21,3 +21,15 @@
    - 100% offline, zero-API-key mode for privacy and unlimited usage.
 7. **Safety Confirmation Pill + Auto-Updater**
    - 1-click Confirm/Cancel for destructive commands and GitHub Releases auto-update (`UpdateService.cs`).
+
+---
+
+## 🆕 Upstream Updates Analysis (`DeskDive v0.3.0` & `Hex v3.9.0`)
+Pulled latest from all 4 reference repos (`OpenSkydive-Windows` up-to-date, `Hex` → `v3.9.0`, `DeskDive` → `v0.3.0`). Key new ideas to bring into **VoxClick**:
+
+1. **Sensory Fluidity & Animated HUD (`DeskDive v0.3.0` `overlay/native/animation.rs`)**
+   - Smooth animated transitions on `VoiceOverlayWindow` and `ClickIndicatorWindow` so the floating pill and click ring glide/fade cleanly instead of snapping.
+2. **Personal Voice Commands (`Hex v3.9.0` `personal_commands.rs`)**
+   - Let users bind custom spoken phrases (e.g., *"start my work setup"*) to custom scripts or multi-app launches.
+3. **Motor Grounding & Smart Routing (`DeskDive v0.3.0` `models/motor/grounding.rs`, `models/routing.rs`)**
+   - Route simple UIA/system commands locally in <15ms and reserve Gemini vision for multi-step or ambiguous UI tasks.

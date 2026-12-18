@@ -26,6 +26,8 @@ public static class Disclosure
             "demo" => "Local (Demo)",
             "fake" => "Local (Demo)",
             "local" or "local-only" or "local-live" or "offline" => "Local (this PC)",
+            "openai-compatible" or "9router" or "9router (openai-compatible)" => "Your local router (9Router/custom endpoint)",
+            "openai-compatible (custom)" => "Your custom endpoint",
             _ => provider
         };
     }

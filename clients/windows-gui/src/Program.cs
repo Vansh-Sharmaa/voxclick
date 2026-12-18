@@ -7,6 +7,8 @@ using Microsoft.UI.Xaml;
 using System;
 using System.Diagnostics;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 
 namespace Freefall.Windows;
 
@@ -235,25 +237,53 @@ internal sealed class Program
 /// </summary>
 internal static class StartupLog
 {
+    private const long MaxBytes = 2 * 1024 * 1024;
+    private static readonly LogQueue Queue = new(2048, WriteToDisk);
+    private static readonly object WriteGate = new();
+    private static readonly bool VerboseTranscripts =
+        Environment.GetEnvironmentVariable("VOXCLICK_VERBOSE_LOG") is "1" or "true" or "on" ||
+        Environment.GetEnvironmentVariable("VOXCLICK_LATENCY") is "1" or "true" or "on";
+
     public static void Write(string step, Exception? ex = null)
     {
         var line = ex is null
             ? $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} reached {step}\n"
             : $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} failed at {step}\n{Describe(ex)}\n";
-
-        // Beside the executable is the fallback, because a locked-down machine
-        // can deny the profile directory and then there is nowhere else to look.
-        try { Append(AppPaths.DataDirectory, line); return; }
-        catch { }
-        try { Append(AppContext.BaseDirectory, line); }
-        catch { }
+        Enqueue(line);
     }
 
     /// <summary>Text that is not a failure by itself, such as what a child process printed.</summary>
     public static void Note(string step, string text)
     {
         var line = $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} {step}\n{text}\n";
+        Enqueue(line);
+    }
 
+    /// <summary>
+    /// Transcript and command text are private user content: they are written
+    /// only when verbose logging is explicitly enabled, otherwise just a length
+    /// is recorded so latency traces still make sense.
+    /// </summary>
+    public static void Transcript(string step, string text)
+    {
+        Note(step, RedactForLog(text));
+    }
+
+    internal static string RedactForLog(string? text) => RedactForLog(text, VerboseTranscripts);
+
+    internal static string RedactForLog(string? text, bool verbose)
+    {
+        var value = text ?? string.Empty;
+        return verbose ? value : $"(redacted, {value.Length} chars)";
+    }
+
+    private static void Enqueue(string line)
+    {
+        Queue.Enqueue(line);
+    }
+
+    private static void WriteToDisk(string line)
+    {
         try { Append(AppPaths.DataDirectory, line); return; }
         catch { }
         try { Append(AppContext.BaseDirectory, line); }
@@ -274,8 +304,60 @@ internal static class StartupLog
 
     private static void Append(string dir, string line)
     {
-        System.IO.Directory.CreateDirectory(dir);
-        System.IO.File.AppendAllText(System.IO.Path.Combine(dir, "startup-error.log"), line);
+        lock (WriteGate)
+        {
+            System.IO.Directory.CreateDirectory(dir);
+            var path = System.IO.Path.Combine(dir, "startup-error.log");
+            try
+            {
+                var info = new System.IO.FileInfo(path);
+                if (info.Exists && info.Length > MaxBytes)
+                {
+                    var rotated = path + ".1";
+                    try { System.IO.File.Delete(rotated); } catch { }
+                    System.IO.File.Move(path, rotated);
+                }
+            }
+            catch { }
+            System.IO.File.AppendAllText(path, line);
+        }
+    }
+}
+
+/// <summary>
+/// Single-reader bounded log queue: concurrent writers never block the caller,
+/// and under a flood the oldest queued lines are dropped so latency stays flat.
+/// </summary>
+internal sealed class LogQueue
+{
+    private readonly System.Threading.Channels.Channel<string> _channel;
+    private readonly Task _reader;
+
+    public LogQueue(int capacity, Action<string> write)
+    {
+        if (capacity <= 0) throw new ArgumentOutOfRangeException(nameof(capacity));
+        _channel = System.Threading.Channels.Channel.CreateBounded<string>(
+            new System.Threading.Channels.BoundedChannelOptions(capacity)
+            {
+                SingleReader = true,
+                SingleWriter = false,
+                FullMode = System.Threading.Channels.BoundedChannelFullMode.DropOldest,
+            });
+        _reader = Task.Run(() => ReadLoop(write));
+    }
+
+    public bool Enqueue(string line) => _channel.Writer.TryWrite(line);
+
+    public void Complete() => _channel.Writer.TryComplete();
+
+    public Task Completion => _reader;
+
+    private async Task ReadLoop(Action<string> write)
+    {
+        await foreach (var line in _channel.Reader.ReadAllAsync())
+        {
+            try { write(line); } catch { }
+        }
     }
 }
 

@@ -147,6 +147,9 @@ public sealed class EngineClient : IDisposable
 
     public bool SendSessionStop() => Send(new { type = "session.stop" });
 
+    public bool SendApprovalMode(string mode)
+        => Send(new { type = "approval.set", approval_mode = mode });
+
     public bool SendInputText(string text, double[]? region = null, string? referenceImage = null)
         => Send(new
         {
