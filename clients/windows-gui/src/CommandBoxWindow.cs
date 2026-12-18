@@ -552,7 +552,7 @@ public sealed partial class CommandBoxWindow : Window
                     var psi = new System.Diagnostics.ProcessStartInfo
                     {
                         FileName = "powershell.exe",
-                        Arguments = "-NoProfile -Command \"Add-Type -AssemblyName System.Speech; $r = New-Object System.Speech.Recognition.SpeechRecognitionEngine; $c = New-Object System.Speech.Recognition.Choices; $c.Add([string[]]@('hey vox','hi vox','hey voxclick','hi voxclick','hey jarvis')); $r.LoadGrammar((New-Object System.Speech.Recognition.Grammar (New-Object System.Speech.Recognition.GrammarBuilder $c))); $r.SetInputToDefaultAudioDevice(); $res = $r.Recognize([TimeSpan]::FromSeconds(10)); if ($res -and $res.Confidence -ge 0.55) { Write-Output 'WAKE' }\"",
+                        Arguments = "-NoProfile -Command \"Add-Type -AssemblyName System.Speech; $r = New-Object System.Speech.Recognition.SpeechRecognitionEngine; $c = New-Object System.Speech.Recognition.Choices; $c.Add([string[]]@('hey vox','hi vox','hey voxclick','hi voxclick','hey jarvis')); $r.LoadGrammar((New-Object System.Speech.Recognition.Grammar (New-Object System.Speech.Recognition.GrammarBuilder $c))); $r.SetInputToDefaultAudioDevice(); $res = $r.Recognize([TimeSpan]::FromSeconds(10)); if ($res -and $res.Confidence -ge 0.78) { Write-Output 'WAKE' }\"",
                         RedirectStandardOutput = true,
                         UseShellExecute = false,
                         CreateNoWindow = true
@@ -607,7 +607,7 @@ public sealed partial class CommandBoxWindow : Window
                 err = mciSendString("record voxrec", null, 0, IntPtr.Zero);
                 if (err != 0) throw new Exception($"Mic record failed (MCI {err})");
                 var frames = new[] { "● ○ ○  Listening (press again to stop)...", "○ ● ○  Listening (press again to stop)...", "○ ○ ●  Listening (press again to stop)...", "○ ● ○  Listening (press again to stop)..." };
-                for (int i = 0; i < 80 && !_stopRecordingRequested; i++)
+                for (int i = 0; i < 20 && !_stopRecordingRequested; i++)
                 {
                     var f = frames[i % frames.Length];
                     DispatcherQueue.TryEnqueue(() =>
