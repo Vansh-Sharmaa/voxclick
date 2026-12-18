@@ -2111,6 +2111,29 @@ public sealed class AppState : INotifyPropertyChanged
     private static readonly System.Drawing.Imaging.ImageCodecInfo? _jpegCodec =
         Array.Find(System.Drawing.Imaging.ImageCodecInfo.GetImageEncoders(), c => c.MimeType == "image/jpeg");
 
+    /// <summary>
+    /// Fast adaptive wait: polls a sampled hash of the screen every 80ms and
+    /// returns as soon as pixels change, capped at maxWaitMs.
+    /// </summary>
+    private static async Task<bool> WaitForScreenChangeAsync(
+        global::Windows.Graphics.RectInt32 bounds,
+        int baselineHash,
+        int maxWaitMs = 1200,
+        CancellationToken ct = default)
+    {
+        var deadline = Environment.TickCount64 + maxWaitMs;
+        while (Environment.TickCount64 < deadline)
+        {
+            await Task.Delay(80, ct).ConfigureAwait(false);
+            var next = CaptureJpeg(bounds).Raw;
+            var h = next.Length;
+            var step = Math.Max(1, next.Length / 64);
+            for (int i = 0; i < next.Length; i += step) h = unchecked(h * 31 + next[i]);
+            if (h != baselineHash) return true;
+        }
+        return false;
+    }
+
     private static (string Base64, byte[] Raw, int Width, int Height) CaptureJpeg(global::Windows.Graphics.RectInt32 bounds)
     {
         const int maxW = 1280;
