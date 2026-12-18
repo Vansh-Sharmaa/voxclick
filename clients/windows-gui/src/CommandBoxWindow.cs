@@ -118,6 +118,7 @@ public sealed partial class CommandBoxWindow : Window
             Padding = new Thickness(0, 2, 0, 2)
         };
         _inputBox.PreviewKeyDown += InputBox_KeyDown;
+        StartWakeWordListener();
 
         _buddyIndicator = new Border
         {
@@ -534,6 +535,44 @@ public sealed partial class CommandBoxWindow : Window
 
     private bool _isRecording;
     private volatile bool _stopRecordingRequested;
+
+    private void StartWakeWordListener()
+    {
+        _ = System.Threading.Tasks.Task.Run(async () =>
+        {
+            while (true)
+            {
+                try
+                {
+                    if (_isRecording)
+                    {
+                        await System.Threading.Tasks.Task.Delay(500);
+                        continue;
+                    }
+                    var psi = new System.Diagnostics.ProcessStartInfo
+                    {
+                        FileName = "powershell.exe",
+                        Arguments = "-NoProfile -Command \"Add-Type -AssemblyName System.Speech; $r = New-Object System.Speech.Recognition.SpeechRecognitionEngine; $c = New-Object System.Speech.Recognition.Choices; $c.Add([string[]]@('hey vox','hi vox','hey voxclick','hi voxclick','hey jarvis')); $r.LoadGrammar((New-Object System.Speech.Recognition.Grammar (New-Object System.Speech.Recognition.GrammarBuilder $c))); $r.SetInputToDefaultAudioDevice(); $res = $r.Recognize([TimeSpan]::FromSeconds(10)); if ($res -and $res.Confidence -ge 0.55) { Write-Output 'WAKE' }\"",
+                        RedirectStandardOutput = true,
+                        UseShellExecute = false,
+                        CreateNoWindow = true
+                    };
+                    using var proc = System.Diagnostics.Process.Start(psi);
+                    var output = proc?.StandardOutput.ReadToEnd().Trim() ?? "";
+                    proc?.WaitForExit();
+                    if (output == "WAKE" && !_isRecording)
+                    {
+                        DispatcherQueue.TryEnqueue(() => StartLocalVoice());
+                        await System.Threading.Tasks.Task.Delay(3000);
+                    }
+                }
+                catch
+                {
+                    await System.Threading.Tasks.Task.Delay(2000);
+                }
+            }
+        });
+    }
 
     public void StartLocalVoice()
     {
