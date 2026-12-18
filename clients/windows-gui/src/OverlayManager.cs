@@ -312,6 +312,16 @@ public sealed class OverlayManager : IDisposable
         HideAnswerWindow();
     }
 
+    /// <summary>
+    /// Shows the animated click ring at a screen point just before VoxClick
+    /// clicks there. Must be called on the UI thread.
+    /// </summary>
+    public void ShowClickIndicator(int screenX, int screenY)
+    {
+        if (_paused) return;
+        ClickIndicatorWindow.Show(screenX, screenY);
+    }
+
     private void HideAnswerWindow()
     {
         if (_answerWindow == null) return;

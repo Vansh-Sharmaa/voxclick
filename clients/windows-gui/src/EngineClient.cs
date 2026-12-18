@@ -71,6 +71,8 @@ public sealed class EngineClient : IDisposable
     public event Action<EngineBuddy>? Buddy;
     public event Action<JsonElement>? TaskUpdated;
     public event Action<JsonElement>? Ink;
+    /// <summary>The brain is about to act on a target (click ring placement).</summary>
+    public event Action<JsonElement>? Safety;
     public event Action<string>? Say;
     public event Action<JsonElement>? Confirm;
     public event Action<EngineError>? Error;
@@ -442,6 +444,9 @@ public sealed class EngineClient : IDisposable
                     break;
                 case "ink":
                     Raise(Ink, DataOf(root));
+                    break;
+                case "safety":
+                    Raise(Safety, DataOf(root));
                     break;
                 case "say":
                     Raise(Say, Str(root, "text") ?? "");

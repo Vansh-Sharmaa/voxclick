@@ -542,6 +542,8 @@ public sealed partial class CommandBoxWindow : Window
             _stopRecordingRequested = true;
             return;
         }
+        // Instant barge-in: talking cancels a running vision loop and any speech.
+        _state?.BargeIn();
         _isRecording = true;
         _stopRecordingRequested = false;
         _ = System.Threading.Tasks.Task.Run(async () =>
@@ -554,10 +556,11 @@ public sealed partial class CommandBoxWindow : Window
 
                 DispatcherQueue.TryEnqueue(() =>
                 {
-                    _buddyText.Text = "Listening (5s)... Speak now!";
+                    _buddyText.Text = "Listening... Speak now!";
                     _inputBox.PlaceholderText = "Speak now...";
+                    // The pill is click-through and never takes focus, so the
+                    // recording does not pull focus from the user's window.
                     overlay = new VoiceOverlayWindow();
-                    overlay.Activate();
                 });
 
                 int err = mciSendString("open new Type waveaudio Alias voxrec", null, 0, IntPtr.Zero);
@@ -586,55 +589,46 @@ public sealed partial class CommandBoxWindow : Window
                 var apiKey = CredentialManager.Read("GEMINI_API_KEY") ?? Environment.GetEnvironmentVariable("GEMINI_API_KEY");
                 if (!string.IsNullOrWhiteSpace(apiKey) && System.IO.File.Exists(wavPath))
                 {
-                    var bytes = await System.IO.File.ReadAllBytesAsync(wavPath);
-                    var b64 = Convert.ToBase64String(bytes);
-                    using var http = new System.Net.Http.HttpClient { Timeout = TimeSpan.FromSeconds(15) };
-                    var payload = System.Text.Json.JsonSerializer.Serialize(new
+                    // Single-call pipeline: the recorded audio goes together
+                    // with the screen and the clickable UIA elements to the
+                    // model in one request, so there is no separate
+                    // transcription round trip.
+                    var wavBytes = await System.IO.File.ReadAllBytesAsync(wavPath);
+                    DispatcherQueue.TryEnqueue(() =>
                     {
-                        contents = new[]
-                        {
-                            new
-                            {
-                                parts = new object[]
-                                {
-                                    new { text = "Transcribe the spoken command in this audio. Return ONLY the exact words spoken, with no quotes or extra text. If there is no speech, return an empty string." },
-                                    new { inlineData = new { mimeType = "audio/wav", data = b64 } }
-                                }
-                            }
-                        }
+                        _inputBox.PlaceholderText = "Ask VoxClick...";
+                        _buddyText.Text = "Working...";
+                        try { overlay?.Close(); } catch { }
+                        _state?.AskVoice(wavBytes);
                     });
-                    var resp = await http.PostAsync(
-                        $"https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite:generateContent?key={apiKey}",
-                        new System.Net.Http.StringContent(payload, System.Text.Encoding.UTF8, "application/json"));
-                    var json = await resp.Content.ReadAsStringAsync();
-                    using var doc = System.Text.Json.JsonDocument.Parse(json);
-                    if (!resp.IsSuccessStatusCode)
-                    {
-                        var errMsg = doc.RootElement.TryGetProperty("error", out var errObj) && errObj.TryGetProperty("message", out var msgEl)
-                            ? msgEl.GetString()
-                            : $"HTTP {(int)resp.StatusCode}";
-                        throw new Exception($"Gemini: {errMsg}");
-                    }
-                    if (doc.RootElement.TryGetProperty("candidates", out var cands) && cands.GetArrayLength() > 0)
-                    {
-                        var parts = cands[0].GetProperty("content").GetProperty("parts");
-                        if (parts.GetArrayLength() > 0 && parts[0].TryGetProperty("text", out var t))
-                            text = t.GetString()?.Trim() ?? "";
-                    }
+                    return;
                 }
                 else if (System.IO.File.Exists(wavPath))
                 {
+                    var safePath = wavPath.Replace("'", "''");
                     var psi = new System.Diagnostics.ProcessStartInfo
                     {
                         FileName = "powershell.exe",
-                        Arguments = $"-NoProfile -Command \"Add-Type -AssemblyName System.Speech; $r = New-Object System.Speech.Recognition.SpeechRecognitionEngine; $r.LoadGrammar((New-Object System.Speech.Recognition.DictationGrammar)); $r.SetInputToWaveFile('{wavPath}'); $res = $r.Recognize(); if ($res) {{ Write-Output $res.Text }}\"",
+                        Arguments = $"-NoProfile -Command \"Add-Type -AssemblyName System.Speech; $r = New-Object System.Speech.Recognition.SpeechRecognitionEngine; $r.LoadGrammar((New-Object System.Speech.Recognition.DictationGrammar)); $r.SetInputToWaveFile('{safePath}'); $res = $r.Recognize(); if ($res) {{ Write-Output $res.Text }}\"",
                         RedirectStandardOutput = true,
+                        RedirectStandardError = true,
                         UseShellExecute = false,
                         CreateNoWindow = true
                     };
                     using var proc = System.Diagnostics.Process.Start(psi);
-                    text = proc?.StandardOutput.ReadToEnd().Trim() ?? "";
-                    proc?.WaitForExit();
+                    if (proc != null)
+                    {
+                        var stdoutTask = proc.StandardOutput.ReadToEndAsync();
+                        var stderrTask = proc.StandardError.ReadToEndAsync();
+                        if (!proc.WaitForExit(15000))
+                        {
+                            try { proc.Kill(true); } catch { }
+                        }
+                        else
+                        {
+                            text = stdoutTask.GetAwaiter().GetResult().Trim();
+                        }
+                    }
                 }
 
                 DispatcherQueue.TryEnqueue(() =>

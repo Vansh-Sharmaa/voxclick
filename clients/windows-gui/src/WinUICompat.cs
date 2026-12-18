@@ -66,7 +66,18 @@ public static class CaptureExclusion
     {
         try
         {
-            var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(window);
+            return Apply(WinRT.Interop.WindowNative.GetWindowHandle(window));
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public static bool Apply(IntPtr hwnd)
+    {
+        try
+        {
             if (hwnd == IntPtr.Zero)
             {
                 return false;

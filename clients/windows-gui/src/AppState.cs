@@ -186,6 +186,11 @@ public sealed class AppState : INotifyPropertyChanged
             _quietSessions = true;
         }
 
+        // Pre-warm the shared HTTP connection and the in-memory app index so
+        // the first command does not pay setup cost.
+        GeminiClient.Warm();
+        AppIndex.Prewarm();
+
         // The opt-in daily update check: at most once per 24 hours, after start.
         CheckForUpdatesIfDue();
     }
@@ -815,208 +820,634 @@ public sealed class AppState : INotifyPropertyChanged
     /// Sends one typed or spoken line to the engine. Safe on the UI thread:
     /// the engine client queues the line and writes it from its own loop.
     /// </summary>
-    private readonly System.Collections.Generic.List<string> _recentContext = new();
+    // ---- dynamic vision agent -------------------------------------------
+    private readonly object _dynamicGate = new();
+    private CancellationTokenSource? _dynamicCts;
+    private VoiceOverlayWindow? _statusPill;
 
-    private bool RunDynamicAiAction(string text)
+    /// <summary>Stops an in-flight autonomous vision run (stop key, new request, shutdown).</summary>
+    public void CancelDynamicAiAction()
+    {
+        CancellationTokenSource? cts;
+        lock (_dynamicGate)
+        {
+            cts = _dynamicCts;
+            _dynamicCts = null;
+        }
+
+        try { cts?.Cancel(); } catch { }
+    }
+
+    /// <summary>
+    /// Instant barge-in: the talk key cancels the running vision loop and
+    /// silences speech at once so the new command is heard immediately.
+    /// </summary>
+    public void BargeIn()
+    {
+        CancelDynamicAiAction();
+        StopSpeaking();
+    }
+
+    /// <summary>
+    /// Voice request: the recorded audio goes together with the screen and
+    /// the clickable UIA elements into one model call, so transcription and
+    /// the first action share a single round trip.
+    /// </summary>
+    public void AskVoice(byte[] wavBytes)
+    {
+        if (wavBytes == null || wavBytes.Length == 0) return;
+        RunDynamicAiAction(string.Empty, wavBytes);
+    }
+
+    /// <summary>One persistent hidden status pill, reused across runs (0 ms window creation).</summary>
+    private Task<VoiceOverlayWindow> GetStatusPillAsync(string header, string message) => OnUiAsync(() =>
+    {
+        if (_statusPill == null || _statusPill.IsClosed)
+        {
+            _statusPill = new VoiceOverlayWindow();
+        }
+        _statusPill.ShowStatus(header, message);
+        return _statusPill;
+    });
+
+    private Task<T> OnUiAsync<T>(Func<T> fn)
+    {
+        var tcs = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (!_dispatcher.TryEnqueue(() =>
+        {
+            try { tcs.TrySetResult(fn()); }
+            catch (Exception ex) { tcs.TrySetException(ex); }
+        }))
+        {
+            tcs.TrySetCanceled();
+        }
+        return tcs.Task;
+    }
+
+    /// <summary>
+    /// Runs a PowerShell script through -EncodedCommand (UTF-16LE base64), so
+    /// quotes, braces and newlines in model text or typed text can never break
+    /// out of the command line. Output is captured (bounded) for the model.
+    /// </summary>
+    private static async Task<string> RunPowerShellAsync(string script, int timeoutMs, CancellationToken token)
+    {
+        var encoded = Convert.ToBase64String(System.Text.Encoding.Unicode.GetBytes(script));
+        var psi = new ProcessStartInfo
+        {
+            FileName = "powershell.exe",
+            Arguments = $"-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand {encoded}",
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        };
+
+        using var proc = Process.Start(psi);
+        if (proc == null) return "";
+        var stdout = proc.StandardOutput.ReadToEndAsync();
+        var stderr = proc.StandardError.ReadToEndAsync();
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        timeout.CancelAfter(timeoutMs);
+        try
+        {
+            await proc.WaitForExitAsync(timeout.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            try { if (!proc.HasExited) proc.Kill(true); } catch { }
+            if (token.IsCancellationRequested) throw;
+            return "(timed out)";
+        }
+
+        var output = (await stdout).Trim();
+        var error = (await stderr).Trim();
+        var combined = string.IsNullOrEmpty(error) ? output
+            : string.IsNullOrEmpty(output) ? error
+            : output + "\n" + error;
+        combined = combined.Replace("\r\n", " ").Replace('\n', ' ').Trim();
+        return combined.Length > 500 ? combined[..500] + "…" : combined;
+    }
+
+    private void ReportNoAct(VoiceOverlayWindow? pill, InputMode mode, string what)
+    {
+        var message = mode == InputMode.Guide
+            ? $"Guide mode: not acting ({what})."
+            : $"Dry run: would {what}.";
+        _dispatcher.TryEnqueue(() =>
+        {
+            LabelText = message;
+            pill?.ShowStatus(mode == InputMode.Guide ? "🛑 Guide mode" : "🧪 Dry run", message);
+        });
+    }
+
+    private bool RunDynamicAiAction(string text) => RunDynamicAiAction(text, null);
+
+    /// <summary>
+    /// Autonomous vision loop. Each step sends ONE request to Gemini with the
+    /// 720p JPEG screenshot, the clickable UIA elements of the foreground
+    /// window, and (on the first step of a voice command) the recorded audio.
+    /// The model answers with strict JSON; actions run natively in-process.
+    /// </summary>
+    private bool RunDynamicAiAction(string text, byte[]? audioWav)
     {
         var apiKey = CredentialManager.Read("GEMINI_API_KEY") ?? Environment.GetEnvironmentVariable("GEMINI_API_KEY");
         if (string.IsNullOrWhiteSpace(apiKey)) return false;
 
-        _ = System.Threading.Tasks.Task.Run(async () =>
+        CancelDynamicAiAction();
+        var cts = new CancellationTokenSource();
+        lock (_dynamicGate) { _dynamicCts = cts; }
+        var token = cts.Token;
+
+        var selectedModel = _settingsManager.Get("Model", "gemini-3.1-flash-lite");
+        var apiModel = selectedModel.StartsWith("gemini-2.5", StringComparison.OrdinalIgnoreCase) ||
+                       selectedModel.StartsWith("gemini-3.1", StringComparison.OrdinalIgnoreCase)
+            ? selectedModel
+            : "gemini-3.1-flash-lite";
+
+        _ = Task.Run(async () =>
         {
             VoiceOverlayWindow? statusPill = null;
+            // Per-run history only: a previous request's steps must never leak
+            // into the next one.
+            var context = new List<string>();
+            var mode = Mode;
+            var canAct = mode is InputMode.Background or InputMode.Drive;
+            var goal = (text ?? string.Empty).Trim();
+            byte[]? pendingAudio = audioWav;
+            string? lastSignature = null;
+            string? lastImageHash = null;
             try
             {
                 var bounds = SelectedRegion
                     ?? Microsoft.UI.Windowing.DisplayArea.Primary?.OuterBounds
                     ?? new global::Windows.Graphics.RectInt32(0, 0, 1920, 1080);
 
-                var selectedModel = _settingsManager.Get("Model", "gemini-3.1-flash-lite");
-                var apiModel = selectedModel.StartsWith("gemini-2.5", StringComparison.OrdinalIgnoreCase) ||
-                               selectedModel.StartsWith("gemini-3.1", StringComparison.OrdinalIgnoreCase)
-                    ? selectedModel
-                    : "gemini-3.1-flash-lite";
-
-                _dispatcher.TryEnqueue(() =>
+                // Park the command box so the active window is the user's app
+                // (for context and screenshots) and the overlay stays out of
+                // the captured frame.
+                await OnUiAsync(() =>
                 {
-                    statusPill = new VoiceOverlayWindow();
-                    statusPill.ShowStatus("⚡ VoxClick", "Thinking...");
-                    statusPill.Activate();
+                    (Microsoft.UI.Xaml.Application.Current as App)?.ParkWindow("commandBox");
+                    return true;
                 });
+                await Task.Delay(90, token);
 
-                using var http = new System.Net.Http.HttpClient { Timeout = TimeSpan.FromSeconds(15) };
+                statusPill = await GetStatusPillAsync(
+                    "⚡ VoxClick",
+                    pendingAudio != null ? "Listening..." : "Thinking...");
+
                 for (int step = 0; step < 8; step++)
                 {
-                    string imgB64 = "";
-                    using (var bmp = new System.Drawing.Bitmap(bounds.Width, bounds.Height))
+                    token.ThrowIfCancellationRequested();
+
+                    // 1) 720p JPEG screenshot (~80 KB instead of ~3 MB PNG).
+                    var (imgB64, imgW, imgH) = CaptureJpeg(bounds);
+                    var imageHash = Convert.ToHexString(
+                        System.Security.Cryptography.SHA256.HashData(Convert.FromBase64String(imgB64)));
+
+                    // 2) Clickable UIA elements of the foreground window.
+                    var elements = await Task.Run(() => UiaLocator.CollectClickable(80), token);
+                    var elementsJson = BuildElementsJson(elements);
+
+                    // 3) Active window context.
+                    var activeWindow = ActiveWindow.Describe();
+
+                    var historyBlock = context.Count > 0
+                        ? "Recent steps:\n" + string.Join("\n", context) + "\n\n"
+                        : "";
+                    var elementsBlock = elements.Count > 0
+                        ? "\nClickable UI elements in the active window (JSON): " + elementsJson +
+                          "\nPrefer action.type='click' with 'element' set to an element id; use x/y only when no element matches.\n"
+                        : "";
+                    var requestLine = pendingAudio != null
+                        ? "User request: the user spoke the request in the attached audio. Transcribe it into 'transcript', then act on it."
+                        : $"User request: {goal}";
+                    var prompt =
+                        $"You are VoxClick, a Windows 11 screen-aware desktop agent (Step {step + 1}/8). " +
+                        $"Active window: {activeWindow}. " +
+                        $"The attached screenshot is {imgW}x{imgH} pixels (screen origin {bounds.X},{bounds.Y}).\n" +
+                        historyBlock +
+                        requestLine + "\n" +
+                        elementsBlock +
+                        "Reply with JSON only: {\"transcript\": string, \"reply\": short status, \"action\": object}.\n" +
+                        "action.type is one of:\n" +
+                        "1. click — set element (id from the element list), or x,y in screenshot pixels if no element matches.\n" +
+                        "2. type — set text to type into the focused field.\n" +
+                        "3. key — set key: enter, tab, escape, ctrl+t, ctrl+w, alt+tab, ...\n" +
+                        "4. scroll — set direction: up or down.\n" +
+                        "5. say — set text to the concise spoken answer (for questions).\n" +
+                        "6. open — set target to an app name or URL.\n" +
+                        "7. focus — set target to an open window title.\n" +
+                        "8. powershell — set command to a single PowerShell command.\n" +
+                        "9. done — the goal is complete.\n" +
+                        "Keep 'reply' short and natural; it is shown live in a floating pill.";
+
+                    var parts = new List<object>
                     {
-                        using (var g = System.Drawing.Graphics.FromImage(bmp))
+                        new { text = prompt },
+                        new { inlineData = new { mimeType = "image/jpeg", data = imgB64 } },
+                    };
+                    if (pendingAudio != null)
+                    {
+                        parts.Add(new
                         {
-                            g.CopyFromScreen(bounds.X, bounds.Y, 0, 0, new System.Drawing.Size(bounds.Width, bounds.Height));
-                        }
-                        using var ms = new System.IO.MemoryStream();
-                        bmp.Save(ms, System.Drawing.Imaging.ImageFormat.Png);
-                        imgB64 = Convert.ToBase64String(ms.ToArray());
+                            inlineData = new
+                            {
+                                mimeType = "audio/wav",
+                                data = Convert.ToBase64String(pendingAudio),
+                            }
+                        });
                     }
 
-                    var historyBlock = _recentContext.Count > 0
-                        ? "Recent actions:\n" + string.Join("\n", _recentContext) + "\n\n"
-                        : "";
-                    var payload = System.Text.Json.JsonSerializer.Serialize(new
+                    var payload = JsonSerializer.Serialize(new
                     {
                         contents = new[]
                         {
                             new
                             {
-                                parts = new object[]
-                                {
-                                    new { text = $"You are a Windows 11 screen-aware desktop agent (Step {step + 1}/8). The attached screenshot is {bounds.Width}x{bounds.Height} pixels (screen origin {bounds.X},{bounds.Y}).\n{historyBlock}Always reply with TWO lines:\nLine 1: REPLY: <short natural status of what you are doing>\nLine 2: ONLY ONE of:\n1. CLICK x y  (exact pixel coordinates on the screenshot to click)\n2. TYPE text  (text to type into the focused field)\n3. SCROLL up|down  (scroll the active window)\n4. KEY enter|tab|escape|ctrl+t|ctrl+w|alt+tab  (press a key)\n5. SAY answer  (concise spoken answer if the user asked a question)\n6. DONE  (if the user's goal is now complete)\n7. A single raw PowerShell command (no markdown, no backticks).\nUser request: {text}" },
-                                    new { inlineData = new { mimeType = "image/png", data = imgB64 } }
-                                }
+                                role = "user",
+                                parts = parts.ToArray(),
                             }
-                        }
+                        },
+                        generationConfig = new
+                        {
+                            responseMimeType = "application/json",
+                            responseSchema = DynamicAgent.ResponseSchema(),
+                            temperature = 0.1,
+                        },
                     });
-                    var resp = await http.PostAsync(
-                        $"https://generativelanguage.googleapis.com/v1beta/models/{apiModel}:generateContent?key={apiKey}",
-                        new System.Net.Http.StringContent(payload, System.Text.Encoding.UTF8, "application/json"));
-                    var json = await resp.Content.ReadAsStringAsync();
-                    using var doc = System.Text.Json.JsonDocument.Parse(json);
-                    if (!resp.IsSuccessStatusCode)
+
+                    // 4) Stream the call so the floating pill shows tokens as they arrive.
+                    var lastPartial = string.Empty;
+                    var lastPush = DateTime.MinValue;
+                    var raw = await GeminiClient.CallJsonAsync(apiKey, apiModel, payload, partialText =>
                     {
-                        var errMsg = doc.RootElement.TryGetProperty("error", out var errObj) && errObj.TryGetProperty("message", out var msgEl)
-                            ? msgEl.GetString()
-                            : $"HTTP {(int)resp.StatusCode}";
+                        var partial = DynamicAgent.ExtractPartialReply(partialText);
+                        if (string.IsNullOrWhiteSpace(partial) || partial == lastPartial) return;
+                        var now = DateTime.UtcNow;
+                        if ((now - lastPush).TotalMilliseconds < 90) return;
+                        lastPartial = partial;
+                        lastPush = now;
                         _dispatcher.TryEnqueue(() =>
                         {
-                            LabelText = $"AI: {errMsg}";
-                            statusPill?.ShowStatus("⚠ Error", errMsg ?? "API error");
+                            LabelText = partial;
+                            statusPill?.ShowStatus("⚡ VoxClick", partial);
                         });
+                    }, token);
+
+                    var action = DynamicAgent.ParseActionJson(raw);
+                    if (action == null)
+                    {
+                        _dispatcher.TryEnqueue(() => statusPill?.ShowStatus("⚠ Error", "The model returned an unreadable reply."));
                         break;
                     }
-                    var raw = doc.RootElement.GetProperty("candidates")[0].GetProperty("content").GetProperty("parts")[0].GetProperty("text").GetString()?.Trim() ?? "";
-                    var lines = raw.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
-                    string reply = "";
-                    string cmd = raw;
-                    if (lines.Length >= 2 && lines[0].StartsWith("REPLY:", StringComparison.OrdinalIgnoreCase))
+
+                    // The spoken words become the goal for the remaining steps.
+                    if (pendingAudio != null)
                     {
-                        reply = lines[0].Substring(6).Trim();
-                        cmd = string.Join(" ", lines.Skip(1)).Trim();
+                        if (!string.IsNullOrWhiteSpace(action.Transcript))
+                        {
+                            goal = action.Transcript;
+                            _dispatcher.TryEnqueue(() => statusPill?.ShowStatus("🎤 VoxClick", action.Transcript));
+                        }
+                        pendingAudio = null;
+                    }
+
+                    var reply = action.Reply;
+                    if (!string.IsNullOrWhiteSpace(reply))
+                    {
                         _dispatcher.TryEnqueue(() =>
                         {
                             LabelText = reply;
                             statusPill?.ShowStatus("⚡ VoxClick", reply);
                         });
                     }
-                    cmd = cmd.Trim('`').Trim();
-                    if (cmd.StartsWith("powershell", StringComparison.OrdinalIgnoreCase))
-                        cmd = cmd.Substring(10).Trim();
-                    if (string.IsNullOrWhiteSpace(cmd) || cmd.Equals("DONE", StringComparison.OrdinalIgnoreCase))
+
+                    var type = (action.Type ?? string.Empty).Trim().ToLowerInvariant();
+                    if (type.Length == 0 || type == "done") break;
+
+                    // Stuck detection: the same action on an unchanged screen is a no-op.
+                    var signature = DynamicAgent.ActionSignature(action);
+                    if (signature.Length > 0 && signature == lastSignature && imageHash == lastImageHash)
+                    {
+                        _dispatcher.TryEnqueue(() =>
+                        {
+                            LabelText = "Stuck: repeating the same action";
+                            statusPill?.ShowStatus("⚠ Stuck", "The same action repeated with no change. Stopped.");
+                        });
                         break;
-
-                    _recentContext.Add($"- \"{text}\" -> {cmd}");
-                    if (_recentContext.Count > 6) _recentContext.RemoveAt(0);
-
-                    if (cmd.StartsWith("CLICK ", StringComparison.OrdinalIgnoreCase))
-                    {
-                        var parts = cmd.Substring(6).Trim().Split(new[] { ' ', ',' }, StringSplitOptions.RemoveEmptyEntries);
-                        if (parts.Length >= 2 && int.TryParse(parts[0], out var rx) && int.TryParse(parts[1], out var ry))
-                        {
-                            int cx = bounds.X + rx;
-                            int cy = bounds.Y + ry;
-                            SetCursorPos(cx, cy);
-                            mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, UIntPtr.Zero);
-                            mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, UIntPtr.Zero);
-                        }
                     }
-                    else if (cmd.StartsWith("TYPE ", StringComparison.OrdinalIgnoreCase))
+                    lastSignature = signature;
+                    lastImageHash = imageHash;
+
+                    string? output = null;
+                    var actionLine = type;
+                    if (type == "click")
                     {
-                        var toType = cmd.Substring(5).Trim();
-                        if (!string.IsNullOrEmpty(toType))
+                        var resolved = false;
+                        var cx = 0;
+                        var cy = 0;
+                        if (action.Element is int elementId &&
+                            elements.FirstOrDefault(e => e.Id == elementId) is { } el)
                         {
-                            var safeText = toType.Replace("'", "''");
-                            var psiType = new ProcessStartInfo
+                            // Re-locate by name for fresh bounds; fall back to the snapshot rect.
+                            var fx = 0;
+                            var fy = 0;
+                            var freshName = string.Empty;
+                            if (!string.IsNullOrWhiteSpace(el.Name) &&
+                                await Task.Run(() => UiaLocator.TryLocate(el.Name, out fx, out fy, out freshName), token))
                             {
-                                FileName = "powershell.exe",
-                                Arguments = $"-NoProfile -Command \"Set-Clipboard -Value '{safeText}'; Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.SendKeys]::SendWait('^v')\"",
-                                UseShellExecute = false,
-                                CreateNoWindow = true
-                            };
-                            using var pt = Process.Start(psiType);
-                            pt?.WaitForExit(3000);
+                                cx = fx;
+                                cy = fy;
+                                resolved = true;
+                            }
+                            else
+                            {
+                                cx = el.X + el.Width / 2;
+                                cy = el.Y + el.Height / 2;
+                                resolved = true;
+                            }
+                        }
+                        else if (!string.IsNullOrWhiteSpace(action.ElementName))
+                        {
+                            var fx = 0;
+                            var fy = 0;
+                            var freshName = string.Empty;
+                            if (await Task.Run(() => UiaLocator.TryLocate(action.ElementName!, out fx, out fy, out freshName), token))
+                            {
+                                cx = fx;
+                                cy = fy;
+                                resolved = true;
+                            }
+                        }
+
+                        if (!resolved && action.X is int rx && action.Y is int ry)
+                        {
+                            // Model coordinates are in the 720p image: scale to physical screen pixels.
+                            cx = DynamicAgent.ScalePoint(rx, imgW, bounds.Width, bounds.X);
+                            cy = DynamicAgent.ScalePoint(ry, imgH, bounds.Height, bounds.Y);
+                            resolved = true;
+                        }
+
+                        if (!resolved)
+                        {
+                            context.Add("- click: no matching element or coordinates");
+                            await Task.Delay(600, token);
+                            continue;
+                        }
+
+                        if (!canAct)
+                        {
+                            ReportNoAct(statusPill, mode, $"click at {cx},{cy}");
+                            break;
+                        }
+
+                        // Show the animated ring where the click will land,
+                        // then click, so the user can follow the agent.
+                        await OnUiAsync(() => { _overlay?.ShowClickIndicator(cx, cy); return true; });
+                        await Task.Delay(260, token);
+                        NativeInput.Click(cx, cy);
+                        actionLine = $"CLICK {cx},{cy}";
+                    }
+                    else if (type == "type")
+                    {
+                        var toType = action.Text ?? string.Empty;
+                        if (toType.Length > 0)
+                        {
+                            if (!canAct)
+                            {
+                                ReportNoAct(statusPill, mode, "type text");
+                                break;
+                            }
+
+                            // Native SendInput: no PowerShell, no clipboard.
+                            NativeInput.SendText(toType);
+                            actionLine = $"TYPE {toType.Length} chars";
                         }
                     }
-                    else if (cmd.StartsWith("SCROLL ", StringComparison.OrdinalIgnoreCase))
+                    else if (type == "key")
                     {
-                        var dir = cmd.Substring(7).Trim().ToLowerInvariant();
-                        uint delta = dir == "up" ? 360u : unchecked((uint)-360);
-                        mouse_event(0x0800, 0, 0, delta, UIntPtr.Zero);
-                    }
-                    else if (cmd.StartsWith("KEY ", StringComparison.OrdinalIgnoreCase))
-                    {
-                        var k = cmd.Substring(4).Trim().ToLowerInvariant();
-                        var sendKey = k switch
+                        var k = action.Key ?? string.Empty;
+                        if (k.Length > 0)
                         {
-                            "enter" => "{ENTER}",
-                            "tab" => "{TAB}",
-                            "escape" or "esc" => "{ESC}",
-                            "ctrl+t" => "^t",
-                            "ctrl+w" => "^w",
-                            "alt+tab" => "%{TAB}",
-                            _ => k
-                        };
-                        var psiKey = new ProcessStartInfo
-                        {
-                            FileName = "powershell.exe",
-                            Arguments = $"-NoProfile -Command \"Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.SendKeys]::SendWait('{sendKey}')\"",
-                            UseShellExecute = false,
-                            CreateNoWindow = true
-                        };
-                        using var pk = Process.Start(psiKey);
-                        pk?.WaitForExit(3000);
+                            if (!canAct)
+                            {
+                                ReportNoAct(statusPill, mode, $"press {k}");
+                                break;
+                            }
+
+                            if (NativeInput.SendKey(k))
+                            {
+                                actionLine = $"KEY {k}";
+                            }
+                            else
+                            {
+                                output = $"unknown key '{k}'";
+                            }
+                        }
                     }
-                    else if (cmd.StartsWith("SAY ", StringComparison.OrdinalIgnoreCase))
+                    else if (type == "scroll")
                     {
-                        var answer = cmd.Substring(4).Trim();
-                        if (!string.IsNullOrEmpty(answer))
+                        var dir = (action.Direction ?? "down").Trim().ToLowerInvariant();
+                        if (!canAct)
+                        {
+                            ReportNoAct(statusPill, mode, "scroll");
+                            break;
+                        }
+
+                        NativeInput.Scroll(dir.StartsWith("up") ? 360 : -360);
+                        actionLine = $"SCROLL {dir}";
+                    }
+                    else if (type == "say")
+                    {
+                        var answer = !string.IsNullOrWhiteSpace(action.Text) ? action.Text! : action.Reply;
+                        if (!string.IsNullOrWhiteSpace(answer))
                         {
                             _dispatcher.TryEnqueue(() =>
                             {
                                 LabelText = answer;
                                 statusPill?.ShowStatus("💬 VoxClick", answer);
-                                _speech?.Speak(answer);
+                                _overlay?.ShowAnswer(answer, spoken: true);
+                                Speak(answer);
                             });
                         }
+
+                        // Leave the answer readable for a moment before the pill hides.
+                        await Task.Delay(2500, token);
                         break;
+                    }
+                    else if (type == "open")
+                    {
+                        var target = !string.IsNullOrWhiteSpace(action.Target) ? action.Target! : action.Text ?? string.Empty;
+                        if (target.Length > 0)
+                        {
+                            if (!canAct)
+                            {
+                                ReportNoAct(statusPill, mode, $"open {target}");
+                                break;
+                            }
+
+                            var launchedName = string.Empty;
+                            var launched = await Task.Run(() => AppIndex.TryLaunch(target, out launchedName), token);
+                            output = launched ? $"opened {launchedName}" : $"no installed app matched '{target}'";
+                            actionLine = $"OPEN {target}";
+                        }
+                    }
+                    else if (type == "focus")
+                    {
+                        var target = !string.IsNullOrWhiteSpace(action.Target) ? action.Target! : action.Text ?? string.Empty;
+                        if (target.Length > 0)
+                        {
+                            if (!canAct)
+                            {
+                                ReportNoAct(statusPill, mode, $"focus {target}");
+                                break;
+                            }
+
+                            var focusedTitle = string.Empty;
+                            var focused = await Task.Run(() => WindowFocus.TryFocus(target, out focusedTitle), token);
+                            output = focused ? $"focused {focusedTitle}" : $"no open window matched '{target}'";
+                            actionLine = $"FOCUS {target}";
+                        }
                     }
                     else
                     {
-                        var psi = new ProcessStartInfo
+                        // A raw PowerShell command from the model.
+                        var cmd = !string.IsNullOrWhiteSpace(action.Command) ? action.Command! : string.Empty;
+                        if (string.IsNullOrWhiteSpace(cmd))
                         {
-                            FileName = "powershell.exe",
-                            Arguments = $"-NoProfile -Command \"{cmd.Replace("\"", "\\\"")}\"",
-                            UseShellExecute = false,
-                            CreateNoWindow = true
-                        };
-                        using var p = Process.Start(psi);
-                        p?.WaitForExit(10000);
+                            break;
+                        }
+
+                        if (!canAct)
+                        {
+                            ReportNoAct(statusPill, mode, "run a PowerShell command");
+                            break;
+                        }
+
+                        if (DynamicAgent.IsDestructive(cmd))
+                        {
+                            var summary = cmd.Length > 260 ? cmd[..260] + "…" : cmd;
+                            _dispatcher.TryEnqueue(() => statusPill?.ShowStatus("⚠ Confirm", "Waiting for your permission..."));
+                            var approved = await ActionConfirmWindow.AskAsync(_dispatcher, summary, token);
+                            token.ThrowIfCancellationRequested();
+                            if (!approved)
+                            {
+                                context.Add("The user denied running: " + summary);
+                                _dispatcher.TryEnqueue(() =>
+                                {
+                                    LabelText = "Cancelled";
+                                    statusPill?.ShowStatus("⛔ Cancelled", "The user denied that command.");
+                                });
+                                await Task.Delay(1200, token);
+                                break;
+                            }
+                        }
+
+                        output = await RunPowerShellAsync(cmd, 15000, token);
+                        actionLine = "POWERSHELL";
                     }
 
-                    await System.Threading.Tasks.Task.Delay(1500);
-                }
+                    context.Add(output is { Length: > 0 }
+                        ? $"- {actionLine} -> {output}"
+                        : $"- {actionLine}");
+                    if (context.Count > 6) context.RemoveAt(0);
 
-                await System.Threading.Tasks.Task.Delay(1500);
-                _dispatcher.TryEnqueue(() => { try { statusPill?.Close(); } catch { } });
+                    await Task.Delay(type == "open" ? 1500 : 900, token);
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                _dispatcher.TryEnqueue(() => LabelText = "Stopped");
             }
             catch (Exception ex)
             {
                 _dispatcher.TryEnqueue(() =>
                 {
                     LabelText = $"AI Error: {ex.Message}";
-                    try { statusPill?.Close(); } catch { }
+                    statusPill?.ShowStatus("⚠ Error", ex.Message);
                 });
+                try { await Task.Delay(1500); } catch { }
+            }
+            finally
+            {
+                lock (_dynamicGate)
+                {
+                    if (ReferenceEquals(_dynamicCts, cts)) _dynamicCts = null;
+                }
+
+                if (statusPill != null)
+                {
+                    // Hide (do not close) the persistent pill so the next run reuses it.
+                    var pill = statusPill;
+                    await OnUiAsync(() => { try { pill.HidePill(); } catch { } return true; });
+                }
+
+                cts.Dispose();
             }
         });
         return true;
+    }
+
+    /// <summary>
+    /// Captures the bounds and returns a 1280x720-or-smaller JPEG as base64,
+    /// with the image dimensions the model's coordinates refer to.
+    /// </summary>
+    private static (string Base64, int Width, int Height) CaptureJpeg(global::Windows.Graphics.RectInt32 bounds)
+    {
+        const int maxW = 1280;
+        const int maxH = 720;
+        var scale = Math.Min(1.0, Math.Min((double)maxW / Math.Max(1, bounds.Width), (double)maxH / Math.Max(1, bounds.Height)));
+        var w = Math.Max(1, (int)Math.Round(bounds.Width * scale));
+        var h = Math.Max(1, (int)Math.Round(bounds.Height * scale));
+
+        using var src = new System.Drawing.Bitmap(bounds.Width, bounds.Height);
+        using (var g = System.Drawing.Graphics.FromImage(src))
+        {
+            g.CopyFromScreen(bounds.X, bounds.Y, 0, 0, new System.Drawing.Size(bounds.Width, bounds.Height));
+        }
+
+        using var dst = new System.Drawing.Bitmap(w, h);
+        using (var g = System.Drawing.Graphics.FromImage(dst))
+        {
+            g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+            g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.HighQuality;
+            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.HighQuality;
+            g.DrawImage(src, 0, 0, w, h);
+        }
+
+        using var ms = new MemoryStream();
+        var jpeg = Array.Find(
+            System.Drawing.Imaging.ImageCodecInfo.GetImageEncoders(),
+            c => c.MimeType == "image/jpeg");
+        if (jpeg != null)
+        {
+            using var ep = new System.Drawing.Imaging.EncoderParameters(1);
+            ep.Param[0] = new System.Drawing.Imaging.EncoderParameter(System.Drawing.Imaging.Encoder.Quality, 70L);
+            dst.Save(ms, jpeg, ep);
+        }
+        else
+        {
+            dst.Save(ms, System.Drawing.Imaging.ImageFormat.Jpeg);
+        }
+
+        return (Convert.ToBase64String(ms.ToArray()), w, h);
+    }
+
+    private static string BuildElementsJson(List<UiaElementInfo> elements)
+    {
+        if (elements.Count == 0) return string.Empty;
+        var compact = elements.Select(e => new
+        {
+            id = e.Id,
+            name = e.Name,
+            role = e.Role,
+            x = e.X,
+            y = e.Y,
+            w = e.Width,
+            h = e.Height,
+        });
+        return JsonSerializer.Serialize(compact);
     }
 
     public void Ask(string text)
@@ -1027,8 +1458,15 @@ public sealed class AppState : INotifyPropertyChanged
             return;
         }
 
-        if (RunDynamicAiAction(trimmed))
+        if (trimmed.Equals("stop", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.Equals("cancel", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.Equals("stop everything", StringComparison.OrdinalIgnoreCase))
         {
+            CancelDynamicAiAction();
+            StopSpeaking();
+            StopSession();
+            Label = BuddyState.Idle;
+            LabelText = "Stopped";
             return;
         }
 
@@ -1086,6 +1524,61 @@ public sealed class AppState : INotifyPropertyChanged
                 _ = TryOcrClickOrFallbackAsync(label, trimmed);
                 return;
             }
+        }
+
+        if (trimmed.StartsWith("focus ", StringComparison.OrdinalIgnoreCase))
+        {
+            var windowLabel = trimmed.Substring(6).Trim().Trim('"', '\'');
+            if (!string.IsNullOrWhiteSpace(windowLabel))
+            {
+                _ = TryFocusWindowAsync(windowLabel, trimmed);
+                return;
+            }
+        }
+
+        if (trimmed.StartsWith("scroll ", StringComparison.OrdinalIgnoreCase))
+        {
+            var direction = trimmed.Substring(7).Trim().ToLowerInvariant();
+            if (direction.StartsWith("up") || direction.StartsWith("down"))
+            {
+                if (Mode == InputMode.Guide)
+                {
+                    Label = BuddyState.Done;
+                    LabelText = $"Guide mode: not acting (scroll {direction}).";
+                    return;
+                }
+
+                var count = 1;
+                var digits = new string(direction.Where(char.IsDigit).ToArray());
+                if (int.TryParse(digits, out var parsedCount)) count = Math.Clamp(parsedCount, 1, 20);
+                NativeInput.Scroll(direction.StartsWith("up") ? 360 * count : -360 * count);
+                Label = BuddyState.Done;
+                LabelText = $"Scrolled {direction}";
+                OnPropertyChanged(nameof(SendingText));
+                return;
+            }
+        }
+
+        if (trimmed.StartsWith("open ", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.StartsWith("launch ", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.StartsWith("start ", StringComparison.OrdinalIgnoreCase))
+        {
+            var prefixLength = trimmed.StartsWith("open ", StringComparison.OrdinalIgnoreCase) ? 5
+                : trimmed.StartsWith("launch ", StringComparison.OrdinalIgnoreCase) ? 7
+                : 6;
+            var target = trimmed.Substring(prefixLength).Trim().Trim('"', '\'');
+            if (!string.IsNullOrWhiteSpace(target))
+            {
+                _ = TryOpenAppAsync(target, trimmed);
+                return;
+            }
+        }
+
+        // The dynamic screen agent takes every other request when a Gemini key
+        // is set; local commands above stay instant and model-free.
+        if (RunDynamicAiAction(trimmed))
+        {
+            return;
         }
 
         Label = BuddyState.Thinking;
@@ -1323,6 +1816,8 @@ public sealed class AppState : INotifyPropertyChanged
             await Task.Delay(120);
         }
 
+        _dispatcher.TryEnqueue(() => _overlay?.ShowClickIndicator(cx, cy));
+        await Task.Delay(260);
         SetCursorPos(cx, cy);
         _dispatcher.TryEnqueue(() =>
             _overlay?.DrawCircle(cx, cy, 18, Microsoft.UI.ColorHelper.FromArgb(255, 59, 130, 246), 3));
@@ -1383,6 +1878,8 @@ public sealed class AppState : INotifyPropertyChanged
                             var r = word.BoundingRect;
                             int cx = bounds.X + (int)(r.X + r.Width / 2);
                             int cy = bounds.Y + (int)(r.Y + r.Height / 2);
+                            _dispatcher.TryEnqueue(() => _overlay?.ShowClickIndicator(cx, cy));
+                            await Task.Delay(260);
                             SetCursorPos(cx, cy);
                             mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, UIntPtr.Zero);
                             mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, UIntPtr.Zero);
@@ -1401,7 +1898,106 @@ public sealed class AppState : INotifyPropertyChanged
         }
         catch
         {
-            // Fall through to engine
+            // Fall through to the vision agent / engine
+        }
+
+        // OCR could not find the label: let the vision agent look at the screen
+        // when a Gemini key is set, otherwise fall back to the engine brain.
+        if (RunDynamicAiAction(originalCommand))
+        {
+            return;
+        }
+
+        _dispatcher.TryEnqueue(() =>
+        {
+            Label = BuddyState.Thinking;
+            OnPropertyChanged(nameof(SendingText));
+            if (!_engine.SendInputText(originalCommand))
+            {
+                Label = BuddyState.Error;
+                RaiseNotice("Nothing was sent", "VoxClick is not connected to the engine.");
+            }
+        });
+    }
+
+    /// <summary>
+    /// "focus &lt;window&gt;": bring an open window to the front locally. If no
+    /// open window matches, let the agent open it or the engine handle it.
+    /// </summary>
+    private async Task TryFocusWindowAsync(string label, string originalCommand)
+    {
+        var title = string.Empty;
+        var focused = await Task.Run(() => WindowFocus.TryFocus(label, out title));
+        if (focused)
+        {
+            _dispatcher.TryEnqueue(() =>
+            {
+                Label = BuddyState.Done;
+                LabelText = $"Focused \"{title}\"";
+                OnPropertyChanged(nameof(SendingText));
+            });
+            return;
+        }
+
+        if (RunDynamicAiAction(originalCommand))
+        {
+            return;
+        }
+
+        _dispatcher.TryEnqueue(() =>
+        {
+            Label = BuddyState.Thinking;
+            OnPropertyChanged(nameof(SendingText));
+            if (!_engine.SendInputText(originalCommand))
+            {
+                Label = BuddyState.Error;
+                RaiseNotice("Nothing was sent", "VoxClick is not connected to the engine.");
+            }
+        });
+    }
+
+    /// <summary>
+    /// "open &lt;app&gt;": launch an installed app from the cached Start Menu +
+    /// Get-StartApps index with no model call. Falls back to the agent when
+    /// nothing matches (e.g. a web page or a compound request).
+    /// </summary>
+    private async Task TryOpenAppAsync(string target, string originalCommand)
+    {
+        if (Mode == InputMode.Guide)
+        {
+            _dispatcher.TryEnqueue(() =>
+            {
+                Label = BuddyState.Done;
+                LabelText = $"Guide mode: not acting (open {target}).";
+            });
+            return;
+        }
+
+        var launchedName = string.Empty;
+        var launched = false;
+        try
+        {
+            launched = await Task.Run(() => AppIndex.TryLaunch(target, out launchedName));
+        }
+        catch
+        {
+            launched = false;
+        }
+
+        if (launched)
+        {
+            _dispatcher.TryEnqueue(() =>
+            {
+                Label = BuddyState.Done;
+                LabelText = $"Opened \"{launchedName}\"";
+                OnPropertyChanged(nameof(SendingText));
+            });
+            return;
+        }
+
+        if (RunDynamicAiAction(originalCommand))
+        {
+            return;
         }
 
         _dispatcher.TryEnqueue(() =>
@@ -1418,6 +2014,7 @@ public sealed class AppState : INotifyPropertyChanged
 
     public void StopSession()
     {
+        CancelDynamicAiAction();
         _engine.SendSessionStop();
     }
 
@@ -1438,6 +2035,8 @@ public sealed class AppState : INotifyPropertyChanged
     /// <summary>Push to talk: the user holds the talk key. In Live the mic is already open.</summary>
     public async void StartListening()
     {
+        // Instant barge-in: a new push-to-talk cancels any running vision loop.
+        CancelDynamicAiAction();
         StopSpeaking();
         if (Listening || Live)
         {
@@ -1740,6 +2339,7 @@ public sealed class AppState : INotifyPropertyChanged
 
         _engine.TaskUpdated += ApplyTask;
         _engine.Ink += ApplyInk;
+        _engine.Safety += ApplySafetyTarget;
         _engine.Say += text =>
         {
             Answer = text;
@@ -1941,6 +2541,32 @@ public sealed class AppState : INotifyPropertyChanged
         }
 
         return notes;
+    }
+
+    /// <summary>
+    /// The brain is about to act on a target: show the animated click ring at
+    /// the target point so the user sees where the agent is about to act.
+    /// Coordinates arrive in screenshot pixels, like the ink drawings.
+    /// </summary>
+    private void ApplySafetyTarget(JsonElement data)
+    {
+        if (data.ValueKind != JsonValueKind.Object ||
+            !data.TryGetProperty("target", out var target) ||
+            target.ValueKind != JsonValueKind.Object)
+        {
+            return;
+        }
+
+        if (!target.TryGetProperty("x", out var xEl) || !xEl.TryGetDouble(out var x) ||
+            !target.TryGetProperty("y", out var yEl) || !yEl.TryGetDouble(out var y))
+        {
+            return;
+        }
+
+        if (double.IsNaN(x) || double.IsNaN(y)) return;
+        var px = (int)Math.Round(x);
+        var py = (int)Math.Round(y);
+        _dispatcher.TryEnqueue(() => _overlay?.ShowClickIndicator(px, py));
     }
 
     private void ApplyInk(JsonElement data)

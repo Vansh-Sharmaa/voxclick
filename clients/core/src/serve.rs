@@ -595,11 +595,14 @@ impl<T: Transport> Engine<T> {
                 self.buddy("error", &message);
             }
             ev::CLOCK_REPORT => self.emit(json!({"type": "clock", "data": data})),
+            // The brain is about to act on a target: the GUI shows its click
+            // ring there so the user can see where the agent is acting.
+            ev::SAFETY_STARTED => self.emit(json!({"type": "safety", "data": data})),
             ev::LIVE_STATE => self.live_event("state", data),
             ev::LIVE_TRANSCRIPT => self.live_event("transcript", data),
             ev::LIVE_ACTIVITY => self.live_event("activity", data),
             // The session itself answers these; the GUI has nothing to show.
-            ev::SESSION_CREATED | ev::COMMANDS | ev::AX_QUERY | ev::SAFETY_STARTED | ev::SAFETY_FINISHED => {}
+            ev::SESSION_CREATED | ev::COMMANDS | ev::AX_QUERY | ev::SAFETY_FINISHED => {}
             other => self.log("warn", &format!("brain event {other} is not forwarded")),
         }
     }

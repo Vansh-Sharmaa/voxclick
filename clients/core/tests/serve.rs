@@ -413,8 +413,10 @@ fn brain_payloads_reach_the_gui_as_they_came() {
     r.brain.say("live.state", live.clone());
     let said = json!({"text": "the blue button"});
     r.brain.say("say", said.clone());
+    let safety = json!({"cmd_id": "c9", "target": {"x": 120, "y": 340, "display": 0}, "frame_seq": 3});
+    r.brain.say("computer.safety.started", safety.clone());
     r.brain.say("computer.label.updated", json!({"label": "Thinking", "detail": "planning"}));
-    for _ in 0..6 {
+    for _ in 0..7 {
         r.engine.tick();
     }
 
@@ -423,6 +425,8 @@ fn brain_payloads_reach_the_gui_as_they_came() {
     assert_eq!(r.one("clock")["data"], clock);
     assert_eq!(r.one("live"), json!({"type": "live", "kind": "state", "data": live}));
     assert_eq!(r.one("say"), json!({"type": "say", "text": "the blue button"}));
+    // The target of an upcoming action reaches the GUI so it can show the click ring.
+    assert_eq!(r.one("safety")["data"], safety);
     assert_eq!(r.one("label"), json!({"type": "label", "text": "Thinking"}));
     assert_eq!(r.one("buddy")["state"], json!("thinking"));
     assert_eq!(r.one("buddy")["detail"], json!("planning"));
