@@ -2111,6 +2111,9 @@ public sealed class AppState : INotifyPropertyChanged
     private static readonly System.Drawing.Imaging.ImageCodecInfo? _jpegCodec =
         Array.Find(System.Drawing.Imaging.ImageCodecInfo.GetImageEncoders(), c => c.MimeType == "image/jpeg");
 
+    private static readonly object _frameCacheLock = new();
+    private static (string Base64, byte[] Raw, int Width, int Height, global::Windows.Graphics.RectInt32 Bounds, long Tick) _frameCache;
+
     /// <summary>
     /// Fast adaptive wait: polls a sampled hash of the screen every 80ms and
     /// returns as soon as pixels change, capped at maxWaitMs.
@@ -2125,7 +2128,7 @@ public sealed class AppState : INotifyPropertyChanged
         while (Environment.TickCount64 < deadline)
         {
             await Task.Delay(80, ct).ConfigureAwait(false);
-            var next = CaptureJpeg(bounds).Raw;
+            var next = CaptureJpeg(bounds, useCache: false).Raw;
             var h = next.Length;
             var step = Math.Max(1, next.Length / 64);
             for (int i = 0; i < next.Length; i += step) h = unchecked(h * 31 + next[i]);
@@ -2134,8 +2137,22 @@ public sealed class AppState : INotifyPropertyChanged
         return false;
     }
 
-    private static (string Base64, byte[] Raw, int Width, int Height) CaptureJpeg(global::Windows.Graphics.RectInt32 bounds)
+    private static (string Base64, byte[] Raw, int Width, int Height) CaptureJpeg(
+        global::Windows.Graphics.RectInt32 bounds,
+        bool useCache = true)
     {
+        if (useCache)
+        {
+            lock (_frameCacheLock)
+            {
+                if (_frameCache.Raw != null &&
+                    _frameCache.Bounds.Equals(bounds) &&
+                    Environment.TickCount64 - _frameCache.Tick <= 400)
+                {
+                    return (_frameCache.Base64, _frameCache.Raw, _frameCache.Width, _frameCache.Height);
+                }
+            }
+        }
         const int maxW = 1280;
         const int maxH = 720;
         var scale = Math.Min(1.0, Math.Min((double)maxW / Math.Max(1, bounds.Width), (double)maxH / Math.Max(1, bounds.Height)));
@@ -2171,7 +2188,12 @@ public sealed class AppState : INotifyPropertyChanged
         }
 
         var raw = ms.ToArray();
-        return (Convert.ToBase64String(raw), raw, w, h);
+        var b64 = Convert.ToBase64String(raw);
+        lock (_frameCacheLock)
+        {
+            _frameCache = (b64, raw, w, h, bounds, Environment.TickCount64);
+        }
+        return (b64, raw, w, h);
     }
 
     /// <summary>Collects clickable UIA elements, bounded so a slow app cannot stall a step.</summary>
