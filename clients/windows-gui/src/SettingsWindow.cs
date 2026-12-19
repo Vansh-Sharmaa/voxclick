@@ -189,6 +189,7 @@ public sealed partial class SettingsWindow : Window
             ("Permissions", "PermissionsSettings", AppIconKind.Shield),
             ("Shortcuts", "ShortcutsSettings", AppIconKind.Keyboard),
             ("Commands", "PersonalCommandsSettings", AppIconKind.Pointer),
+            ("Phone", "PhoneSettings", AppIconKind.Globe),
             ("Practice", "PracticeSettings", AppIconKind.Play),
         });
         AddGroup(stack, "Trust", new (string Label, string Tag, AppIconKind Icon)[]
@@ -354,6 +355,7 @@ public sealed partial class SettingsWindow : Window
             "PreferencesSettings" => new PreferencesSettingsPage(_state),
             "HistorySettings" => new HistorySettingsPage(_state),
             "AppNotesSettings" => new AppNotesSettingsPage(),
+            "PhoneSettings" => new PhoneSettingsPage(_state),
             "RemindersSettings" => new RemindersSettingsPage(),
             "MemorySettings" => new MemorySettingsPage(),
             "PracticeSettings" => new PracticeSettingsPage(_state),
@@ -364,6 +366,7 @@ public sealed partial class SettingsWindow : Window
             "PrivacySettings" => new PrivacySettingsPage(),
             "ShortcutsSettings" => new ShortcutsSettingsPage(),
             "PersonalCommandsSettings" => new PersonalCommandsSettingsPage(_state.PersonalCommands),
+            "PhoneSettings" => new PhoneSettingsPage(_state),
             "AdvancedSettings" => new AdvancedSettingsPage(),
             _ => null
         };
@@ -731,6 +734,73 @@ public sealed partial class ConnectionSettingsPage : Page
             providerSection,
             endpointSection,
             speechSection);
+    }
+}
+
+public sealed partial class PhoneSettingsPage : Page
+{
+    private readonly AppState _state;
+
+    public PhoneSettingsPage(AppState state)
+    {
+        _state = state;
+        InitializeComponent();
+    }
+
+    private void InitializeComponent()
+    {
+        // The phone hub address comes from the brain; keep it in sync
+        // with Settings > Phone but normally it just follows the brain URL.
+        var hubUrl = UiKit.TextInput(
+            "Brain WebSocket URL",
+            _state?.BrainUrl ?? "",
+            hint: "e.g. ws://127.0.0.1:8765/v1/session");
+
+        // The phone pair URL was generated at pairing time; just show it.
+        var pairUrl = UiKit.TextInput(
+            "Phone pair URL (generated at pairing)",
+            "",
+            hint: "Displays the URL the Android app should open; read-only");
+
+        var sensitiveSwitch = new ToggleSwitch
+        {
+            OnContent = "On",
+            OffContent = "Off",
+            IsOn = _state?.PhoneSensitiveConfirmations ?? true,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        sensitiveSwitch.Foreground = UiKit.Brush("AppTextPrimaryBrush");
+        sensitiveSwitch.Toggled += (_, _) =>
+        {
+            if (_state != null)
+            {
+                _state.PhoneSensitiveConfirmations = sensitiveSwitch.IsOn;
+                OnPropertyChanged(nameof(PhoneSensitiveConfirmations));
+            }
+        };
+
+        var phoneSection = SettingsUi.Page(
+            "Phone",
+            "Configure the Android companion bridge. The hub is reachable on the LAN"
+            " only when the brain is started with --phone-port N; otherwise it is"
+            " loopback-only, reachable only from this machine.",
+            SettingsUi.Row("Brain WebSocket URL", "", hubUrl, AppIconKind.Globe),
+            SettingsUi.Row("Pair URL", "", pairUrl, AppIconKind.Globe),
+            SettingsUi.Row("Confirm sensitive actions", null, sensitiveSwitch, AppIconKind.Check),
+            SettingsUi.Divider(),
+            SettingsUi.Card(
+                "Pair",
+                "Open the VoxClick Android app, choose Pair, and scan the QR code or"
+                " type the pair URL above. The QR code is in the menu (Settings > Phone)"
+                " or printed by the CLI: `freefall phone pair --json`.",
+                SettingsUi.SmallButton("Pair another phone", null, AppIconKind.Plus, primary: false),
+                SettingsUi.SmallButton("Rotate token", null, AppIconKind.ArrowRight, primary: false)));
+
+        Content = SettingsUi.Page(
+            "Phone",
+            "Android companion: open Zomato on my phone, send messages, and report results.",
+            phoneSection);
     }
 }
 

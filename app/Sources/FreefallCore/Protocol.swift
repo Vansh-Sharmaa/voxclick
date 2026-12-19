@@ -26,6 +26,8 @@ public enum EventType {
     public static let answerInsert = "answer.insert"
     /// The user cleared, dismissed or paused drawings, or one moved (docs/draw.md).
     public static let drawEvent = "draw.event"
+    /// Change the session's approval mode without reopening it.
+    public static let approvalSet = "approval.set"
     // brain -> client
     public static let liveState = "live.state"
     public static let liveTranscript = "live.transcript"

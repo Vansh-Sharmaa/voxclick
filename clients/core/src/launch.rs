@@ -301,6 +301,30 @@ pub fn clean_query(query: &str) -> String {
     normalized
 }
 
+/// The windows already on screen that belong to `target`'s app, topmost
+/// first: an `open` of an app that is already running focuses it instead of
+/// launching a second copy. `on_screen` is one entry per visible window,
+/// topmost first, of `(hwnd, process image path or name)`. Pure, so the
+/// backend only supplies the raw list.
+pub fn focus_candidates(target: &str, on_screen: &[(isize, String)]) -> Vec<isize> {
+    let want = clean_query(target);
+    if want.is_empty() {
+        return Vec::new();
+    }
+    on_screen
+        .iter()
+        .filter(|(_, image)| {
+            let image = image.rsplit(['\\', '/']).next().unwrap_or(image);
+            let stem = image
+                .strip_suffix(".exe")
+                .or_else(|| image.strip_suffix(".EXE"))
+                .unwrap_or(image);
+            same_name(&want, stem) || same_name(&want, image)
+        })
+        .map(|(hwnd, _)| *hwnd)
+        .collect()
+}
+
 /// True when two names refer to the same app in Private mode (e.g. "Code" and
 /// "Code.exe", "Visual Studio Code" and "visual studio code").
 pub fn same_name(a: &str, b: &str) -> bool {
@@ -600,5 +624,22 @@ mod tests {
         assert!(same_name("Visual Studio Code", "visual studio code"));
         assert!(same_name("fixtureapp.exe", "FixtureApp"));
         assert!(!same_name("Code", "Brave"));
+    }
+
+    #[test]
+    fn focus_candidates_find_the_running_app_topmost_first() {
+        let win = |path: &str| path.replace('/', "\\");
+        let on_screen = vec![
+            (11, win("C:/Windows/explorer.exe")),
+            (12, win("C:/Apps/Code.exe")),
+            (13, "notepad.exe".to_string()),
+            (14, win("C:/Apps/code.exe")),
+        ];
+        // "Code" matches Code.exe by the exe stem, case-insensitively.
+        assert_eq!(focus_candidates("Code", &on_screen), vec![12, 14]);
+        assert_eq!(focus_candidates("notepad", &on_screen), vec![13]);
+        // A file or folder is never an app to focus.
+        assert!(focus_candidates(&win("C:/Users/me/notes.txt"), &on_screen).is_empty());
+        assert!(focus_candidates("", &on_screen).is_empty());
     }
 }

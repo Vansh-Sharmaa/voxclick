@@ -205,6 +205,8 @@ public sealed class AppState : INotifyPropertyChanged
     private CancellationTokenSource? _connectCts;
     private bool _connectEnabled;
     private bool _suppressReconnect;
+    private readonly BrainRestartGuard _brainRestarts = new();
+    private DateTime _brainSessionStarted;
     private bool _confirmShowing;
     private ConfirmPrompt? _currentConfirm;
     private RecoveryCardRecord? _currentRecovery;
@@ -721,6 +723,35 @@ public sealed class AppState : INotifyPropertyChanged
             CredentialManager.Write("AZURE_SPEECH_KEY", clean);
         }
         OnPropertyChanged(nameof(AzureConfigured));
+    }
+
+    /// <summary>
+    /// The brain's phone hub address. Blank follows the brain (same host and
+    /// port, http instead of ws), so a paired phone needs no extra setting.
+    /// </summary>
+    public string PhoneBridgeUrl
+    {
+        get
+        {
+            var saved = _settingsManager.Get("PhoneBridgeUrl", "").Trim();
+            return saved.Length > 0 ? AndroidBridge.NormalizeUrl(saved) : AndroidBridge.UrlFromBrain(BrainUrl);
+        }
+        set
+        {
+            _settingsManager.Set("PhoneBridgeUrl", (value ?? "").Trim());
+            OnPropertyChanged(nameof(PhoneBridgeUrl));
+        }
+    }
+
+    /// <summary>The pairing token; blank lets the brain use its saved token.</summary>
+    public string PhoneBridgeToken
+    {
+        get => _settingsManager.Get("PhoneBridgeToken", "");
+        set
+        {
+            _settingsManager.Set("PhoneBridgeToken", (value ?? "").Trim());
+            OnPropertyChanged(nameof(PhoneBridgeToken));
+        }
     }
 
     /// <summary>Multi-step plans with worker roles; on by default.</summary>
@@ -1326,6 +1357,63 @@ public sealed class AppState : INotifyPropertyChanged
             await Task.Delay(900, token);
         }
         return approved;
+    }
+
+    /// <summary>
+    /// A "… on my phone" sentence: queue it on the brain's phone hub, ask
+    /// first when it touches people or money, then report the phone's answer
+    /// ("Opened", or what went wrong) in the status line.
+    /// </summary>
+    private void HandlePhoneCommand(string heard, string action, string target, string raw)
+    {
+        var url = PhoneBridgeUrl;
+        var token = PhoneBridgeToken;
+        if (url.Length == 0)
+        {
+            LabelText = "Set PhoneBridgeUrl in Settings > Phone first";
+            return;
+        }
+
+        Label = BuddyState.Working;
+        LabelText = $"Sending to phone: {target}";
+        var sensitive = AndroidBridge.IsSensitive(action, target);
+        var cancel = _dynamicCts?.Token ?? CancellationToken.None;
+        TrackLocalOutcome(heard, sensitive ? $"confirm {action} on the phone" : $"phone: {action} {target}", async () =>
+        {
+            var confirm = !sensitive;
+            if (sensitive)
+            {
+                var pill = await GetStatusPillAsync("Phone", $"Send to phone: {target}");
+                confirm = await ConfirmActionAsync(
+                    $"send “{target}” to the phone",
+                    ActionRisk.Changing,
+                    pill,
+                    cancel,
+                    detail: raw);
+                if (!confirm) return LocalOutcome.Cancelled;
+            }
+            var (id, error) = await AndroidBridge.QueueAsync(url, token, action, target, raw, confirm, cancel);
+            if (id.Length == 0)
+            {
+                _dispatcher.TryEnqueue(() => LabelText = error);
+                return LocalOutcome.Failed;
+            }
+            var result = await AndroidBridge.WaitOutcomeAsync(url, token, id, TimeSpan.FromSeconds(12), cancel);
+            var text = result switch
+            {
+                null => "Sent to phone; no answer yet",
+                { Ok: true, Detail.Length: > 0 } => "Phone: " + result.Detail,
+                { Ok: true } => "Done on phone",
+                { Error.Length: > 0 } => "Phone could not do it: " + result.Error,
+                _ => "The phone did not answer",
+            };
+            _dispatcher.TryEnqueue(() =>
+            {
+                Label = BuddyState.Done;
+                LabelText = text;
+            });
+            return result is { Ok: true } ? LocalOutcome.Done : LocalOutcome.Failed;
+        });
     }
 
     /// <summary>Stops an in-flight autonomous vision run (stop key, new request, shutdown).</summary>
@@ -2853,13 +2941,9 @@ public sealed class AppState : INotifyPropertyChanged
             return;
         }
 
-        if (AndroidBridge.TryHandle(
-                trimmed,
-                _settingsManager.Get("PhoneBridgeUrl", ""),
-                _settingsManager.Get("PhoneBridgeToken", ""),
-                out var phoneStatus))
+        if (AndroidBridge.TryParse(trimmed, out var phoneAction, out var phoneTarget, out var phoneRaw))
         {
-            LabelText = phoneStatus;
+            HandlePhoneCommand(trimmed, phoneAction, phoneTarget, phoneRaw);
             return;
         }
 
@@ -5410,6 +5494,8 @@ public sealed class AppState : INotifyPropertyChanged
 
         _engine.SessionCreated += created =>
         {
+            _brainRestarts.Alive(DateTime.UtcNow - _brainSessionStarted);
+            _brainSessionStarted = DateTime.UtcNow;
             BrainSession = created.Session;
             BrainNote = string.IsNullOrEmpty(created.Provider) ? created.Brain : $"{created.Brain} · {created.Provider}";
             SendMemory();
@@ -5993,7 +6079,50 @@ public sealed class AppState : INotifyPropertyChanged
         EndLive(notify: false);
         Label = reason == "error" ? BuddyState.Error : BuddyState.Paused;
         StopNote = StopReasonText(reason);
+        if (ShouldRecoverFrom(reason) && RecoverAfterBrainLoss())
+        {
+            RaiseNotice("VoxClick is restarting", "The brain stopped. VoxClick is restarting it; your tasks stay in the list.");
+            return;
+        }
         RaiseNotice("VoxClick stopped", StopNote!);
+    }
+
+    // The brain died and the engine lost it (its send failed, or its read hit
+    // EOF): the engine stays up waiting for a new session.start, so reconnect
+    // and carry on. Esc-twice, takeover, shutdown and a session.start that
+    // never came up are not this case and are never undone here.
+    private static bool ShouldRecoverFrom(string reason) => reason == "brain";
+
+    private bool RecoverAfterBrainLoss()
+    {
+        if (!_connectEnabled || _suppressReconnect || _shutdown)
+        {
+            return false;
+        }
+
+        if (!_brainRestarts.Allow(DateTime.UtcNow))
+        {
+            BrainNote = "The brain stopped repeatedly; VoxClick will not restart it again. Check Settings, then Reconnect.";
+            RaiseNotice("VoxClick stopped restarting", BrainNote!);
+            return false;
+        }
+
+        // The tasks the old brain was running ended with it. Say so instead of
+        // leaving them "running" in the UI for a brain that no longer exists.
+        foreach (var task in _tasks.Where(IsTaskRunning).ToList())
+        {
+            task.State = "stopped";
+            task.Ended ??= DateTime.Now;
+            SaveTaskTrace(task);
+        }
+        OnPropertyChanged(nameof(Tasks));
+
+        StopNote = "VoxClick is restarting the brain...";
+        // Not a full restart: the engine is still up and has already let go of
+        // the old session, so this only starts a new brain (when the app owns
+        // it), reconnects, and sends session.start again on hello.ok.
+        _ = ConnectAsync(restart: false);
+        return true;
     }
 
     private static string StopReasonText(string reason) => reason switch

@@ -20,7 +20,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use freefall_client_core::backend::Launcher;
-use freefall_client_core::launch::{AppEntry, AppIndex, EntryKind, LaunchResult};
+use freefall_client_core::launch::{AppEntry, AppIndex, EntryKind, LaunchResult, focus_candidates};
 use windows::Win32::Foundation::{ERROR_NO_MORE_ITEMS, ERROR_SUCCESS, PROPERTYKEY};
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, CLSCTX_LOCAL_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
@@ -35,7 +35,10 @@ use windows::Win32::UI::Shell::{
     FOLDERID_Programs, IApplicationActivationManager, IEnumShellItems, IShellItem, IShellItem2, IShellLinkW,
     KF_FLAG_DEFAULT, SHGetKnownFolderItem, SHGetKnownFolderPath, SIGDN_NORMALDISPLAY, ShellExecuteW,
 };
-use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+use windows::Win32::Foundation::HWND;
+use windows::Win32::UI::WindowsAndMessaging::{
+    BringWindowToTop, IsIconic, SW_RESTORE, SW_SHOWNORMAL, SetForegroundWindow, ShowWindow,
+};
 use windows::core::{GUID, HSTRING, Interface, PCWSTR, PWSTR, w};
 
 /// CLSID_ShellLink: the COM object that reads `.lnk` targets.
@@ -142,6 +145,18 @@ impl WinLauncher {
             }
         }
         None
+    }
+
+    /// The topmost visible window of an app whose process is already running
+    /// under `raw`'s name, so a repeat `open` focuses instead of relaunching.
+    fn running_window(&self, raw: &str) -> Option<isize> {
+        let on_screen: Vec<(isize, String)> = crate::win::probe::windows()
+            .into_iter()
+            .map(|(hwnd, info)| (hwnd, crate::win::probe::image_path(info.owner.pid).unwrap_or_default()))
+            .filter(|(_, image)| !image.is_empty())
+            .collect();
+        let candidates = focus_candidates(raw, &on_screen);
+        candidates.first().copied()
     }
 
     fn suggestions(&self, raw: &str, limit: usize) -> Vec<String> {
@@ -461,6 +476,16 @@ impl Launcher for WinLauncher {
             });
         }
 
+        // An app already on screen is brought forward, never started a second
+        // time. Only an app name does this: a path, file or URL opened above.
+        if let Some(hwnd) = self.running_window(raw) {
+            focus_window(hwnd)?;
+            return Ok(LaunchResult {
+                via: "windows-focus",
+                resolved: raw.to_string(),
+            });
+        }
+
         if let Some(entry) = self.resolve(raw) {
             return self.launch_entry(&entry);
         }
@@ -475,6 +500,23 @@ impl Launcher for WinLauncher {
             ))
         }
     }
+}
+
+/// Bring `hwnd` to the foreground, restoring a minimized window first. Each
+/// call is independent and best-effort; a window that refuses the foreground
+/// (Windows blocks it from a background process) still gets raised.
+fn focus_window(hwnd: isize) -> Result<(), String> {
+    let h = HWND(hwnd as *mut std::ffi::c_void);
+    unsafe {
+        if IsIconic(h).as_bool() {
+            let _ = ShowWindow(h, SW_RESTORE);
+        }
+        let _ = BringWindowToTop(h);
+        if !SetForegroundWindow(h).as_bool() {
+            return Err("open_focus_refused: the window is running but the system did not let it come forward".into());
+        }
+    }
+    Ok(())
 }
 
 fn not_found(raw: &str) -> String {

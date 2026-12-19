@@ -146,6 +146,7 @@
             "memory.set",
             "answer.insert",
             "draw.event",
+            "approval.set",
             "routines.set",
             "session.created",
             "computer.label.updated",
@@ -460,6 +461,22 @@
             "properties": {
               "data": {
                 "$ref": "#/$defs/DrawEvent"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "approval.set"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/ApprovalSet"
               }
             }
           }
@@ -1225,6 +1242,35 @@
         },
         {
           "text": ""
+        }
+      ]
+    },
+    "ApprovalSet": {
+      "x-events": [
+        "approval.set"
+      ],
+      "x-direction": "client-to-brain",
+      "description": "Change the session's approval mode without reopening it: smart (risky actions only), every (ask before every acting line), or never (no confirmations; deny rules still apply).",
+      "type": "object",
+      "required": [
+        "approval_mode"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "approval_mode": {
+          "enum": [
+            "smart",
+            "every",
+            "never"
+          ]
+        }
+      },
+      "examples": [
+        {
+          "approval_mode": "every"
+        },
+        {
+          "approval_mode": "smart"
         }
       ]
     },
