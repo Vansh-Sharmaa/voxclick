@@ -178,17 +178,27 @@ _REPEAT = re.compile(
 # 6 pm", "set a reminder in 2 hours". The time phrase is validated by
 # schedules.parse_schedule after spoken numbers are turned into digits.
 _REMIND_PREFIX = r"(?:remind\s+me|set\s+(?:a\s+)?reminder)"
+_EVERY_DAYS = (
+    r"(?:day|week|weekday|weekdays|morning|afternoon|evening|night|"
+    r"monday|tuesday|wednesday|thursday|friday|saturday|sunday)"
+)
 _REMIND_TO_FIRST = re.compile(
     _REMIND_PREFIX + r"\s+to\s+(.+?)\s+"
-    r"(in\s+.+|at\s+.+|tomorrow\s+at\s+.+|today\s+at\s+.+|every\s+(?:day|week)\s+at\s+.+)$",
+    r"(in\s+.+|at\s+.+|tomorrow\s+at\s+.+|today\s+at\s+.+|every\s+" + _EVERY_DAYS + r"(?:\s+at\s+.+)?)$",
     re.I,
 )
 _REMIND_WHEN_FIRST = re.compile(
-    _REMIND_PREFIX + r"\s+(in\s+.+?|at\s+.+?|tomorrow\s+at\s+.+?|today\s+at\s+.+|every\s+(?:day|week)\s+at\s+.+?)"
+    _REMIND_PREFIX + r"\s+(in\s+.+?|at\s+.+?|tomorrow\s+at\s+.+?|today\s+at\s+.+|every\s+"
+    + _EVERY_DAYS + r"(?:\s+at\s+.+?)?)"
     r"(?:\s+to\s+(.+))?$",
     re.I,
 )
 _REMIND_DEFAULT_TEXT = "Reminder"
+_SCHEDULED_TASK = re.compile(
+    r"^(every\s+" + _EVERY_DAYS + r"(?:\s+at\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)?)?)"
+    r"\s+(?:to\s+)?(.+)$",
+    re.I,
+)
 
 
 def _match_remind(s: str) -> Intent | None:
@@ -212,6 +222,33 @@ def _match_remind(s: str) -> Intent | None:
     if len(text) > 160:
         return None
     return Intent("remind", text=text, when=normalized)
+
+
+def match_scheduled_task(text: str) -> Intent | None:
+    """Turn "every morning at 8 summarize my mail" into a recurring task schedule.
+
+    Returns Intent(kind="remind", task=True): the session stores a schedule of
+    kind "task" whose instruction is the trailing request. Returns None when
+    the time phrase is not a valid schedule.
+    """
+    from .schedules import parse_schedule
+
+    if not isinstance(text, str):
+        return None
+    s = " ".join(text.strip().split())
+    if not s or len(s) > 600:
+        return None
+    normalized = numbers.normalize_schedule_phrase(s)
+    m = _SCHEDULED_TASK.fullmatch(normalized)
+    if not m:
+        return None
+    when = m.group(1).strip()
+    instruction = m.group(2).strip(" ,.!")
+    if not instruction or parse_schedule(when) is None:
+        return None
+    if len(instruction) > 300:
+        return None
+    return Intent("remind", text=instruction, when=when, task=True)
 
 
 def _match_calculate(s: str) -> Intent | None:
@@ -411,6 +448,7 @@ class Intent:
     pages: float = 0.0  # scroll: signed pages (down > 0); plan() turns it into pixels of the frame
     when: str = ""  # remind: normalized time phrase for schedules.parse_schedule
     answer: str = ""  # calculate: formatted result shown by the calculator
+    task: bool = False  # remind: True = run `text` as a scheduled task at `when`
 
 
 def _quoted(s: str) -> str | None:
@@ -456,6 +494,8 @@ def match(
     if not s:
         return None
     low = s.lower()
+    if scheduled := match_scheduled_task(s):
+        return scheduled
     # Quoted words are text to act on, never a shortcut ("search 'undo'").
     # Shortcut phrases are checked before localization: the shortcut table
     # already carries its own localized phrasings ("abre una nueva pestana"),

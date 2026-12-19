@@ -11,7 +11,8 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS tasks (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   title TEXT NOT NULL,
-  status TEXT NOT NULL CHECK (status IN ('active','queued','done')),
+  status TEXT NOT NULL CHECK (status IN ('active','queued','running','done')),
+  background INTEGER NOT NULL DEFAULT 0,
   created REAL NOT NULL,
   updated REAL NOT NULL
 );
@@ -37,6 +38,7 @@ class Task:
     id: int
     title: str
     status: str
+    background: bool = False
 
 
 class TaskStore:
@@ -47,6 +49,7 @@ class TaskStore:
             Path(path).parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.db = sqlite3.connect(str(path))
         self.db.executescript(SCHEMA)
+        self._migrate()
         self.session = session
         if in_memory:
             # Sessions publish notes for every task. The rowid already orders each task's notes by id.
@@ -55,21 +58,54 @@ class TaskStore:
     def close(self) -> None:
         self.db.close()
 
-    def _row(self, r) -> Task:
-        return Task(r[0], r[1], r[2])
+    def _migrate(self) -> None:
+        """Add the background column and the `running` status to old stores."""
+        cols = [r[1] for r in self.db.execute("PRAGMA table_info(tasks)").fetchall()]
+        row = self.db.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='tasks'").fetchone()
+        sql = (row[0] or "") if row else ""
+        if "background" in cols and "'running'" in sql:
+            return
+        background = "background" if "background" in cols else "0"
+        self.db.executescript(
+            f"""
+            BEGIN;
+            ALTER TABLE tasks RENAME TO tasks_old;
+            CREATE TABLE tasks (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              title TEXT NOT NULL,
+              status TEXT NOT NULL CHECK (status IN ('active','queued','running','done')),
+              background INTEGER NOT NULL DEFAULT 0,
+              created REAL NOT NULL,
+              updated REAL NOT NULL
+            );
+            INSERT INTO tasks (id, title, status, background, created, updated)
+              SELECT id, title, status, {background}, created, updated FROM tasks_old;
+            DROP TABLE tasks_old;
+            COMMIT;
+            """
+        )
 
-    def add(self, title: str, activate: bool = False) -> Task:
+    def _row(self, r) -> Task:
+        return Task(r[0], r[1], r[2], bool(r[3]) if len(r) > 3 else False)
+
+    def add(self, title: str, activate: bool = False, background: bool = False) -> Task:
         now = time.time()
-        status = "queued"
-        if activate or self.active() is None:
-            self._deactivate()
-            status = "active"
+        if background:
+            status = "running"
+            bg = 1
+        else:
+            status = "queued"
+            bg = 0
+            if activate or self.active() is None:
+                self._deactivate()
+                status = "active"
         cur = self.db.execute(
-            "INSERT INTO tasks (title, status, created, updated) VALUES (?,?,?,?)", (title, status, now, now)
+            "INSERT INTO tasks (title, status, background, created, updated) VALUES (?,?,?,?,?)",
+            (title, status, bg, now, now),
         )
         self.db.commit()
         self.log("task_add", title, cur.lastrowid)
-        return Task(cur.lastrowid, title, status)
+        return Task(cur.lastrowid, title, status, bool(bg))
 
     def _deactivate(self) -> None:
         self.db.execute("UPDATE tasks SET status='queued', updated=? WHERE status='active'", (time.time(),))
@@ -92,25 +128,29 @@ class TaskStore:
         return self.get(task_id)
 
     def get(self, task_id: int) -> Task | None:
-        r = self.db.execute("SELECT id, title, status FROM tasks WHERE id=?", (task_id,)).fetchone()
+        r = self.db.execute("SELECT id, title, status, background FROM tasks WHERE id=?", (task_id,)).fetchone()
         return self._row(r) if r else None
 
     def active(self) -> Task | None:
         r = self.db.execute(
-            "SELECT id, title, status FROM tasks WHERE status='active' ORDER BY updated DESC"
+            "SELECT id, title, status, background FROM tasks WHERE status='active' ORDER BY updated DESC"
         ).fetchone()
         return self._row(r) if r else None
 
     def list(self, status: str | None = None) -> list[Task]:
         if status:
-            rows = self.db.execute("SELECT id, title, status FROM tasks WHERE status=? ORDER BY id", (status,))
+            rows = self.db.execute(
+                "SELECT id, title, status, background FROM tasks WHERE status=? ORDER BY id", (status,)
+            )
         else:
-            rows = self.db.execute("SELECT id, title, status FROM tasks ORDER BY id")
+            rows = self.db.execute("SELECT id, title, status, background FROM tasks ORDER BY id")
         return [self._row(r) for r in rows]
 
     def recent(self, limit: int) -> list[Task]:
         """The last tasks, in the same order as list()."""
-        rows = self.db.execute("SELECT id, title, status FROM tasks ORDER BY id DESC LIMIT ?", (limit,))
+        rows = self.db.execute(
+            "SELECT id, title, status, background FROM tasks ORDER BY id DESC LIMIT ?", (limit,)
+        )
         return [self._row(r) for r in rows][::-1]
 
     def note_targets_since(self, note_id: int) -> list[tuple[int, int | None]]:

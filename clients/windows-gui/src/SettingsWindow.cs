@@ -196,6 +196,8 @@ public sealed partial class SettingsWindow : Window
             ("Safety", "SafetySettings", AppIconKind.Lock),
             ("Privacy", "PrivacySettings", AppIconKind.Eye),
             ("App Notes", "AppNotesSettings", AppIconKind.Folder),
+            ("Reminders", "RemindersSettings", AppIconKind.History),
+            ("Memory", "MemorySettings", AppIconKind.Search),
             ("History", "HistorySettings", AppIconKind.History),
         });
         AddGroup(stack, "System", new (string Label, string Tag, AppIconKind Icon)[]
@@ -352,6 +354,8 @@ public sealed partial class SettingsWindow : Window
             "PreferencesSettings" => new PreferencesSettingsPage(_state),
             "HistorySettings" => new HistorySettingsPage(_state),
             "AppNotesSettings" => new AppNotesSettingsPage(),
+            "RemindersSettings" => new RemindersSettingsPage(),
+            "MemorySettings" => new MemorySettingsPage(),
             "PracticeSettings" => new PracticeSettingsPage(_state),
             "GeneralSettings" => new GeneralSettingsPage(),
             "ModelsSettings" => new ModelsSettingsPage(),
@@ -1101,16 +1105,68 @@ public sealed partial class PreferencesSettingsPage : Page
             updateButtons,
             updateStatus);
 
+        var wakeBox = UiKit.TextInput(
+            "One wake phrase per line, e.g. hey vox",
+            preferencesState?.WakePhrasesText
+                ?? string.Join(Environment.NewLine, WakeWordListener.DefaultPhrases),
+            multiline: true,
+            minHeight: 92);
+        wakeBox.AcceptsReturn = true;
+        wakeBox.TextWrapping = TextWrapping.Wrap;
+        var wakeStatus = UiKit.Text(
+            "The desktop listener owns wake detection; the brain wake gate stays off so a phrase never starts a turn twice.",
+            UiTextStyle.Caption,
+            wrap: true);
+        var saveWakeButton = SettingsUi.SmallButton("Save wake phrases", null, AppIconKind.Check);
+        saveWakeButton.HorizontalAlignment = HorizontalAlignment.Left;
+        saveWakeButton.Click += (_, _) =>
+        {
+            if (preferencesState != null)
+            {
+                preferencesState.WakePhrasesText = wakeBox.Text;
+            }
+            else
+            {
+                settings.Set("wakePhrases", string.Join(Environment.NewLine, WakeWordListener.ParsePhrases(wakeBox.Text)));
+            }
+            wakeStatus.Text = "Saved wake phrases. The listener restarts if hands-free is on.";
+        };
+
         var voiceSection = SettingsUi.Card(
             "Voice",
             "Microphone behaviour between voice turns.",
-            SettingsUi.Row("Hands-free wake word (\"hey Vox\")", null, handsFreeToggle, AppIconKind.Waveform),
+            SettingsUi.Row("Hands-free wake word", null, handsFreeToggle, AppIconKind.Waveform),
             SettingsUi.Divider(),
             SettingsUi.Row(
                 "Keep microphone warm between voice turns",
                 "Pre-opens the microphone so push-to-talk starts instantly. Turn off if another app needs exclusive microphone access.",
                 hotMicToggle,
-                AppIconKind.Mic));
+                AppIconKind.Mic),
+            UiKit.Field("Wake phrases (one per line)", wakeBox),
+            saveWakeButton,
+            wakeStatus);
+
+        var plansToggle = new ToggleSwitch
+        {
+            OnContent = "On",
+            OffContent = "Off",
+            IsOn = preferencesState?.Plans ?? settings.GetBool("plans", true),
+        };
+        plansToggle.Foreground = UiKit.Brush("AppTextPrimaryBrush");
+        plansToggle.Toggled += (_, _) =>
+        {
+            if (preferencesState != null) preferencesState.Plans = plansToggle.IsOn;
+            else settings.Set("plans", plansToggle.IsOn);
+        };
+
+        var plansSection = SettingsUi.Card(
+            "Planning",
+            "Multi-step plans let the model break compound requests into ordered steps with worker roles.",
+            SettingsUi.Row(
+                "Typed multi-step plans",
+                "On by default. Turn off only if you want simple single-line planning.",
+                plansToggle,
+                AppIconKind.Command));
 
         // Reply language
         var languageField = new StackPanel { Spacing = 0 };
@@ -1189,6 +1245,7 @@ public sealed partial class PreferencesSettingsPage : Page
             "Startup, updates, voice behaviour and how VoxClick interacts with your desktop.",
             startupSection,
             voiceSection,
+            plansSection,
             interactionSection,
             assistantSection);
     }
@@ -1328,6 +1385,564 @@ public sealed partial class AppNotesSettingsPage : Page
             "Per-app notes and context.",
             card);
     }
+}
+
+public sealed partial class RemindersSettingsPage : Page
+{
+    private readonly StackPanel _list = new() { Spacing = 8 };
+    private readonly StackPanel _addTaskOptions = new() { Spacing = 6, Visibility = Visibility.Collapsed };
+    private readonly TextBox _textBox = UiKit.TextInput("What should it say or do?");
+    private readonly TextBox _whenBox = UiKit.TextInput("When, e.g. every morning at 8 / at 18:00");
+    private readonly TextBox _instructionBox = UiKit.TextInput("Task instruction sent to the brain (optional)");
+    private readonly CheckBox _taskCheck = new() { Content = "Run as a task when due (approvals still apply)" };
+
+    private sealed record ScheduleItem(
+        int Id, string Text, double DueAt, string Repeat, string Kind,
+        string Instruction, string LastResult, bool Done);
+
+    public RemindersSettingsPage()
+    {
+        InitializeComponent();
+        Loaded += async (_, _) => await RefreshAsync();
+    }
+
+    private void InitializeComponent()
+    {
+        _taskCheck.Checked += (_, _) => _addTaskOptions.Visibility = Visibility.Visible;
+        _taskCheck.Unchecked += (_, _) => _addTaskOptions.Visibility = Visibility.Collapsed;
+        _addTaskOptions.Children.Add(_instructionBox);
+
+        var addButton = SettingsUi.SmallButton("Add", null, AppIconKind.Plus, primary: true);
+        addButton.Click += async (_, _) =>
+        {
+            var text = _textBox.Text?.Trim() ?? "";
+            var when = _whenBox.Text?.Trim() ?? "";
+            if (text.Length == 0 || when.Length == 0) return;
+            addButton.IsEnabled = false;
+            var args = new List<string> { "remind", "add", text, when };
+            if (_taskCheck.IsChecked == true)
+            {
+                args.Add("--task");
+                var instruction = _instructionBox.Text?.Trim() ?? "";
+                if (instruction.Length > 0)
+                {
+                    args.Add("--instruction");
+                    args.Add(instruction);
+                }
+            }
+            await BrainCli.RunAsync(args.ToArray());
+            _textBox.Text = "";
+            _whenBox.Text = "";
+            _instructionBox.Text = "";
+            _taskCheck.IsChecked = false;
+            await RefreshAsync();
+            addButton.IsEnabled = true;
+        };
+
+        var addRow = new Grid
+        {
+            ColumnSpacing = UiTokens.Space3,
+            RowSpacing = 8,
+            ColumnDefinitions =
+            {
+                new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) },
+                new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) },
+                new ColumnDefinition { Width = GridLength.Auto },
+            },
+            RowDefinitions =
+            {
+                new RowDefinition { Height = GridLength.Auto },
+                new RowDefinition { Height = GridLength.Auto },
+                new RowDefinition { Height = GridLength.Auto },
+            },
+        };
+        Grid.SetColumn(_textBox, 0);
+        Grid.SetRow(_textBox, 0);
+        Grid.SetColumn(_whenBox, 1);
+        Grid.SetRow(_whenBox, 1);
+        Grid.SetColumn(addButton, 2);
+        Grid.SetRow(addButton, 1);
+        addButton.VerticalAlignment = VerticalAlignment.Bottom;
+        Grid.SetColumnSpan(_taskCheck, 3);
+        Grid.SetRow(_taskCheck, 2);
+        addRow.Children.Add(_textBox);
+        addRow.Children.Add(_whenBox);
+        addRow.Children.Add(addButton);
+        addRow.Children.Add(_taskCheck);
+
+        Content = SettingsUi.Page(
+            "Reminders & Schedules",
+            "Reminders fire without a model. Scheduled tasks ask the brain at due time, and approvals still apply.",
+            SettingsUi.Card("Add", "Try \"every morning at 8\" or \"every weekday at 9\".", addRow, _addTaskOptions),
+            SettingsUi.Card("Upcoming", "Edit text, time or task instruction, or delete an item.", _list));
+    }
+
+    private async Task RefreshAsync()
+    {
+        _list.Children.Clear();
+        var result = await BrainCli.RunAsync("remind", "list", "--json");
+        if (result == null)
+        {
+            _list.Children.Add(SettingsUi.Caption("The brain's Python was not found; reminders cannot be loaded."));
+            return;
+        }
+        if (result.ExitCode != 0)
+        {
+            _list.Children.Add(SettingsUi.Caption(string.IsNullOrWhiteSpace(result.Stderr)
+                ? "Could not load reminders."
+                : result.Stderr.Trim()));
+            return;
+        }
+        List<ScheduleItem> items;
+        try
+        {
+            items = ParseItems(result.Stdout);
+        }
+        catch (Exception ex)
+        {
+            _list.Children.Add(SettingsUi.Caption("Could not read reminders: " + ex.Message));
+            return;
+        }
+        if (items.Count == 0)
+        {
+            _list.Children.Add(SettingsUi.Caption("No reminders or scheduled tasks yet."));
+            return;
+        }
+        foreach (var item in items)
+        {
+            _list.Children.Add(BuildRow(item));
+        }
+    }
+
+    private UIElement BuildRow(ScheduleItem item)
+    {
+        var title = UiKit.Text(item.Text, UiTextStyle.BodyStrong, wrap: true);
+        var when = item.DueAt > 0
+            ? DateTimeOffset.FromUnixTimeSeconds((long)item.DueAt).ToLocalTime().ToString("MMM d, HH:mm")
+            : "";
+        var meta = (item.Kind == "task" ? "task · " : "reminder · ") + when;
+        if (!string.IsNullOrWhiteSpace(item.Repeat)) meta += " · repeats " + item.Repeat;
+        if (!string.IsNullOrWhiteSpace(item.LastResult)) meta += " · last: " + item.LastResult;
+        var details = new StackPanel { Spacing = 3 };
+        details.Children.Add(title);
+        details.Children.Add(UiKit.Text(meta, UiTextStyle.Caption, wrap: true));
+
+        var editText = UiKit.TextInput("Text", item.Text);
+        var editWhen = UiKit.TextInput("New time (leave empty to keep)", "");
+        var editInstruction = UiKit.TextInput("Task instruction", item.Instruction);
+        var editKind = new CheckBox { Content = "Run as task", IsChecked = item.Kind == "task" };
+        var editPanel = new StackPanel { Spacing = 6, Visibility = Visibility.Collapsed };
+        var save = SettingsUi.SmallButton("Save", null, AppIconKind.Check, primary: true);
+        var cancel = SettingsUi.SmallButton("Cancel");
+        var editButtons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        editButtons.Children.Add(save);
+        editButtons.Children.Add(cancel);
+        editPanel.Children.Add(editText);
+        editPanel.Children.Add(editWhen);
+        editPanel.Children.Add(editKind);
+        editPanel.Children.Add(editInstruction);
+        editPanel.Children.Add(editButtons);
+
+        save.Click += async (_, _) =>
+        {
+            var text = editText.Text?.Trim() ?? "";
+            if (text.Length == 0) return;
+            save.IsEnabled = false;
+            var args = new List<string> { "remind", "edit", item.Id.ToString(), "--text", text };
+            var whenText = editWhen.Text?.Trim() ?? "";
+            if (whenText.Length > 0)
+            {
+                args.Add("--when");
+                args.Add(whenText);
+            }
+            if (editKind.IsChecked == true)
+            {
+                args.Add("--kind");
+                args.Add("task");
+                var instruction = editInstruction.Text?.Trim() ?? "";
+                args.Add("--instruction");
+                args.Add(instruction.Length > 0 ? instruction : text);
+            }
+            else
+            {
+                args.Add("--kind");
+                args.Add("reminder");
+            }
+            await BrainCli.RunAsync(args.ToArray());
+            await RefreshAsync();
+        };
+        cancel.Click += (_, _) =>
+        {
+            editPanel.Visibility = Visibility.Collapsed;
+            details.Visibility = Visibility.Visible;
+        };
+
+        var edit = SettingsUi.SmallButton("Edit", null, AppIconKind.Sliders);
+        edit.VerticalAlignment = VerticalAlignment.Top;
+        edit.Click += (_, _) =>
+        {
+            editPanel.Visibility = Visibility.Visible;
+            details.Visibility = Visibility.Collapsed;
+            editText.Text = item.Text;
+            editWhen.Text = "";
+            editInstruction.Text = item.Instruction;
+            editKind.IsChecked = item.Kind == "task";
+        };
+        var delete = SettingsUi.SmallButton("Delete", null, AppIconKind.Trash);
+        delete.VerticalAlignment = VerticalAlignment.Top;
+        delete.Click += async (_, _) =>
+        {
+            delete.IsEnabled = false;
+            await BrainCli.RunAsync("remind", "remove", item.Id.ToString());
+            await RefreshAsync();
+        };
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Top };
+        actions.Children.Add(edit);
+        actions.Children.Add(delete);
+
+        var grid = new Grid
+        {
+            ColumnSpacing = UiTokens.Space3,
+            ColumnDefinitions =
+            {
+                new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) },
+                new ColumnDefinition { Width = GridLength.Auto },
+            },
+        };
+        var stack = new StackPanel { Spacing = 8 };
+        stack.Children.Add(details);
+        stack.Children.Add(editPanel);
+        Grid.SetColumn(stack, 0);
+        Grid.SetColumn(actions, 1);
+        grid.Children.Add(stack);
+        grid.Children.Add(actions);
+        return new Border
+        {
+            Background = UiKit.Brush("AppSurfaceSunkenBrush"),
+            BorderBrush = UiKit.Brush("AppBorderSubtleBrush"),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(UiTokens.RadiusMedium),
+            Padding = new Thickness(12, 10, 12, 10),
+            Child = grid,
+        };
+    }
+
+    private static List<ScheduleItem> ParseItems(string json)
+    {
+        var items = new List<ScheduleItem>();
+        using var doc = System.Text.Json.JsonDocument.Parse(json);
+        if (!doc.RootElement.TryGetProperty("reminders", out var array)
+            || array.ValueKind != System.Text.Json.JsonValueKind.Array)
+        {
+            return items;
+        }
+        foreach (var el in array.EnumerateArray())
+        {
+            if (el.ValueKind != System.Text.Json.JsonValueKind.Object) continue;
+            var id = el.TryGetProperty("id", out var idEl) && idEl.ValueKind == System.Text.Json.JsonValueKind.Number
+                && idEl.TryGetInt32(out var parsedId) ? parsedId : 0;
+            var text = ScheduleString(el, "text");
+            if (id <= 0 || text.Length == 0) continue;
+            var due = el.TryGetProperty("due_at", out var dueEl) && dueEl.ValueKind == System.Text.Json.JsonValueKind.Number
+                && dueEl.TryGetDouble(out var dueSeconds) ? dueSeconds : 0;
+            var done = el.TryGetProperty("done", out var doneEl) && doneEl.ValueKind == System.Text.Json.JsonValueKind.True;
+            items.Add(new ScheduleItem(
+                id, text, due, ScheduleString(el, "repeat"), ScheduleString(el, "kind"),
+                ScheduleString(el, "instruction"), ScheduleString(el, "last_result"), done));
+        }
+        return items;
+    }
+
+    private static string ScheduleString(System.Text.Json.JsonElement el, string name) =>
+        el.TryGetProperty(name, out var value) && value.ValueKind == System.Text.Json.JsonValueKind.String
+            ? value.GetString() ?? ""
+            : "";
+}
+
+public sealed partial class MemorySettingsPage : Page
+{
+    private readonly StackPanel _factsList = new() { Spacing = 8 };
+    private readonly StackPanel _proposalsList = new() { Spacing = 8 };
+    private readonly StackPanel _quarantineList = new() { Spacing = 8 };
+    private readonly TextBlock _status = new();
+    private readonly TextBox _addBox;
+
+    private sealed record MemoryFact(string Id, string Content, string Source, string FactKey, double CreatedAt);
+
+    public MemorySettingsPage()
+    {
+        _addBox = UiKit.TextInput("Add a fact, e.g. my dentist is Dr Rao");
+        InitializeComponent();
+        Loaded += async (_, _) => await RefreshAsync();
+    }
+
+    private void InitializeComponent()
+    {
+        var addButton = SettingsUi.SmallButton("Remember", null, AppIconKind.Plus, primary: true);
+        addButton.Click += async (_, _) =>
+        {
+            var text = _addBox.Text?.Trim() ?? "";
+            if (text.Length == 0) return;
+            addButton.IsEnabled = false;
+            await BrainCli.RunAsync("memory", "add", text);
+            _addBox.Text = "";
+            await RefreshAsync();
+            addButton.IsEnabled = true;
+        };
+        var addRow = new Grid
+        {
+            ColumnSpacing = UiTokens.Space3,
+            ColumnDefinitions =
+            {
+                new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) },
+                new ColumnDefinition { Width = GridLength.Auto },
+            },
+        };
+        Grid.SetColumn(_addBox, 0);
+        Grid.SetColumn(addButton, 1);
+        addButton.VerticalAlignment = VerticalAlignment.Center;
+        addRow.Children.Add(_addBox);
+        addRow.Children.Add(addButton);
+
+        _status.Text = "Loading memory...";
+        _status.TextWrapping = TextWrapping.Wrap;
+        _status.Opacity = 0.75;
+
+        Content = SettingsUi.Page(
+            "Memory",
+            "Long-term facts VoxClick remembers across sessions. Answers always cite a source and abstain when memory is empty.",
+            SettingsUi.Card("Add a fact", "Stored locally in memory.db in the brain's data folder.", addRow, _status),
+            SettingsUi.Card("Facts", "Active facts. Edit to replace a value (the old version stays in history).", _factsList),
+            SettingsUi.Card("Proposals", "Facts suggested by tasks and sessions. They only answer after you accept them.", _proposalsList),
+            SettingsUi.Card("Quarantine", "Untrusted text held back from answers because it looked like an injection.", _quarantineList));
+    }
+
+    private async Task RefreshAsync()
+    {
+        _status.Text = "";
+        await RefreshSectionAsync(_factsList, "list", withActions: true);
+        await RefreshSectionAsync(_proposalsList, "proposals", withActions: false);
+        await RefreshSectionAsync(_quarantineList, "quarantine", withActions: false);
+        if (_factsList.Children.Count == 0 && _proposalsList.Children.Count == 0 && _quarantineList.Children.Count == 0)
+        {
+            _status.Text = "No facts in memory yet. Say \"remember that ...\" or add one above.";
+        }
+    }
+
+    private async Task RefreshSectionAsync(StackPanel target, string action, bool withActions)
+    {
+        target.Children.Clear();
+        var result = await BrainCli.RunAsync("memory", action, "--json");
+        if (result == null)
+        {
+            target.Children.Add(SettingsUi.Caption("The brain's Python was not found; memory cannot be loaded."));
+            return;
+        }
+        if (result.ExitCode != 0)
+        {
+            target.Children.Add(SettingsUi.Caption(string.IsNullOrWhiteSpace(result.Stderr)
+                ? "Could not load memory."
+                : result.Stderr.Trim()));
+            return;
+        }
+        List<MemoryFact> facts;
+        try
+        {
+            facts = ParseFacts(result.Stdout);
+        }
+        catch (Exception ex)
+        {
+            target.Children.Add(SettingsUi.Caption("Could not read memory: " + ex.Message));
+            return;
+        }
+        if (facts.Count == 0)
+        {
+            target.Children.Add(SettingsUi.Caption(action == "list" ? "No active facts." : "Nothing here."));
+            return;
+        }
+        foreach (var fact in facts)
+        {
+            target.Children.Add(withActions ? BuildFactRow(fact) : BuildProposalRow(fact, action == "quarantine"));
+        }
+    }
+
+    private UIElement BuildFactRow(MemoryFact fact)
+    {
+        var header = new StackPanel { Spacing = 3 };
+        var content = UiKit.Text(fact.Content, UiTextStyle.BodyStrong, wrap: true);
+        header.Children.Add(content);
+        var meta = $"source: {fact.Source}";
+        if (!string.IsNullOrWhiteSpace(fact.FactKey)) meta += $" · {fact.FactKey}";
+        if (fact.CreatedAt > 0)
+        {
+            meta += " · " + DateTimeOffset.FromUnixTimeSeconds((long)fact.CreatedAt).ToLocalTime().ToString("yyyy-MM-dd");
+        }
+        header.Children.Add(UiKit.Text(meta, UiTextStyle.Caption, wrap: true));
+
+        var editBox = UiKit.TextInput("Corrected fact", fact.Content);
+        var editPanel = new StackPanel { Spacing = 6, Visibility = Visibility.Collapsed };
+        var save = SettingsUi.SmallButton("Save", null, AppIconKind.Check, primary: true);
+        var cancel = SettingsUi.SmallButton("Cancel");
+        var editButtons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        editButtons.Children.Add(save);
+        editButtons.Children.Add(cancel);
+        editPanel.Children.Add(editBox);
+        editPanel.Children.Add(editButtons);
+
+        save.Click += async (_, _) =>
+        {
+            var text = editBox.Text?.Trim() ?? "";
+            if (text.Length == 0) return;
+            save.IsEnabled = false;
+            await BrainCli.RunAsync("memory", "edit", fact.Id, text);
+            await RefreshAsync();
+        };
+        cancel.Click += (_, _) =>
+        {
+            editPanel.Visibility = Visibility.Collapsed;
+            content.Visibility = Visibility.Visible;
+        };
+
+        var edit = SettingsUi.SmallButton("Edit", null, AppIconKind.Sliders);
+        edit.VerticalAlignment = VerticalAlignment.Center;
+        edit.Click += (_, _) =>
+        {
+            editPanel.Visibility = Visibility.Visible;
+            content.Visibility = Visibility.Collapsed;
+            editBox.Text = fact.Content;
+            editBox.Focus(FocusState.Programmatic);
+        };
+        var delete = SettingsUi.SmallButton("Delete", null, AppIconKind.Trash);
+        delete.VerticalAlignment = VerticalAlignment.Center;
+        delete.Click += async (_, _) =>
+        {
+            delete.IsEnabled = false;
+            await BrainCli.RunAsync("memory", "delete", fact.Id);
+            await RefreshAsync();
+        };
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Top };
+        actions.Children.Add(edit);
+        actions.Children.Add(delete);
+
+        var grid = new Grid
+        {
+            ColumnSpacing = UiTokens.Space3,
+            ColumnDefinitions =
+            {
+                new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) },
+                new ColumnDefinition { Width = GridLength.Auto },
+            },
+        };
+        var stack = new StackPanel { Spacing = 8 };
+        stack.Children.Add(header);
+        stack.Children.Add(editPanel);
+        Grid.SetColumn(stack, 0);
+        Grid.SetColumn(actions, 1);
+        grid.Children.Add(stack);
+        grid.Children.Add(actions);
+        return new Border
+        {
+            Background = UiKit.Brush("AppSurfaceSunkenBrush"),
+            BorderBrush = UiKit.Brush("AppBorderSubtleBrush"),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(UiTokens.RadiusMedium),
+            Padding = new Thickness(12, 10, 12, 10),
+            Child = grid,
+        };
+    }
+
+    private UIElement BuildProposalRow(MemoryFact fact, bool readOnly)
+    {
+        var info = new StackPanel { Spacing = 3 };
+        info.Children.Add(UiKit.Text(fact.Content, UiTextStyle.BodyStrong, wrap: true));
+        info.Children.Add(UiKit.Text($"source: {fact.Source}" + (string.IsNullOrWhiteSpace(fact.FactKey) ? "" : $" · {fact.FactKey}"), UiTextStyle.Caption, wrap: true));
+
+        if (readOnly)
+        {
+            return new Border
+            {
+                Background = UiKit.Brush("AppSurfaceSunkenBrush"),
+                BorderBrush = UiKit.Brush("AppBorderSubtleBrush"),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(UiTokens.RadiusMedium),
+                Padding = new Thickness(12, 10, 12, 10),
+                Child = info,
+            };
+        }
+
+        var accept = SettingsUi.SmallButton("Accept", null, AppIconKind.Check, primary: true);
+        accept.VerticalAlignment = VerticalAlignment.Center;
+        accept.Click += async (_, _) =>
+        {
+            accept.IsEnabled = false;
+            await BrainCli.RunAsync("memory", "accept", fact.Id);
+            await RefreshAsync();
+        };
+        var reject = SettingsUi.SmallButton("Reject", null, AppIconKind.Close);
+        reject.VerticalAlignment = VerticalAlignment.Center;
+        reject.Click += async (_, _) =>
+        {
+            reject.IsEnabled = false;
+            await BrainCli.RunAsync("memory", "reject", fact.Id);
+            await RefreshAsync();
+        };
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Top };
+        actions.Children.Add(accept);
+        actions.Children.Add(reject);
+
+        var grid = new Grid
+        {
+            ColumnSpacing = UiTokens.Space3,
+            ColumnDefinitions =
+            {
+                new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) },
+                new ColumnDefinition { Width = GridLength.Auto },
+            },
+        };
+        Grid.SetColumn(info, 0);
+        Grid.SetColumn(actions, 1);
+        grid.Children.Add(info);
+        grid.Children.Add(actions);
+        return new Border
+        {
+            Background = UiKit.Brush("AppSurfaceSunkenBrush"),
+            BorderBrush = UiKit.Brush("AppBorderSubtleBrush"),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(UiTokens.RadiusMedium),
+            Padding = new Thickness(12, 10, 12, 10),
+            Child = grid,
+        };
+    }
+
+    private static List<MemoryFact> ParseFacts(string json)
+    {
+        var facts = new List<MemoryFact>();
+        using var doc = System.Text.Json.JsonDocument.Parse(json);
+        if (!doc.RootElement.TryGetProperty("facts", out var array)
+            || array.ValueKind != System.Text.Json.JsonValueKind.Array)
+        {
+            return facts;
+        }
+        foreach (var item in array.EnumerateArray())
+        {
+            if (item.ValueKind != System.Text.Json.JsonValueKind.Object) continue;
+            var id = ReadString(item, "id");
+            var text = ReadString(item, "content");
+            if (id.Length == 0 || text.Length == 0) continue;
+            var createdAt = item.TryGetProperty("created_at", out var ca)
+                && ca.ValueKind == System.Text.Json.JsonValueKind.Number
+                && ca.TryGetDouble(out var seconds)
+                    ? seconds
+                    : 0;
+            facts.Add(new MemoryFact(id, text, ReadString(item, "source"), ReadString(item, "fact_key"), createdAt));
+        }
+        return facts;
+    }
+
+    private static string ReadString(System.Text.Json.JsonElement item, string name) =>
+        item.TryGetProperty(name, out var value) && value.ValueKind == System.Text.Json.JsonValueKind.String
+            ? value.GetString() ?? ""
+            : "";
 }
 
 public sealed partial class GeneralSettingsPage : Page
@@ -1726,18 +2341,46 @@ public sealed partial class VoiceSettingsPage : Page
         var ttsEngineLabels = new Dictionary<string, string>
         {
             ["Kokoro — natural, on-device"] = "kokoro",
+            ["Azure — script-matched neural (cloud)"] = "azure",
             ["Windows — system voice"] = "windows",
         };
+        var currentTts = (voiceState?.TtsEngine ?? "kokoro").ToLowerInvariant();
+        var currentTtsLabel = ttsEngineLabels.FirstOrDefault(pair => pair.Value == currentTts).Key
+            ?? "Kokoro — natural, on-device";
         var ttsEngineCombo = SettingsUi.Combo(ttsEngineLabels.Keys.ToArray());
-        ttsEngineCombo.SelectedItem = voiceState?.UseKokoroVoice == false
-            ? "Windows — system voice"
-            : "Kokoro — natural, on-device";
+        ttsEngineCombo.SelectedItem = currentTtsLabel;
         ttsEngineCombo.SelectionChanged += (_, _) =>
         {
             if (ttsEngineCombo.SelectedItem is string label && ttsEngineLabels.TryGetValue(label, out var spec))
             {
                 if (App.Current.GetService<AppState>() is { } state) state.TtsEngine = spec;
             }
+        };
+
+        var azureKeyBox = new PasswordBox
+        {
+            PlaceholderText = "Azure Speech key (kept in Windows Credential Manager)",
+            MinHeight = 38,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+        };
+        var azureRegionBox = UiKit.TextInput("e.g. centralindia", voiceState?.AzureRegion ?? "");
+        var azureStatus = UiKit.Text(
+            voiceState?.AzureConfigured == true
+                ? "Azure Speech is configured. Hindi, Telugu, Bengali and other replies use a matching neural voice."
+                : "Save an Azure Speech key and region to enable script-matched cloud replies.",
+            UiTextStyle.Caption,
+            wrap: true);
+        var saveAzureButton = SettingsUi.SmallButton("Save Azure Speech settings", null, AppIconKind.Check);
+        saveAzureButton.HorizontalAlignment = HorizontalAlignment.Left;
+        saveAzureButton.Click += (_, _) =>
+        {
+            if (App.Current.GetService<AppState>() is not { } state) return;
+            state.AzureRegion = azureRegionBox.Text;
+            state.SaveAzureSpeechKey(azureKeyBox.Password);
+            azureKeyBox.Password = "";
+            azureStatus.Text = state.AzureConfigured
+                ? "Azure Speech saved. Spoken replies now pick a voice by reply script."
+                : "Enter both a key and a region to enable Azure Speech.";
         };
 
         var voiceLabels = new Dictionary<string, string>();
@@ -1761,12 +2404,16 @@ public sealed partial class VoiceSettingsPage : Page
         playTestButton.HorizontalAlignment = HorizontalAlignment.Left;
         var spokenSection = SettingsUi.Card(
             "Spoken Replies",
-            "Spoken replies, the test button and Live all use the same voice. Kokoro runs on this PC and needs no API key. The first use downloads the model (about 325 MB).",
+            "Spoken replies, the test button and Live all use the same voice. Kokoro runs on this PC and needs no API key. Azure uses a local key and picks a neural voice from the reply's script so a Telugu reply is never read with a Hindi voice.",
             CreateToggleSetting("Speak replies aloud", "VoiceOn"),
             CreateToggleSetting("Conversation voice (short, plain spoken replies)", "VoiceProfile"),
             UiKit.Field("Speech engine", ttsEngineCombo),
             UiKit.Field("Voice", voiceCombo),
             CreateNumberSetting("Speech Rate", "VoiceRate", 0.25, 2.0, 0.05),
+            UiKit.Field("Azure Speech key", azureKeyBox),
+            UiKit.Field("Azure region", azureRegionBox),
+            saveAzureButton,
+            azureStatus,
             playTestButton);
 
         var modelsPanel = new StackPanel { Spacing = 8 };
@@ -2288,10 +2935,127 @@ public sealed partial class ShortcutsSettingsPage : Page
             sections.Add(SettingsUi.Card("Note", null, MessageRow(state.TalkMovedNote!)));
         }
 
+        var learnedList = new StackPanel { Spacing = 8 };
+        var learnedStatus = UiKit.Text("Loading learned shortcuts...", UiTextStyle.Caption, wrap: true);
+        sections.Add(SettingsUi.Card(
+            "Learned Shortcuts",
+            "Whole sentences VoxClick has run before. Matching sentences run instantly without asking the model.",
+            learnedList,
+            learnedStatus));
+
         Content = SettingsUi.Page(
             "Shortcuts",
             "Global keys that work from any app.",
             sections.ToArray());
+
+        Loaded += async (_, _) => await RefreshLearnedAsync(learnedList, learnedStatus);
+    }
+
+    private static async Task RefreshLearnedAsync(StackPanel list, TextBlock status)
+    {
+        list.Children.Clear();
+        var result = await BrainCli.RunAsync("shortcuts", "list", "--json");
+        if (result == null)
+        {
+            status.Text = "The brain's Python was not found; learned shortcuts cannot be loaded.";
+            return;
+        }
+        if (result.ExitCode != 0)
+        {
+            status.Text = string.IsNullOrWhiteSpace(result.Stderr)
+                ? "Could not load learned shortcuts."
+                : result.Stderr.Trim();
+            return;
+        }
+
+        var items = new List<(string Template, string Lines, int Uses)>();
+        try
+        {
+            using var doc = System.Text.Json.JsonDocument.Parse(result.Stdout);
+            if (doc.RootElement.TryGetProperty("shortcuts", out var array)
+                && array.ValueKind == System.Text.Json.JsonValueKind.Array)
+            {
+                foreach (var item in array.EnumerateArray())
+                {
+                    if (item.ValueKind != System.Text.Json.JsonValueKind.Object) continue;
+                    var template = item.TryGetProperty("template", out var t) && t.ValueKind == System.Text.Json.JsonValueKind.String
+                        ? t.GetString() ?? ""
+                        : "";
+                    if (template.Length == 0) continue;
+                    var uses = item.TryGetProperty("uses", out var u)
+                        && u.ValueKind == System.Text.Json.JsonValueKind.Number
+                        ? u.GetInt32()
+                        : 0;
+                    var lines = new List<string>();
+                    if (item.TryGetProperty("lines", out var ls) && ls.ValueKind == System.Text.Json.JsonValueKind.Array)
+                    {
+                        foreach (var line in ls.EnumerateArray())
+                        {
+                            if (line.ValueKind == System.Text.Json.JsonValueKind.String)
+                            {
+                                lines.Add(line.GetString() ?? "");
+                            }
+                        }
+                    }
+                    items.Add((template, string.Join(" | ", lines), uses));
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            status.Text = "Could not read learned shortcuts: " + ex.Message;
+            return;
+        }
+
+        if (items.Count == 0)
+        {
+            status.Text = "No shortcuts learned yet. Run a repeatable task like 'play arijit singh on youtube' and it will appear here.";
+            return;
+        }
+
+        status.Text = "Delete a shortcut to make VoxClick ask the model for that sentence again.";
+        foreach (var item in items)
+        {
+            var card = new Grid
+            {
+                ColumnSpacing = UiTokens.Space3,
+                ColumnDefinitions =
+                {
+                    new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) },
+                    new ColumnDefinition { Width = GridLength.Auto },
+                },
+            };
+            var info = new StackPanel { Spacing = 3 };
+            info.Children.Add(UiKit.Text(item.Template, UiTextStyle.BodyStrong, wrap: true));
+            if (!string.IsNullOrWhiteSpace(item.Lines))
+            {
+                info.Children.Add(UiKit.Text(item.Lines, UiTextStyle.Caption, wrap: true));
+            }
+            info.Children.Add(UiKit.Text($"{item.Uses} use{(item.Uses == 1 ? "" : "s")}", UiTextStyle.Caption));
+            Grid.SetColumn(info, 0);
+
+            var delete = SettingsUi.SmallButton("Delete", null, AppIconKind.Trash);
+            delete.VerticalAlignment = VerticalAlignment.Center;
+            var template = item.Template;
+            delete.Click += async (_, _) =>
+            {
+                delete.IsEnabled = false;
+                await BrainCli.RunAsync("shortcuts", "delete", template);
+                await RefreshLearnedAsync(list, status);
+            };
+            Grid.SetColumn(delete, 1);
+            card.Children.Add(info);
+            card.Children.Add(delete);
+            list.Children.Add(new Border
+            {
+                Background = UiKit.Brush("AppSurfaceSunkenBrush"),
+                BorderBrush = UiKit.Brush("AppBorderSubtleBrush"),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(UiTokens.RadiusMedium),
+                Padding = new Thickness(12, 10, 12, 10),
+                Child = card,
+            });
+        }
     }
 
     private static UIElement MessageRow(string message)

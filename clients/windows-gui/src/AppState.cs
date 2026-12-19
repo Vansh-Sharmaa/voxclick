@@ -121,6 +121,8 @@ public sealed class AppState : INotifyPropertyChanged
     private bool _handsFree = false;
     private bool _hotMic = true;
     private WakeWordListener? _wakeListener;
+    private string[] _wakePhrases = WakeWordListener.DefaultPhrases;
+    private bool _plans = true;
     private string _voiceEngine = "system";
     private string _voiceName = "";
     private double _voiceRate = 0.5;
@@ -192,6 +194,7 @@ public sealed class AppState : INotifyPropertyChanged
     private VoicePlayer? _voice;
     private SystemSpeech? _speech;
     private KokoroSpeech? _kokoro;
+    private AzureSpeech? _azure;
     private readonly SemaphoreSlim _voiceStartGate = new(1, 1);
     private bool _liveKokoroVoice;
     private string _ttsEngine = "kokoro";
@@ -344,7 +347,11 @@ public sealed class AppState : INotifyPropertyChanged
         if (_shutdown || _wakeListener != null) return;
         try
         {
-            var listener = new WakeWordListener { ConfidenceThreshold = 0.78 };
+            var listener = new WakeWordListener
+            {
+                ConfidenceThreshold = 0.78,
+                Phrases = WakePhrases,
+            };
             listener.WakeDetected += OnWakeWord;
             listener.Start();
             _wakeListener = listener;
@@ -650,7 +657,7 @@ public sealed class AppState : INotifyPropertyChanged
         set { if (SetProperty(ref _voiceRate, value)) { _settingsManager.Set("voiceRate", value); SpeechChanged(); } }
     }
 
-    /// <summary>"kokoro" (natural on-device voice) or "windows" (system voice).</summary>
+    /// <summary>"kokoro" (on-device), "azure" (script-matched cloud) or "windows" (system voice).</summary>
     public string TtsEngine
     {
         get => _ttsEngine;
@@ -660,13 +667,92 @@ public sealed class AppState : INotifyPropertyChanged
             {
                 _settingsManager.Set("ttsEngine", value);
                 StopSpeaking();
+                OnPropertyChanged(nameof(UseKokoroVoice));
+                OnPropertyChanged(nameof(UseAzureVoice));
                 SpeechChanged();
             }
         }
     }
 
-    /// <summary>True when spoken replies use Kokoro instead of the Windows voice.</summary>
-    public bool UseKokoroVoice => !string.Equals(_ttsEngine, "windows", StringComparison.OrdinalIgnoreCase);
+    /// <summary>True when spoken replies use Kokoro instead of Windows or Azure.</summary>
+    public bool UseKokoroVoice =>
+        !string.Equals(_ttsEngine, "windows", StringComparison.OrdinalIgnoreCase)
+        && !string.Equals(_ttsEngine, "azure", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>True when spoken replies use Azure neural TTS matched to the reply script.</summary>
+    public bool UseAzureVoice => string.Equals(_ttsEngine, "azure", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Azure Speech region (e.g. centralindia); the key lives in Credential Manager.</summary>
+    public string AzureRegion
+    {
+        get => _settingsManager.Get("azureRegion", "");
+        set
+        {
+            var clean = (value ?? "").Trim();
+            if (string.Equals(_settingsManager.Get("azureRegion", ""), clean, StringComparison.Ordinal)) return;
+            _settingsManager.Set("azureRegion", clean);
+            OnPropertyChanged(nameof(AzureRegion));
+            OnPropertyChanged(nameof(AzureConfigured));
+        }
+    }
+
+    public bool AzureConfigured =>
+        !string.IsNullOrWhiteSpace(AzureRegion)
+        && !string.IsNullOrWhiteSpace(
+            CredentialManager.Read("AZURE_SPEECH_KEY")
+            ?? Environment.GetEnvironmentVariable("AZURE_SPEECH_KEY"));
+
+    /// <summary>Saves (or clears) the Azure Speech key in Windows Credential Manager only.</summary>
+    public void SaveAzureSpeechKey(string? key)
+    {
+        var clean = (key ?? "").Trim();
+        if (clean.Length == 0)
+        {
+            CredentialManager.Delete("AZURE_SPEECH_KEY");
+        }
+        else
+        {
+            CredentialManager.Write("AZURE_SPEECH_KEY", clean);
+        }
+        OnPropertyChanged(nameof(AzureConfigured));
+    }
+
+    /// <summary>Multi-step plans with worker roles; on by default.</summary>
+    public bool Plans
+    {
+        get => _plans;
+        set
+        {
+            if (SetProperty(ref _plans, value))
+            {
+                _settingsManager.Set("plans", value);
+                BrainSettingsChanged();
+            }
+        }
+    }
+
+    /// <summary>Editable wake phrases, one per line. The client listener is the only wake gate.</summary>
+    public string WakePhrasesText
+    {
+        get => string.Join(Environment.NewLine, _wakePhrases);
+        set
+        {
+            var parsed = WakeWordListener.ParsePhrases(value);
+            var clean = parsed.Length > 0 ? parsed : WakeWordListener.DefaultPhrases;
+            if (clean.SequenceEqual(_wakePhrases, StringComparer.OrdinalIgnoreCase)) return;
+            _wakePhrases = clean;
+            _settingsManager.Set("wakePhrases", string.Join("\n", clean));
+            OnPropertyChanged(nameof(WakePhrasesText));
+            OnPropertyChanged(nameof(WakePhrases));
+            if (_handsFree && !_shutdown)
+            {
+                StopWakeWord();
+                StartWakeWord();
+            }
+        }
+    }
+
+    public string[] WakePhrases => _wakePhrases;
 
     public string PointerTolerance
     {
@@ -951,6 +1037,8 @@ public sealed class AppState : INotifyPropertyChanged
         {
             var args = new List<string>(BrainLaunch.SpeechArguments(VoiceLocal, VoiceEngine, VoiceLanguage));
             args.AddRange(BrainLaunch.VoiceProfileArguments(VoiceProfile));
+            args.AddRange(BrainLaunch.PlansArguments(Plans));
+            args.AddRange(BrainLaunch.SingleWakeGateArguments());
             return args.ToArray();
         }
     }
@@ -4845,6 +4933,8 @@ public sealed class AppState : INotifyPropertyChanged
 
     public void FinishTask(string taskId) => _engine.SendTaskFinish(taskId);
 
+    public bool CancelTask(string taskId) => _engine.SendTaskCancel(taskId);
+
     public void InsertAnswer(string text) => _engine.SendAnswerInsert(text);
 
     public void StartAudio() => _engine.SendAudioStart();
@@ -4898,13 +4988,15 @@ public sealed class AppState : INotifyPropertyChanged
     }
 
     /// <summary>True while VoxClick is speaking a reply, so wake-word detection can ignore its own voice.</summary>
-    public bool IsSpeaking => _speech?.IsSpeaking == true || _kokoro?.IsSpeaking == true || _voice?.IsPlaying == true;
+    public bool IsSpeaking => _speech?.IsSpeaking == true || _kokoro?.IsSpeaking == true
+        || _azure?.IsSpeaking == true || _voice?.IsPlaying == true;
 
     /// <summary>Silences Freefall at once: the talk key, a stop, a takeover.</summary>
     public void StopSpeaking()
     {
         _speech?.Stop();
         _kokoro?.Stop();
+        _azure?.Stop();
         _voice?.Flush();
     }
 
@@ -4912,6 +5004,14 @@ public sealed class AppState : INotifyPropertyChanged
         play: PlayKokoroPcmAsync,
         voiceId: () => VoiceName,
         rate: () => VoiceRate,
+        fallback: SpeakWithWindowsVoice);
+
+    private AzureSpeech Azure => _azure ??= new AzureSpeech(
+        play: PlayKokoroPcmAsync,
+        key: () => CredentialManager.Read("AZURE_SPEECH_KEY")
+            ?? Environment.GetEnvironmentVariable("AZURE_SPEECH_KEY")
+            ?? "",
+        region: () => AzureRegion,
         fallback: SpeakWithWindowsVoice);
 
     private async Task PlayKokoroPcmAsync(byte[] pcm)
@@ -4930,6 +5030,15 @@ public sealed class AppState : INotifyPropertyChanged
         }
 
         MaybeFollowUp(text);
+
+        if (UseAzureVoice)
+        {
+            if (!Live)
+            {
+                Azure.Speak(text, VoiceRate, ReplyLanguage);
+            }
+            return;
+        }
 
         if (UseKokoroVoice)
         {
@@ -5051,6 +5160,8 @@ public sealed class AppState : INotifyPropertyChanged
         _speech = null;
         _kokoro?.Dispose();
         _kokoro = null;
+        _azure?.Dispose();
+        _azure = null;
 
         Status = ConnectionStatus.Off;
     }
@@ -5062,6 +5173,18 @@ public sealed class AppState : INotifyPropertyChanged
     public async void PlayTestReply()
     {
         const string line = "VoxClick is ready. This is what a spoken reply sounds like.";
+        if (UseAzureVoice)
+        {
+            if (!Azure.IsConfigured)
+            {
+                RaiseNotice("Azure speech not configured", "Save an Azure Speech key and region in Settings > Voice first.");
+                return;
+            }
+            StopSpeaking();
+            Azure.Speak(line, VoiceRate, "en");
+            return;
+        }
+
         if (UseKokoroVoice)
         {
             try
@@ -5482,6 +5605,7 @@ public sealed class AppState : INotifyPropertyChanged
         record.Title = title;
         record.State = state;
         record.Notes = ReadNotes(data);
+        record.Background = JsonBool(data, "background", record.Background);
         if (state is "done" or "stopped")
         {
             record.Ended ??= DateTime.Now;
@@ -5811,6 +5935,9 @@ public sealed class AppState : INotifyPropertyChanged
         _handsFree = _settingsManager.GetBool("handsfree", false);
         _hotMic = _settingsManager.GetBool("hotMic", true);
         VoiceEngine = _settingsManager.Get("voiceEngine", "system");
+        _plans = _settingsManager.GetBool("plans", true);
+        var savedWakePhrases = WakeWordListener.ParsePhrases(_settingsManager.Get("wakePhrases", ""));
+        _wakePhrases = savedWakePhrases.Length > 0 ? savedWakePhrases : WakeWordListener.DefaultPhrases;
         TtsEngine = _settingsManager.Get("ttsEngine", "kokoro");
         VoiceName = _settingsManager.Get("voiceName", KokoroSpeech.DefaultVoiceId);
         VoiceRate = _settingsManager.GetDouble("voiceRate", 0.5);
@@ -5960,7 +6087,8 @@ public class TaskRecord
     public string Id { get; set; } = Guid.NewGuid().ToString();
     public string Run { get; set; } = "";
     public string Title { get; set; } = "";
-    public string State { get; set; } = ""; // active, queued, done, stopped
+    public string State { get; set; } = ""; // active, queued, running, done, stopped
+    public bool Background { get; set; }
     public DateTime Started { get; set; } = DateTime.Now;
     public DateTime? Ended { get; set; }
     public string Mode { get; set; } = "";

@@ -25,6 +25,7 @@ RESUMED = "resume"
 DONE = "done"
 FAILED = "fail"
 SKIPPED = "skip"
+ABANDONED = "abandoned"
 
 
 @dataclass(frozen=True)
@@ -128,7 +129,7 @@ class RunJournal:
         ))
 
     def finish(self, run_id: str, step_id: str, status: str, error: str = "", *, action: str = "", line: str = "", session: str = "") -> None:
-        if status not in (DONE, FAILED, SKIPPED):
+        if status not in (DONE, FAILED, SKIPPED, ABANDONED):
             raise ValueError(f"unknown status {status!r}")
         self._append(RunRecord(
             run_id=run_id, step_id=step_id, action=action, line=line, status=status,
@@ -158,6 +159,32 @@ class RunJournal:
             if record.run_id not in seen:
                 seen.append(record.run_id)
         return seen
+
+    def pending_reports(self) -> list[RecoveryReport]:
+        """Reports for every run that still needs attention, oldest first."""
+        out: list[RecoveryReport] = []
+        for run_id in self.run_ids():
+            report = self.recover(run_id)
+            if report.needs_attention:
+                out.append(report)
+        return out
+
+    def claim_recovery(self) -> list[RecoveryReport]:
+        """Claim unfinished work once: safe steps become RESUMED, side effects
+        become ABANDONED. Called before anything replays, so a crash during
+        the replay never lets the same step run twice."""
+        claimed: list[RecoveryReport] = []
+        for report in self.pending_reports():
+            for record in report.resume:
+                self.mark_resumed(report.run_id, record.step_id, record.action, record.line, record.session)
+            for record in report.abandoned:
+                self._append(RunRecord(
+                    run_id=report.run_id, step_id=record.step_id, action=record.action,
+                    line=record.line, status=ABANDONED, safe=record.safe, at=time.time(),
+                    error="not replayed after restart", session=record.session,
+                ))
+            claimed.append(report)
+        return claimed
 
     def recover(self, run_id: str) -> RecoveryReport:
         """Latest status per step decides what may be replayed."""

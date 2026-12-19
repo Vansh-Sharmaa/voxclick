@@ -45,6 +45,33 @@ public sealed class WakeWordListener : IDisposable
     public double ConfidenceThreshold { get; set; } = 0.72;
     public int MinGapMs { get; set; } = 1200;
 
+    /// <summary>Spoken wake phrases grammar; null or empty uses <see cref="DefaultPhrases"/>.</summary>
+    public string[]? Phrases { get; set; }
+
+    public static string[] ParsePhrases(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return Array.Empty<string>();
+        var parts = text.Split(new[] { '\r', '\n', ',' }, StringSplitOptions.RemoveEmptyEntries);
+        return NormalizePhrases(parts);
+    }
+
+    public static string[] NormalizePhrases(System.Collections.Generic.IEnumerable<string>? phrases)
+    {
+        var clean = new System.Collections.Generic.List<string>();
+        if (phrases != null)
+        {
+            foreach (var raw in phrases)
+            {
+                if (raw == null) continue;
+                var phrase = string.Join(" ", raw.Trim().ToLowerInvariant().Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries));
+                if (phrase.Length < 2 || phrase.Length > 48) continue;
+                if (!clean.Contains(phrase)) clean.Add(phrase);
+                if (clean.Count >= 24) break;
+            }
+        }
+        return clean.ToArray();
+    }
+
     public bool IsListening => _listening;
     public bool IsPaused => _paused;
     public bool IsAvailable => _engine != null;
@@ -123,8 +150,10 @@ public sealed class WakeWordListener : IDisposable
                        ?? recognizers[0];
 
             var engine = new SpeechRecognitionEngine(info);
+            var configured = NormalizePhrases(Phrases);
+            var phrases = configured.Length > 0 ? configured : DefaultPhrases;
             var choices = new Choices();
-            foreach (var phrase in DefaultPhrases) choices.Add(phrase);
+            foreach (var phrase in phrases) choices.Add(phrase);
             engine.LoadGrammar(new Grammar(new GrammarBuilder(choices)) { Name = "VoxClickWake" });
             engine.SpeechRecognized += OnSpeechRecognized;
             engine.RecognizeCompleted += OnRecognizeCompleted;

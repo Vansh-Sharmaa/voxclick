@@ -12,6 +12,7 @@ or the client. The caller supplies an ``execute(step, context)`` coroutine.
 from __future__ import annotations
 
 import asyncio
+import re
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -20,6 +21,19 @@ from typing import Any
 # can dispatch. ``operator`` steps move focus or send input, so they are
 # serialized; the other roles can overlap safely.
 ROLES = ("navigator", "operator", "verifier", "reporter")
+# Concrete workers the brain can dispatch. Each maps to one of the roles
+# above when a step names a worker without an explicit role.
+WORKERS = ("desktop", "browser", "verifier", "reporter", "research", "mail", "calendar")
+TOOL_WORKERS = frozenset({"research", "mail", "calendar"})
+WORKER_ROLES = {
+    "desktop": "operator",
+    "browser": "navigator",
+    "verifier": "verifier",
+    "reporter": "reporter",
+    "research": "navigator",
+    "mail": "operator",
+    "calendar": "navigator",
+}
 EXCLUSIVE_ROLES = frozenset({"operator"})
 SAFE_ACTIONS = frozenset({"query", "read", "inspect", "say", "note", "open"})
 DEFAULT_CONCURRENCY = 4
@@ -36,10 +50,12 @@ class PlanError(ValueError):
 class Step:
     """One typed action in a plan.
 
-    ``line`` is the ordinary command line this step expands to; ``target`` and
-    ``risk`` are metadata for the gate and the step feed. ``retryable`` is
-    false by default: side-effecting actions are never replayed by the
-    scheduler, only explicitly safe ones.
+    ``line`` is the ordinary command line this step expands to; ``instruction``
+    is the worker-level intent when a step is not written as one literal line
+    (a reporter says it, a worker turns it into a line or uses a dependency's
+    output). ``target`` and ``risk`` are metadata for the gate and the step
+    feed. ``retryable`` is false by default: side-effecting actions are never
+    replayed by the scheduler, only explicitly safe ones.
     """
 
     id: str
@@ -51,6 +67,8 @@ class Step:
     source: str = "model"
     role: str = "operator"
     retryable: bool = False
+    worker: str = ""
+    instruction: str = ""
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -63,6 +81,8 @@ class Step:
             "source": self.source,
             "role": self.role,
             "retryable": self.retryable,
+            "worker": self.worker,
+            "instruction": self.instruction,
         }
 
     @classmethod
@@ -78,9 +98,12 @@ class Step:
             deps = [deps]
         if not isinstance(deps, (list, tuple)):
             raise PlanError(f"step {sid}: depends_on must be a list")
-        role = str(data.get("role") or "operator").strip().lower()
+        worker = str(data.get("worker") or "").strip().lower()
+        if worker not in WORKERS:
+            worker = ""
+        role = str(data.get("role") or "").strip().lower()
         if role not in ROLES:
-            role = "operator"
+            role = WORKER_ROLES.get(worker, "operator")
         try:
             risk = float(data.get("risk") or 0.0)
         except (TypeError, ValueError):
@@ -95,6 +118,8 @@ class Step:
             source=str(data.get("source") or "model").strip().lower(),
             role=role,
             retryable=bool(data.get("retryable") or action in SAFE_ACTIONS),
+            worker=worker,
+            instruction=str(data.get("instruction") or ""),
         )
 
 
@@ -179,10 +204,74 @@ def build_plan(data: Sequence[dict[str, Any] | Step]) -> list[Step]:
 
 @dataclass
 class AgentContext:
-    """The shared blackboard passed to every role agent."""
+    """The shared blackboard passed to every role/worker agent.
+
+    ``shared`` is the shared blackboard any agent may write. ``step_inputs``
+    is filled by the scheduler before a step runs: for each dependency id it
+    holds that dependency's result value, so a dependant worker can use what
+    an earlier step actually produced.
+    """
 
     task: str = ""
     shared: dict[str, Any] = field(default_factory=dict)
+    step_inputs: dict[str, dict[str, Any]] = field(default_factory=dict)
+    results: dict[str, Any] = field(default_factory=dict)
+
+    def inputs_for(self, step_or_id: Step | str) -> dict[str, Any]:
+        sid = step_or_id.id if isinstance(step_or_id, Step) else str(step_or_id)
+        return self.step_inputs.get(sid, {})
+
+    def render(self, text: str, step_or_id: Step | str) -> str:
+        """Fill ``{dep_id}`` placeholders from dependency outputs."""
+        if not text:
+            return text
+        inputs = self.inputs_for(step_or_id)
+
+        def repl(match: Any) -> str:
+            key = match.group(1)
+            if key not in inputs:
+                return match.group(0)
+            value = inputs[key]
+            if value is None:
+                return ""
+            return value if isinstance(value, str) else str(value)
+
+        return re.sub(r"\{([A-Za-z0-9_]+)\}", repl, text)
+
+
+class WorkerRegistry:
+    """Concrete workers (desktop, browser, verifier, reporter) with handlers.
+
+    A handler is ``async (step, context) -> value``. Steps without a worker
+    fall back to ``default`` (usually the ordinary line executor). Registering
+    a worker replaces its previous handler.
+    """
+
+    def __init__(
+        self,
+        context: AgentContext | None = None,
+        *,
+        default: Callable[[Step, AgentContext], Awaitable[Any]] | None = None,
+    ) -> None:
+        self.context = context or AgentContext()
+        self.default = default
+        self._handlers: dict[str, Callable[[Step, AgentContext], Awaitable[Any]]] = {}
+
+    def register(self, worker: str, handler: Callable[[Step, AgentContext], Awaitable[Any]]) -> None:
+        if worker not in WORKERS:
+            raise PlanError(f"unknown worker {worker!r}; expected one of {', '.join(WORKERS)}")
+        self._handlers[worker] = handler
+
+    async def handle(self, step: Step) -> Any:
+        handler = self._handlers.get(step.worker) or self.default
+        if handler is None:
+            raise PlanError(f"no handler for worker {step.worker!r}")
+        return await handler(step, self.context)
+
+    async def __call__(self, step: Step, context: AgentContext | None = None) -> Any:
+        if context is not None:
+            self.context = context
+        return await self.handle(step)
 
 
 class RoleAgents:
@@ -250,10 +339,14 @@ class Scheduler:
         finished = {s.id: asyncio.Event() for s in plan}
         sem = asyncio.Semaphore(self.concurrency)
         lock = asyncio.Lock()
+        if context is None:
+            context = getattr(execute, "context", None) or AgentContext()
 
         def record(result: StepResult) -> None:
             results[result.id] = result
             report.results[result.id] = result
+            if result.ok:
+                context.results[result.id] = result.value
             finished[result.id].set()
 
         async def run_step(step: Step) -> None:
@@ -268,6 +361,12 @@ class Scheduler:
                 reason = bad[0].error or "dependency failed"
                 record(StepResult(step.id, False, error=f"dependency failed: {reason}", skipped=True))
                 return
+            # Inject dependency outputs into the context for this step only;
+            # a failed/denied dependency skipped the step above, so only
+            # completed results reach a worker.
+            context.step_inputs[step.id] = {
+                dep: results[dep].value for dep in step.depends_on if results[dep].ok
+            }
             attempts = 0
             try:
                 async with asyncio.timeout(self.timeout_s):

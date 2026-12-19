@@ -25,6 +25,7 @@ pub mod ev {
     pub const TASK_ACTIVATE: &str = "task.activate";
     pub const TASK_DISMISS: &str = "task.dismiss";
     pub const TASK_FINISH: &str = "task.finish";
+    pub const TASK_CANCEL: &str = "task.cancel";
     pub const CONFIRM_REPLY: &str = "confirm.reply";
     pub const CLIENT_STATE: &str = "client.state";
     pub const FRAME_META: &str = "media.frame.meta";
@@ -57,9 +58,11 @@ pub mod ev {
     pub const LIVE_TRANSCRIPT: &str = "live.transcript";
     pub const LIVE_ACTIVITY: &str = "live.activity";
     pub const AX_QUERY: &str = "ax.query";
+    /// Boot found an unfinished run: safe steps resume once, side effects never.
+    pub const RECOVERY_CARD: &str = "recovery.card";
 }
 
-pub const CLIENT_TO_BRAIN: [&str; 19] = [
+pub const CLIENT_TO_BRAIN: [&str; 20] = [
     ev::SESSION_CREATE,
     ev::INPUT_TEXT_APPEND,
     ev::INPUT_AUDIO_END,
@@ -68,6 +71,7 @@ pub const CLIENT_TO_BRAIN: [&str; 19] = [
     ev::TASK_ACTIVATE,
     ev::TASK_DISMISS,
     ev::TASK_FINISH,
+    ev::TASK_CANCEL,
     ev::CONFIRM_REPLY,
     ev::CLIENT_STATE,
     ev::FRAME_META,
@@ -80,7 +84,7 @@ pub const CLIENT_TO_BRAIN: [&str; 19] = [
     ev::ANSWER_INSERT,
     ev::DRAW_EVENT,
 ];
-pub const BRAIN_TO_CLIENT: [&str; 16] = [
+pub const BRAIN_TO_CLIENT: [&str; 17] = [
     ev::SESSION_CREATED,
     ev::LABEL_UPDATED,
     ev::COMMANDS,
@@ -97,6 +101,7 @@ pub const BRAIN_TO_CLIENT: [&str; 16] = [
     ev::LIVE_TRANSCRIPT,
     ev::LIVE_ACTIVITY,
     ev::AX_QUERY,
+    ev::RECOVERY_CARD,
 ];
 
 /// Capabilities this skeleton implements. `live` and `voice.out` come later.
@@ -417,6 +422,8 @@ pub struct TaskUpdated {
     pub task_id: Value,
     pub state: String,
     pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<bool>,
 }
 
 /// A decoded brain event. Events this skeleton does not act on stay `Other`.

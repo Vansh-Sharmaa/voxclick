@@ -235,5 +235,18 @@ public static class BrainLaunch
             : Array.Empty<string>();
     }
 
+    /// <summary>--no-plans when the user turns typed plans off (the brain default is on).</summary>
+    public static string[] PlansArguments(bool plans)
+    {
+        return plans ? Array.Empty<string>() : new[] { "--no-plans" };
+    }
+
+    /// <summary>
+    /// The desktop app's wake listener is the single wake gate owner. The brain
+    /// gate is disabled for GUI-launched brains so a wake phrase never starts a
+    /// turn twice.
+    /// </summary>
+    public static string[] SingleWakeGateArguments() => new[] { "--no-wake-word" };
+
     public record ProviderInfo(string Name, string Vendor, string? KeyAccount, string DefaultModel, string DefaultBaseUrl = "");
 }

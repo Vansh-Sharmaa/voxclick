@@ -109,3 +109,85 @@ def test_voice_pipeline_rereads_drifted_transcript(tmp_path):
     assert stt.calls == 2
     assert stt.language == "auto"  # restored
     assert finals == ["नमस्ते"]
+
+
+def _brain_with_lock(script, lock, **cfg):
+    import asyncio  # noqa: F401
+
+    from freefall.act.executor import Executor
+    from freefall.act.quartz import DryRunBackend
+    from freefall.brain import Brain, BrainConfig
+    from freefall.capture.ring import FrameRing
+    from freefall.clock import SessionClock
+    from freefall.decide.fake import FakeDecider
+    from freefall.providers.fake import FakeProvider
+    from freefall.safety.gate import SafetyGate
+    from freefall.safety.killswitch import KillSwitch
+    from freefall.types import DisplayGeometry, Frame
+
+    clock = SessionClock()
+    ring = FrameRing()
+    ring.push(Frame(b"\xff\xd8jpeg", 1280, 831, clock.now(), display=DisplayGeometry(1, 0, 0, 1512, 982, 2.0)))
+    backend = DryRunBackend()
+    ks = KillSwitch()
+    provider = FakeProvider(script=script, chunk=5)
+    decider = FakeDecider({"risk": 0, "step_done": 0.9})
+    brain = Brain(
+        provider=provider,
+        decider=decider,
+        ring=ring,
+        executor=Executor(backend, clock, ks),
+        gate=SafetyGate(decider),
+        clock=clock,
+        killswitch=ks,
+        config=BrainConfig(max_turns=3, verify_done=False, language_lock=lock, **cfg),
+        printer=lambda msg: None,
+    )
+    brain.ax_chain = lambda x, y: []
+    return brain, provider
+
+
+def test_brain_rewrites_wrong_script_reply_immediately():
+    import asyncio
+
+    from freefall.brain.lang import LanguageLock
+
+    lock = LanguageLock(["hi-IN"], "hi-IN")
+    brain, provider = _brain_with_lock(
+        ['say "বাংলা উত্তর"\ndone "ok"\n', "नमस्ते मित्र"],
+        lock,
+        language="hi",
+    )
+    asyncio.run(brain.run("मुझे बताओ कि मौसम कैसा है"))
+    assert brain.said == ["नमस्ते मित्र"]
+    assert len(provider.calls) >= 2
+    rewrite_prompt = provider.calls[1]["messages"][-1].content
+    assert "hi-IN" in rewrite_prompt and "বাংলা উত্তর" in rewrite_prompt
+
+
+def test_brain_keeps_reply_and_gives_feedback_when_rewrite_unavailable():
+    import asyncio
+
+    from freefall.brain.lang import LanguageLock
+
+    lock = LanguageLock(["hi-IN"], "hi-IN")
+    brain, provider = _brain_with_lock(
+        ['say "বাংলা উত্তর"\ndone "ok"\n', "এখনও বাংলা"],
+        lock,
+        language="hi",
+    )
+    asyncio.run(brain.run("मुझे बताओ कि मौसम कैसा है"))
+    assert brain.said == ["বাংলা উত্তর"]
+    assert any("Reply language" in f for f in brain.feedback)
+
+
+def test_brain_leaves_latin_reply_alone_without_rewrite_call():
+    import asyncio
+
+    from freefall.brain.lang import LanguageLock
+
+    lock = LanguageLock(["hi-IN"], "hi-IN")
+    brain, provider = _brain_with_lock(['say "Hello there"\ndone "ok"\n'], lock, language="hi")
+    asyncio.run(brain.run("मुझे बताओ कि मौसम कैसा है"))
+    assert brain.said == ["Hello there"]
+    assert len(provider.calls) == 1

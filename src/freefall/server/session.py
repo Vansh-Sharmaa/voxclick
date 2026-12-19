@@ -21,6 +21,7 @@ from .. import draw, instant
 from ..app_notes import AppNotes
 from ..audio.local_speech import LocalSpeechError, is_local
 from .. import local_mode
+from ..memory import MemoryStore, match_memory_intent
 from ..audio.early import EarlyTranscriber, early_enabled
 from ..audio.stt import AudioTooLong, MissingSTTKey, make_stt, transcribe_pinned, voice_stays_local
 from ..audio.utterance import clean_transcript, heard_speech, is_stop, sanitize_transcript
@@ -33,14 +34,16 @@ from ..config import split_spec
 from ..platforms import PLATFORMS, resolve_platform  # `platform` in session.create (platforms.py)
 from ..capture.ring import FrameRing
 from ..clock import SessionClock
-from ..commands import MAX_TYPE_CHARS, quote
+from ..commands import MAX_TYPE_CHARS, Command, parse_line, quote
 from ..decide import Question, get_decider
 from ..providers import get_provider
 from ..redact import error_text, redact
 from ..schedules import ScheduleStore, format_when
+from ..shortcuts import ShortcutStore
 from ..tasks import TaskStore
-from ..tasks.recovery import RunJournal
+from ..tasks.recovery import DONE, FAILED, RunJournal
 from ..tasks.routines import Recording
+from ..tools import ToolBelt, ToolRequest, ToolUnavailable, match_requests, parse_send_instruction
 from ..elements import ElementStore
 from ..types import Frame
 from .dispatch import DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, scripted
@@ -331,6 +334,44 @@ def region_in_frame(frame, region, displays=None):
     return [x, y, w, h]
 
 
+_BACKGROUND_RE = re.compile(
+    r"^\s*(?:please\s+)?(?:do\s+this\s+|run\s+this\s+|run\s+)?in\s+the\s+background\b[\s,:;-]*(.*)$",
+    re.I | re.S,
+)
+_NON_REPLAY_VERBS = frozenset(
+    {"say", "answer", "el_answer", "done", "plan", "task", "wait", "sleep", "note", "inspect", "remind"}
+)
+_YES_WORDS = frozenset(
+    {
+        "yes", "yeah", "yep", "yup", "allow", "approve", "approved", "ok", "okay", "confirm",
+        "confirmed", "sure", "haan", "han", "ji", "ji haan", "bilkul", "sí", "si", "oui",
+    }
+)
+_NO_WORDS = frozenset(
+    {
+        "no", "nope", "deny", "denied", "cancel", "cancelled", "canceled", "reject", "rejected",
+        "nah", "nahi", "nahin", "mat karo", "non", "nein", "don't", "dont",
+    }
+)
+
+
+def split_background(text: str) -> str:
+    """`in the background <request>` -> <request>, else ""."""
+    m = _BACKGROUND_RE.match(text or "")
+    return m.group(1).strip() if m else ""
+
+
+def parse_confirm_reply(text: str) -> bool | None:
+    """A spoken yes/no answer to a pending approval, or None."""
+    norm = re.sub(r"[^\w\s']", " ", (text or "").strip().lower())
+    norm = " ".join(norm.split())
+    if norm in _YES_WORDS:
+        return True
+    if norm in _NO_WORDS or norm == "do not":
+        return False
+    return None
+
+
 class Session:
     def __init__(self, cfg, ws=None):
         self.ws = ws
@@ -341,8 +382,16 @@ class Session:
         self.ring = FrameRing(cfg.ring_size)
         self._validated_jpeg: tuple[bytes, int, int] | None = None
         self.tasks = TaskStore()
+        self.shortcuts = ShortcutStore(Path(cfg.data_dir))
         self.schedules = ScheduleStore(Path(cfg.data_dir) / "schedules.json")
         self.recovery = RunJournal(Path(cfg.runs_dir) / "recovery.jsonl")
+        self.scheduled_tasks: set[asyncio.Task] = set()
+        self.recovery_tasks: set[asyncio.Task] = set()
+        self.recovery_checked = False
+        self.toolbelt = ToolBelt.from_env()
+        self.memory_store = MemoryStore(Path(cfg.data_dir) / "memory.db")
+        self.memory_turns: list[str] = []
+        self.memory_extractor = None  # optional callable(transcript) -> dict used at session end
         # A session may be built off-loop (tests, CLI helpers). The ticker is
         # started on the first async operation instead.
         self.reminder_task = None
@@ -350,7 +399,7 @@ class Session:
         self.modes = {"dry-run"}
         self.consent = False
         self._publish_lock = asyncio.Lock()
-        self._published_tasks: dict[int, tuple[str, bool, bool]] = {}
+        self._published_tasks: dict[int, tuple[str, bool, bool, bool]] = {}
         self._last_note_id = 0
         self.serial = 0
         self.sent_cmd_id = None  # the last cmd_id sent in computer.commands (dispatch.py)
@@ -359,6 +408,12 @@ class Session:
         # Push to talk ran past MAX_TALK_S: the rest is dropped and input.audio.end says so.
         self.audio_overflow = False
         self.job = None
+        # Background planner jobs keyed by task id; they run outside the
+        # foreground turn so instant commands stay responsive.
+        self.jobs: dict[int, asyncio.Task] = {}
+        self.background_tasks: set[int] = set()
+        # Pending approval the microphone may answer with "yes"/"no".
+        self.active_confirm = None
         # A Live `act` or `draw` batch holds the turn (live_turn). idle()
         # watches this as well as `job`: Live does not use `job`, and a second
         # turn would share one cmd_id. acting_owner is the Live tool task that
@@ -452,6 +507,89 @@ class Session:
 
             self.telemetry = Telemetry(cfg.runs_dir, self.clock, session_id=self.id)
 
+    async def boot_recovery(self) -> list:
+        """Check the run journal on boot: claim unfinished runs once, tell the
+        client what happened, and auto-resume safe steps (never side effects)."""
+        if self.recovery_checked:
+            return []
+        self.recovery_checked = True
+        try:
+            claimed = self.recovery.claim_recovery()
+        except Exception:
+            return []
+        for report in claimed:
+            resume_items = [
+                {"step_id": r.step_id, "action": r.action, "line": r.line, "safe": r.safe}
+                for r in report.resume
+            ]
+            abandoned_items = [
+                {"step_id": r.step_id, "action": r.action, "line": r.line, "safe": r.safe}
+                for r in report.abandoned
+            ]
+            with suppress(Exception):
+                await self.emit(
+                    "recovery.card",
+                    run_id=report.run_id,
+                    summary=report.summary(),
+                    auto_resumed=bool(resume_items),
+                    resume=resume_items,
+                    abandoned=abandoned_items,
+                    completed=len(report.completed),
+                )
+            if self.telemetry:
+                with suppress(Exception):
+                    self.telemetry.event(
+                        "recovery_card",
+                        run_id=report.run_id,
+                        resume=len(resume_items),
+                        abandoned=len(abandoned_items),
+                    )
+            if resume_items:
+                task = asyncio.create_task(self._replay_recovery(report))
+                self.recovery_tasks.add(task)
+                task.add_done_callback(self.recovery_tasks.discard)
+        return claimed
+
+    async def _replay_recovery(self, report) -> None:
+        """Replay the claimed safe steps once through the normal gate and
+        executor. Side-effecting steps are never in report.resume."""
+        records = list(report.resume)
+        if not records:
+            return
+        b = None
+        try:
+            first = await self.ring.wait_first(timeout=5.0)
+            if first is None:
+                raise ValueError("no screen frame")
+            await self.publish_tasks()
+            b = self.brain(model=NoModel())
+            await b.raw([r.line for r in records])
+            timings = list(b.timings)
+            for i, record in enumerate(records):
+                if i < len(timings):
+                    extra = timings[i].extra or {}
+                    error = str(extra.get("error") or "")
+                    failed = bool(error) or extra.get("verdict") == "deny"
+                    status = FAILED if failed else DONE
+                    note = error or ("denied by the safety gate" if failed else "")
+                else:
+                    status, note = FAILED, "not run"
+                self.recovery.finish(
+                    report.run_id, record.step_id, status, note,
+                    action=record.action, line=record.line,
+                )
+            if self.telemetry:
+                self.telemetry.event("recovery_resumed", run_id=report.run_id, steps=len(records))
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            with suppress(Exception):
+                await self.emit(
+                    "error",
+                    code="recovery",
+                    message=f"Could not resume {len(records)} safe step(s): {error_text(exc)}"[:300],
+                )
+
     def _start_reminders(self) -> None:
         if self.reminder_task is None:
             try:
@@ -503,6 +641,30 @@ class Session:
         future = self.pending.get(key)
         if future and not future.done():
             future.set_result(value)
+
+    async def request_tool_approval(self, what: str) -> bool:
+        """Ask the user before a side-effecting tool call (sending mail)."""
+        key = uuid.uuid4().hex
+        await self.label("Waiting for you")
+        self.active_confirm = {"id": key, "summary": what}
+        try:
+            await self.emit("say", text=f"Approve {what}? Say yes or no.")
+            approved = await self.request(
+                key,
+                "confirm.request",
+                60,
+                confirm_id=key,
+                cmd_id=getattr(self, "cmd_id", None),
+                summary=what,
+                countdown_s=60,
+            )
+        finally:
+            if isinstance(getattr(self, "active_confirm", None), dict) and self.active_confirm.get("id") == key:
+                self.active_confirm = None
+        if approved is None:
+            await self.emit("say", text="No answer; cancelled.")
+        await self.label("Working")
+        return approved is True
 
     def validate_mode(self, mode):
         if mode not in MODES or mode not in self.modes:
@@ -589,6 +751,7 @@ class Session:
             **({"routines": True} if "routines" in self.capabilities else {}),
         )
         await self.emit("computer.label.updated", label=self.status)
+        await self.boot_recovery()
         if self.warming is None and split_spec(self.cfg.provider)[0] in WARM_VENDORS:
             self.warming = asyncio.create_task(self.warm_provider())
 
@@ -760,6 +923,14 @@ class Session:
                 await self.emit("error", code="audio", message="No speech heard after the wake word")
                 return
             failure = "Speech recognized. Task did not start."
+            confirm = self.active_confirm
+            if confirm is not None:
+                answer = parse_confirm_reply(text)
+                if answer is not None:
+                    self.resolve(confirm["id"], answer)
+                    self.active_confirm = None
+                    await self.emit("say", text="Approved." if answer else "Cancelled.")
+                    return
             if is_stop(text):
                 # "stop", "arrête", "توقف" ...: stop like Esc twice, even while
                 # a task runs (a new task would only be refused as busy).
@@ -946,10 +1117,17 @@ class Session:
                 if approval not in ("smart", "every", "never"):
                     raise ValueError("invalid approval_mode")
                 self.approval_mode = approval
+            case "task.cancel":
+                key = int(d["task_id"])
+                if not self.tasks.get(key):
+                    raise ValueError("unknown task")
+                await self.stop(task_id=key)
             case "task.activate" | "task.dismiss" | "task.finish":
                 key = int(d["task_id"])
                 if not self.tasks.get(key):
                     raise ValueError("unknown task")
+                if key in self.jobs or key in self.background_tasks:
+                    await self.stop(False, task_id=key)
                 if self.current == key or (event["type"] == "task.activate" and self.job and not self.job.done()):
                     await self.stop()
                 if event["type"] == "task.activate":
@@ -990,6 +1168,7 @@ class Session:
             task_id=t.id,
             title=t.title,
             state="stopped" if t.id in self.stopped else t.status,
+            background=bool(getattr(t, "background", False)),
             notes=self.tasks.notes(t.id),
             # "user": typed, spoken or re-activated in the app. The app's
             # memory keeps only these, never a task the model added.
@@ -1008,7 +1187,12 @@ class Session:
                     self._published_tasks.pop(key, None)
                 self._last_note_id = note_id
             for t in self.tasks.list():
-                version = (t.status, t.id in self.stopped, t.id in self.user_tasks)
+                version = (
+                    t.status,
+                    t.id in self.stopped,
+                    t.id in self.user_tasks,
+                    bool(getattr(t, "background", False)),
+                )
                 routine = t.id == completed and candidate is not None
                 if not routine and self._published_tasks.get(t.id) == version:
                     continue
@@ -1048,6 +1232,7 @@ class Session:
         sink = WireSink(self, scripted=planning and scripted(provider or cfg.provider))
         sink.held.keys = list(self.state.get("held", []))
         guide = self.mode == "guide"
+        gate = WireGate(self, decision)
         b = SessionBrain(
             provider=model or get_provider(provider or cfg.provider, cfg),
             decider=decision,
@@ -1055,7 +1240,7 @@ class Session:
             executor=sink,
             clock=self.clock,
             tasks=self.tasks,
-            gate=WireGate(self, decision),
+            gate=gate,
             printer=lambda _: None,
             pointer=None if guide else self.pointer(),  # the pointer lane clicks: never in Guide
             elements=self.elements if self.target_app and not self.local else None,
@@ -1075,6 +1260,8 @@ class Session:
                 plans=cfg.plans,
                 schedules=self.schedules,
                 journal=self.recovery,
+                toolbelt=self.toolbelt,
+                approve=self.request_tool_approval,
                 guide=guide,
                 platform=self.platform,
                 app_client=not self.local,
@@ -1100,6 +1287,15 @@ class Session:
             hint = memory_hint(self.memory)
             b.hints.append(hint)
             b.private_hints.append(hint)  # in the prompt, never in the run log
+        if planning and not guide and self.toolbelt is not None:
+            hint = self.toolbelt.prompt_hint()
+            b.hints.append(hint)
+            b.private_hints.append(hint)
+        if planning and not guide and self.memory_store is not None:
+            snapshot = self.memory_store.prompt_snapshot()
+            if snapshot:
+                b.hints.append(snapshot)
+                b.private_hints.append(snapshot)  # long-term facts are in the prompt, never in the run log
         if planning and not guide and (earlier := self.history):
             hint = history_hint(earlier)
             b.hints.append(hint)
@@ -1189,6 +1385,10 @@ class Session:
         if not text.strip():
             raise ValueError("empty task")
         self.validate_mode(mode or self.mode)
+        if key is None and provider is None:
+            bg = split_background(text)
+            if bg:
+                return self.start_background(bg, mode=mode, decider=decider, user=user)
         routine = None
         if user and key is None and provider is None:
             routine = routines.match(self.routines, text)
@@ -1205,6 +1405,23 @@ class Session:
             handled = await self.maybe_workflow(text, mode, decider, user=user)
             if handled is not None:
                 return handled
+            # Learned whole-sentence shortcuts run before instant matching and
+            # before any model call (src/freefall/shortcuts.py).
+            lines = self.shortcuts.lines_for(text)
+            if lines:
+                return self.start_local(text, lines, mode, decider, user=user)
+            memory_intent = match_memory_intent(text)
+            if memory_intent is not None:
+                return self.start_memory(text, memory_intent, mode=mode, user=user)
+            if user:
+                self._note_user_turn(text)
+                self.capture_memory(text)
+            scheduled = instant.match_scheduled_task(text)
+            if scheduled is not None:
+                return self.start_instant(text, [scheduled], mode, decider, user=user)
+            tool_requests = self.match_tool_requests(text)
+            if tool_requests is not None:
+                return self.start_tools(text, tool_requests, mode=mode, decider=decider, user=user)
             # Browser shortcuts need the app input goes to: the target, else
             # the app the client reports in front (None when it does not say).
             intents, remainder = self.match_instant(text)
@@ -1228,6 +1445,178 @@ class Session:
         return self._start_planner(
             text, mode=mode, provider=provider, decider=decider, key=key, routine=routine, user=user
         )
+
+    def _note_user_turn(self, text: str) -> None:
+        clean = " ".join(str(text or "").split())[:500]
+        if clean:
+            self.memory_turns.append(clean)
+            del self.memory_turns[:-80]
+
+    def capture_memory(self, text: str) -> None:
+        """Cheap capture during talk: explicit statements, preferences and promises."""
+        try:
+            if self.memory_store is not None:
+                self.memory_store.capture(text, source="user")
+        except Exception:
+            pass  # memory capture must never break a task
+
+    def start_memory(self, text, intent, mode=None, user=False):
+        """Answer or store an explicit memory statement/question without a model."""
+        self.mode = mode or self.mode
+        if user:
+            self._note_user_turn(text)
+        t = self.tasks.add(text, activate=True)
+        if user:
+            self.user_tasks.add(t.id)
+        if self.telemetry:
+            self.telemetry.event("task_start", task_id=t.id, mode=self.mode, memory=intent[0])
+        self.stopped.discard(t.id)
+        self.current = t.id
+        self.job = asyncio.create_task(self.run_memory(t, intent))
+        return self.describe(t)
+
+    async def run_memory(self, t, intent):
+        status = "done"
+        try:
+            async with asyncio.timeout(self.cfg.max_seconds):
+                await self.publish_tasks()
+                kind, payload = intent
+                if kind == "remember":
+                    row = self.memory_store.remember(payload, source="user", confidence=1.0)
+                    if row.get("status") == "quarantined":
+                        reply = "I did not store that: " + str((row.get("meta") or {}).get("quarantine_reason", "it looked unsafe"))
+                    else:
+                        reply = f"I'll remember that: {payload}."
+                    self.tasks.note(reply[:1000], t.id)
+                else:
+                    result = self.memory_store.answer(payload)
+                    reply = result["text"]
+                    self.tasks.note(reply[:1000], t.id)
+                await self.emit("say", text=reply)
+        except asyncio.CancelledError:
+            await self._cancelled_job(t)
+            raise
+        except TimeoutError:
+            status = "timeout"
+            self.tasks.note("Task exceeded its time limit", t.id)
+            await self.emit("error", code="timeout", message="Task exceeded its time limit")
+        except Exception as exc:
+            status = "error"
+            await self.task_crashed(t, exc)
+        finally:
+            if self.telemetry:
+                self.telemetry.event("task_done", task_id=t.id, status=status, memory=intent[0])
+        self.tasks.done(t.id)
+        self.current = None
+        await self.publish_tasks()
+        await self.label("Listening")
+
+    async def consolidate_memory(self) -> dict:
+        """Consolidate the conversation at idle/session end into summary/facts/proposals."""
+        turns = list(getattr(self, "memory_turns", []))
+        if not turns or self.memory_store is None:
+            return {}
+        self.memory_turns = []
+        extractor = self.memory_extractor
+        extracted = None
+        if extractor is not None:
+            try:
+                extracted = extractor("\n".join(turns))
+                if hasattr(extracted, "__await__"):
+                    extracted = await extracted
+            except Exception:
+                extracted = None
+        if extracted is not None:
+            return await asyncio.to_thread(
+                self.memory_store.consolidate_session, turns, extractor=lambda _transcript: extracted
+            )
+        return await asyncio.to_thread(self.memory_store.consolidate_session, turns)
+
+    def match_tool_requests(self, text):
+        """Deterministic tool requests (research, mail, calendar, weather,
+        YouTube, email send) for a sentence, or None."""
+        if self.toolbelt is None:
+            return None
+        try:
+            reqs = match_requests(text, default_location=self.toolbelt.settings.weather_location)
+        except Exception:
+            reqs = None
+        if reqs:
+            return reqs
+        if re.match(r"^(?:please\s+)?(?:send|email|mail)\s+(?:an?\s+)?(?:e-?mail|mail|message)\b", text.strip(), re.I):
+            if parse_send_instruction(text) is not None:
+                return [ToolRequest("send_email", query=text, source=text)]
+        return None
+
+    def start_tools(self, text, requests, mode=None, decider=None, user=False):
+        """Run read-only or approval-gated tool requests without a model."""
+        self.mode = mode or self.mode
+        t = self.tasks.add(text, activate=True)
+        if user:
+            self.user_tasks.add(t.id)
+        if self.telemetry:
+            self.telemetry.event("task_start", task_id=t.id, mode=self.mode, tools="+".join(r.tool for r in requests))
+        self.stopped.discard(t.id)
+        self.current = t.id
+        self.job = asyncio.create_task(self.run_tools(t, requests, user=user))
+        return self.describe(t)
+
+    async def _run_send_request(self, request: ToolRequest) -> str:
+        parsed = parse_send_instruction(request.query)
+        if not parsed:
+            return "To send email I need an address and a message, like: send email to name@example.com subject ... body ..."
+        summary = (
+            f"send email to {', '.join(parsed['to'])} with subject "
+            f"“{parsed['subject']}”: {parsed['body'][:160]}"
+        )
+        if not await self.request_tool_approval(summary):
+            return "Email not sent: you did not approve it."
+        try:
+            result = await self.toolbelt.send_email(
+                parsed["to"], parsed["subject"], parsed["body"], approved=True
+            )
+        except (ToolUnavailable, PermissionError) as exc:
+            return f"Email not sent: {exc}"
+        accepted = result.get("accepted") or []
+        refused = result.get("refused") or []
+        if not accepted:
+            return "Email not sent" + (f" (refused: {', '.join(refused)})." if refused else ".")
+        reply = f"Email sent to {', '.join(accepted)} with subject “{parsed['subject']}”."
+        if refused:
+            reply += f" Refused: {', '.join(refused)}."
+        return reply
+
+    async def run_tools(self, t, requests, user=False):
+        status = "done"
+        try:
+            async with asyncio.timeout(self.cfg.max_seconds):
+                await self.publish_tasks()
+                outputs = []
+                for request in requests:
+                    if request.tool == "send_email":
+                        outputs.append(await self._run_send_request(request))
+                    else:
+                        outputs.append(await self.toolbelt.execute_request(request))
+                reply = "\n\n".join(part for part in outputs if part)
+                self.tasks.note(reply[:2000], t.id)
+                await self.emit("say", text=reply)
+        except asyncio.CancelledError:
+            await self._cancelled_job(t)
+            raise
+        except TimeoutError:
+            status = "timeout"
+            self.tasks.note("Task exceeded its time limit", t.id)
+            await self.emit("error", code="timeout", message="Task exceeded its time limit")
+        except Exception as exc:
+            status = "error"
+            await self.task_crashed(t, exc)
+        finally:
+            if self.telemetry:
+                self.telemetry.event("task_done", task_id=t.id, status=status, tools=len(requests))
+        self.tasks.done(t.id)
+        self.current = None
+        await self.publish_tasks()
+        await self.label("Listening")
 
     def match_instant(self, text):
         """Instant intents for `text` plus any unmatched tail for the planner.
@@ -1266,6 +1655,61 @@ class Session:
                 return matched, ""
         return None, ""
 
+    def start_background(self, text, mode=None, provider=None, decider=None, user=False):
+        """Start a planner task in the background lane without holding `job`."""
+        self.require_key(provider or self.cfg.provider)
+        if scripted(provider or self.cfg.provider) and not self.scripted_ok(mode or self.mode):
+            raise DryRunOnly()
+        previous = self.mode
+        self.mode = mode or self.mode
+        try:
+            b = self.brain(provider, decider, planning=True)
+        except Exception:
+            self.mode = previous
+            raise
+        t = self.tasks.add(text, background=True)
+        if self.telemetry:
+            self.telemetry.event("task_start", task_id=t.id, mode=self.mode, background=True)
+        if user:
+            self.user_tasks.add(t.id)
+        self.stopped.discard(t.id)
+        job = asyncio.create_task(self.plan(b, t, background=True))
+        self.jobs[t.id] = job
+        self.background_tasks.add(t.id)
+        return self.describe(t)
+
+    def _job_task(self, t):
+        job = self.jobs.get(t.id)
+        if job is not None:
+            return job
+        if self.current == t.id:
+            return self.job
+        return None
+
+    def _learnable_lines(self, b) -> list[str]:
+        lines: list[str] = []
+        for m in getattr(b, "timings", []):
+            if m.extra.get("error") or m.extra.get("verdict") == "deny":
+                continue
+            raw = (m.command or "").split("  [", 1)[0].strip()
+            parsed = parse_line(raw)
+            if not isinstance(parsed, Command) or parsed.verb in _NON_REPLAY_VERBS:
+                continue
+            if raw not in lines:
+                lines.append(raw)
+        return lines
+
+    def learn_shortcut(self, t, b, result) -> None:
+        if result.status != "done" or getattr(b.cfg, "guide", False):
+            return
+        lines = self._learnable_lines(b)
+        if not lines:
+            return
+        try:
+            self.shortcuts.learn(t.title, lines)
+        except Exception:
+            pass  # a shortcut store failure must never fail the task
+
     def _start_planner(self, text, mode=None, provider=None, decider=None, key=None, routine=None, user=False):
         """Start a planner task for `text` (the non-instant path of start())."""
         self.require_key(provider or self.cfg.provider)
@@ -1301,23 +1745,30 @@ class Session:
     async def _cancelled_job(self, t):
         # Closing Live can cancel a job through its delegate watcher.
         # Explicit Stop and session shutdown already finish it in stop().
-        if self.stopping or self.job is not asyncio.current_task() or self.current != t.id:
+        if self.stopping or self._job_task(t) is not asyncio.current_task():
             return
         self.stopped.add(t.id)
         self.tasks.done(t.id)
-        self.current = None
+        self.jobs.pop(t.id, None)
+        self.background_tasks.discard(t.id)
+        if self.current == t.id:
+            self.current = None
         with suppress(Exception):  # a disconnected client must not mask cancellation
-            await self.label("Listening")
+            if self.current is None and not self.background_tasks:
+                await self.label("Listening")
             await self.publish_tasks()
 
-    async def plan(self, b, t, routine=None):
+    async def plan(self, b, t, routine=None, background=False):
         candidate = None
+        announce = False
         try:
             await self.publish_tasks()
-            await self.label("Thinking")
+            if not background:
+                await self.label("Thinking")
             async with asyncio.timeout(self.cfg.max_seconds):
                 await self.fresh()
-                self.planning = b
+                if not background:
+                    self.planning = b
                 try:
                     if routine is None:
                         self.attach_context_images(b)
@@ -1334,7 +1785,8 @@ class Session:
                             self.attach_context_images(b)
                             result = await b.run(routine.request)
                 finally:
-                    self.planning = None
+                    if not background:
+                        self.planning = None
             if b.cfg.guide:
                 shown = "; ".join(b.confirmed)
                 self.guide_history.append((t.title[:300], shown[:600] or "(nothing)"))
@@ -1355,6 +1807,8 @@ class Session:
                 self.tasks.note(result.summary or result.status, t.id)
                 if getattr(b, "recording", None) is not None:
                     candidate = b.recording.candidate(result.status)
+                self.learn_shortcut(t, b, result)
+                announce = bool(background and not b.said)
             else:
                 message = failure_message(result)
                 self.tasks.note(failure_note(result, message), t.id)
@@ -1373,9 +1827,18 @@ class Session:
         except Exception as exc:
             await self.task_crashed(t, exc)
         self.tasks.done(t.id)
-        self.current = None
-        await self.publish_tasks(t.id, candidate)
-        await self.label("Listening")
+        self.jobs.pop(t.id, None)
+        self.background_tasks.discard(t.id)
+        if self.current == t.id:
+            self.current = None
+        if background:
+            await self.publish_tasks()
+            if announce:
+                title = t.title if len(t.title) <= 80 else t.title[:79] + "…"
+                await self.emit("say", text=f"Background task finished: {title}")
+        else:
+            await self.publish_tasks(t.id, candidate)
+            await self.label("Listening")
 
     async def task_crashed(self, t, exc: Exception) -> None:
         """An unexpected exception ended the task: name it instead of a bare "Task failed"."""
@@ -1639,11 +2102,19 @@ class Session:
                 lines.extend(instant.plan_chain(batch, width, height, pointer))
                 batch = []
             try:
-                reminder = self.schedules.add_phrase(intent.text, intent.when, now_wall)
+                if getattr(intent, "task", False):
+                    reminder = self.schedules.add_phrase(
+                        intent.text, intent.when, now_wall, kind="task", instruction=intent.text
+                    )
+                else:
+                    reminder = self.schedules.add_phrase(intent.text, intent.when, now_wall)
             except ValueError as exc:
                 raise instant.InstantError(str(exc)) from None
             when = format_when(reminder.due_at, now_wall)
-            confirmations.append(f"Reminder set for {when}: {reminder.text}")
+            if reminder.kind == "task":
+                confirmations.append(f"Scheduled task set for {when}: {reminder.text}")
+            else:
+                confirmations.append(f"Reminder set for {when}: {reminder.text}")
         if batch:
             lines.extend(instant.plan_chain(batch, width, height, pointer))
         for message in confirmations:
@@ -1658,23 +2129,34 @@ class Session:
         status = "stopped"
         try:
             async with asyncio.timeout(self.cfg.max_seconds):
-                await self.fresh()
-                frame = self.ring.newest() or await self.ring.wait_first()
-                if frame is None:
-                    raise instant.InstantError("No screen frame yet: Freefall needs Screen Recording to act.")
                 wall = self.clock.wall(self.clock.now())
-                lines, confirmed_reminders = self.plan_instant(
-                    intents, frame.width, frame.height, self.pointer_px(frame), wall
-                )
+                remind_only = all(item.kind == "remind" for item in intents)
+                if remind_only:
+                    # Scheduling a reminder/task needs no screen frame or model.
+                    lines, confirmed_reminders = self.plan_instant(intents, 0, 0, None, wall)
+                else:
+                    await self.fresh()
+                    frame = self.ring.newest() or await self.ring.wait_first()
+                    if frame is None:
+                        raise instant.InstantError("No screen frame yet: Freefall needs Screen Recording to act.")
+                    lines, confirmed_reminders = self.plan_instant(
+                        intents, frame.width, frame.height, self.pointer_px(frame), wall
+                    )
                 if confirmed_reminders:
                     self.tasks.note("; ".join(confirmed_reminders), t.id)
                 b = self.brain(decider=decider, model=NoModel())
                 await self.publish_tasks()
                 if lines:
-                    await b.raw(lines)
-            failed = [m for m in b.timings if m.extra.get("error") or m.extra.get("verdict") == "deny"]
-            self.tasks.note("instant: " + "; ".join(b.confirmed), t.id)
-            if failed or len(b.timings) < len(lines):
+                    if remind_only:
+                        for message in confirmed_reminders:
+                            await self.emit("say", text=message)
+                    else:
+                        await b.raw(lines)
+            failed = [] if remind_only else [m for m in b.timings if m.extra.get("error") or m.extra.get("verdict") == "deny"]
+            self.tasks.note(
+                "instant: " + ("; ".join(confirmed_reminders) if remind_only else "; ".join(b.confirmed)), t.id
+            )
+            if (not remind_only and failed) or (not remind_only and len(b.timings) < len(lines)):
                 self.stopped.add(t.id)
                 why = (
                     failed[0].extra.get("error")
@@ -1929,7 +2411,24 @@ class Session:
         self.job = asyncio.create_task(run())
         return self.job
 
-    async def stop(self, notify=True):
+    async def stop(self, notify=True, *, task_id=None):
+        if task_id is not None:
+            if self.tasks.get(task_id) is None:
+                raise ValueError("unknown task")
+            job = self.jobs.pop(task_id, None)
+            if job is None and self.current == task_id:
+                job = self.job
+            self.background_tasks.discard(task_id)
+            if job and not job.done() and job != asyncio.current_task():
+                job.cancel()
+                await asyncio.gather(job, return_exceptions=True)
+            self.stopped.add(task_id)
+            self.tasks.done(task_id)
+            if self.current == task_id:
+                self.current = None
+            if notify:
+                await self.publish_tasks()
+            return
         self.stopping = True
         try:
             cancelled = []
@@ -1940,7 +2439,8 @@ class Session:
                 # Live `task stop` tool runs this and must finish it).
                 cancelled += self.live.cancel_tools()
             self.fresh_after = self.clock.now()
-            for job in (self.transcription, self.job):
+            jobs = [self.transcription, self.job, *self.jobs.values()]
+            for job in jobs:
                 if job and not job.done() and job != asyncio.current_task():
                     job.cancel()
                     cancelled.append(job)
@@ -1952,6 +2452,11 @@ class Session:
                 self.stopped.add(self.current)
                 self.tasks.done(self.current)
                 self.current = None
+            for tid in list(self.background_tasks) + list(self.jobs):
+                self.stopped.add(tid)
+                self.tasks.done(tid)
+            self.jobs.clear()
+            self.background_tasks.clear()
         finally:
             # Never leave the session busy for good, even when the caller is
             # cancelled while waiting.
@@ -1961,23 +2466,100 @@ class Session:
             await self.publish_tasks()
 
     async def _reminder_loop(self) -> None:
-        """Tick due reminders into `say` events (P1-3)."""
+        """Tick due reminders and scheduled tasks into `say` events (P1-3/S3-3)."""
         try:
             while True:
                 await asyncio.sleep(1.0)
-                now = time.time()
-                for due in self.schedules.due(now):
-                    self.schedules.mark_fired(due.id, now)
-                    try:
-                        await self.emit("say", text=f"Reminder: {due.text}")
-                    except Exception:
-                        pass  # the client went away; close() ends this loop
-                    if self.telemetry:
-                        self.telemetry.event("reminder_fired", id=due.id, repeat=due.repeat)
+                await self._fire_due(time.time())
         except asyncio.CancelledError:
             pass
 
+    async def _fire_due(self, now: float | None = None) -> list:
+        """Claim and dispatch everything due at `now`.
+
+        The store claims (advances/done) BEFORE anything runs or says, so a
+        crash or restart never fires the same occurrence twice. Items whose
+        due time is older than the missed threshold are reported as missed
+        instead of being silently replayed (and missed tasks are not run late).
+        """
+        now = time.time() if now is None else now
+        try:
+            claimed = self.schedules.claim_due(now)
+        except Exception:
+            return []
+        for due, missed in claimed:
+            kind = due.kind or "reminder"
+            when = format_when(due.due_at, now)
+            if missed:
+                label = "Missed reminder" if kind == "reminder" else "Missed scheduled task"
+                try:
+                    await self.emit("say", text=f"{label}: {due.text} (was due {when})")
+                except Exception:
+                    pass
+                if kind == "task":
+                    with suppress(Exception):
+                        self.schedules.record_result(due.id, "missed", now)
+                if self.telemetry:
+                    self.telemetry.event("reminder_missed", id=due.id, kind=kind, repeat=due.repeat)
+                continue
+            if kind == "task":
+                task = asyncio.create_task(self._run_scheduled_task(due))
+                self.scheduled_tasks.add(task)
+                task.add_done_callback(self.scheduled_tasks.discard)
+            else:
+                try:
+                    await self.emit("say", text=f"Reminder: {due.text}")
+                except Exception:
+                    pass  # the client went away; close() ends this loop
+            if self.telemetry:
+                self.telemetry.event("reminder_fired", id=due.id, kind=kind, repeat=due.repeat)
+        return claimed
+
+    async def _run_scheduled_task(self, item) -> None:
+        """Run a task schedule's instruction through the normal session path.
+
+        Approvals still apply (tool sends ask the user; unsafe lines hit the
+        safety gate). The instruction is not marked as a user-started task.
+        """
+        text = item.instruction or item.text
+        status = "done"
+        try:
+            waited = 0.0
+            while self.turn_busy() and waited < 60.0:
+                await asyncio.sleep(2.0)
+                waited += 2.0
+            desc = await self.start(text, user=False)
+            job = self.job
+            if isinstance(desc, dict):
+                job = self.jobs.get(desc.get("id")) or job
+            if job is not None and job is not asyncio.current_task():
+                with suppress(Exception):
+                    await job
+        except asyncio.CancelledError:
+            status = "cancelled"
+            raise
+        except Exception as exc:
+            status = f"failed: {exc}"
+            with suppress(Exception):
+                await self.emit("error", code="scheduled_task", message=f"Scheduled task failed: {exc}")
+        finally:
+            with suppress(Exception):
+                self.schedules.record_result(item.id, status)
+
     async def close(self):
+        if getattr(self, "memory_turns", None):
+            with suppress(Exception):
+                await self.consolidate_memory()
+        for task in list(getattr(self, "recovery_tasks", ())):
+            if not task.done():
+                task.cancel()
+                with suppress(asyncio.CancelledError, Exception):
+                    await task
+        for task in list(getattr(self, "scheduled_tasks", ())):
+            if not task.done():
+                task.cancel()
+                with suppress(asyncio.CancelledError, Exception):
+                    await task
         if self.reminder_task and not self.reminder_task.done():
             self.reminder_task.cancel()
             with suppress(asyncio.CancelledError):

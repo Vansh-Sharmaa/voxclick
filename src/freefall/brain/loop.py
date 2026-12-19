@@ -47,11 +47,22 @@ from ..safety.killswitch import KillSwitch
 from ..schedules import format_when
 from ..tasks import TaskStore
 from ..tasks.recovery import DONE, FAILED, SKIPPED, RunJournal
-from ..tasks.scheduler import AgentContext, PlanError, Scheduler, build_plan
+from ..tasks.scheduler import (
+    TOOL_WORKERS,
+    WORKERS,
+    AgentContext,
+    PlanError,
+    Scheduler,
+    Step,
+    WorkerRegistry,
+    build_plan,
+)
+from ..tools import ToolBelt, ToolRequest, ToolUnavailable, match_requests, parse_send_instruction
 from ..telemetry import Telemetry
 from ..types import Frame
 from ..platforms import resolve_platform
 from .prompt import build_context, system_prompt
+from .steps import STEP_CONTEXT, app_for, short_text
 from .stream_guard import StreamGuard
 
 DEICTIC = re.compile(r"\b(this|that|these|those|here|there|it)\b", re.I)
@@ -150,6 +161,10 @@ class BrainConfig:
     # Run journal (tasks.recovery.RunJournal). Plan steps are recorded so a
     # restart can resume safe steps without replaying side effects.
     journal: Any = None
+    # Assistant toolbelt (tools.ToolBelt): web research, mail, calendar.
+    toolbelt: Any = None
+    # Async/sync approval callback for side-effecting tool calls such as send_email.
+    approve: Any = None
 
 
 # Shortcuts the system handles, not the app in front, per platform. Key names
@@ -896,22 +911,58 @@ class Brain:
         finally:
             self.gate.confirm = confirm
 
-    def _check_reply_language(self, text: str) -> None:
-        """Detect a reply in a look-alike script and tell the planner next turn.
+    async def _check_reply_language(self, text: str) -> str:
+        """Correct a look-alike script reply before it is shown or spoken.
 
-        The line is still shown to the user (never silently dropped); the
-        feedback asks the model to keep the same language as the request.
+        A wrong-script reply is rewritten with one fast model call into the
+        request's script and validated again. When the rewriter is unavailable
+        or still wrong, the original line stands and the planner gets
+        next-turn feedback asking it to keep the request's language.
         """
         lock = self.cfg.language_lock
         if lock is None or not getattr(lock, "enabled", False) or not text:
-            return
+            return text
         if lock.reply_ok(text, self.task):
-            return
+            return text
+        target = lock.rewrite_target(text, self.task)
+        if target != "en-IN":
+            try:
+                parts: list[str] = []
+                from .lang import rewrite_prompt
+
+                messages = [
+                    Message(
+                        "system",
+                        "You are a careful spoken-language rewriter. Never add facts or commentary.",
+                    ),
+                    Message("user", rewrite_prompt(text, self.task, target)),
+                ]
+                stream = self.provider.stream(messages, images=(), max_tokens=min(240, self.cfg.max_tokens))
+                try:
+                    async with asyncio.timeout(4.0):
+                        async for chunk in stream:
+                            parts.append(str(chunk))
+                            if sum(len(p) for p in parts) > 800:
+                                break
+                finally:
+                    aclose = getattr(stream, "aclose", None)
+                    if aclose:
+                        try:
+                            await aclose()
+                        except Exception:
+                            pass
+                candidate = "".join(parts).strip().strip('"').strip()
+                if candidate and lock.reply_ok(candidate, self.task):
+                    self._log("reply_language_rewritten", target=target)
+                    return candidate
+            except Exception as exc:
+                self._log("reply_language_rewrite_failed", target=target, error=error_text(exc, limit=160))
         name = getattr(self.cfg, "language", "") or "the user's language"
         self.feedback.append(
             f"Reply language: the user asked in {name} but you wrote in a different script. "
             f"Write say and answer lines in {name} from now on."
         )
+        return text
 
     async def _dispatch(
         self,
@@ -980,13 +1031,15 @@ class Brain:
         if cmd.verb == "task":
             self._task_cmd(cmd)
         elif cmd.verb == "say":
-            self.print(f'say: "{cmd.args["text"]}"')
-            self.said.append(cmd.args["text"])
-            self._check_reply_language(cmd.args["text"])
+            text = await self._check_reply_language(cmd.args["text"])
+            cmd.args["text"] = text
+            self.print(f'say: "{text}"')
+            self.said.append(text)
         elif cmd.verb in ("answer", "el_answer"):
-            self.print(f"answer: {len(cmd.args['text'])} chars")
-            self.said.append(cmd.args["text"])
-            self._check_reply_language(cmd.args["text"])
+            text = await self._check_reply_language(cmd.args["text"])
+            cmd.args["text"] = text
+            self.print(f"answer: {len(text)} chars")
+            self.said.append(text)
         elif cmd.verb == "inspect":
             self._inspect(cmd, frame)
         elif cmd.verb == "done":
@@ -1801,6 +1854,76 @@ class Brain:
         self._log("reminder_added", id=reminder.id, due_at=reminder.due_at, repeat=reminder.repeat)
         self._finish_timing(timing)
 
+    async def _tool_step(self, step: Step, context: AgentContext) -> str:
+        """Run a research/mail/calendar worker through the toolbelt."""
+        belt = self.cfg.toolbelt
+        if not isinstance(belt, ToolBelt):
+            raise PlanError(f"step {step.id}: tools are not available in this session")
+        text = context.render(step.instruction, step) if step.instruction else context.render(step.line, step) if step.line else ""
+        text = text.strip()
+        try:
+            if step.worker == "research":
+                requests = match_requests(text, default_location=belt.settings.weather_location)
+                if requests:
+                    parts = [await belt.execute_request(req, strict=True) for req in requests]
+                    return "\n\n".join(parts)
+                if re.match(r"^https?://\S+$", text):
+                    return await belt.execute_request(ToolRequest("read", query=text), strict=True)
+                if not text:
+                    raise ToolUnavailable("a research step needs an instruction")
+                return await belt.execute_request(ToolRequest("search", query=text), strict=True)
+            if step.worker == "calendar":
+                period = "this-week"
+                if re.search(r"\btomorrow\b", text, re.I):
+                    period = "tomorrow"
+                elif re.search(r"\bnext\s+week\b", text, re.I):
+                    period = "next-week"
+                elif re.search(r"\btoday\b", text, re.I):
+                    period = "today"
+                elif not text:
+                    period = "today"
+                return await belt.execute_request(ToolRequest("calendar", query=period, period=period), strict=True)
+            if step.worker == "mail":
+                if re.match(r"^(?:send|email|mail)\b", text, re.I):
+                    parsed = parse_send_instruction(text)
+                    if not parsed:
+                        raise ToolUnavailable(
+                            "to send email write: send email to name@example.com subject ... body ..."
+                        )
+                    summary = (
+                        f"send email to {', '.join(parsed['to'])} with subject "
+                        f"“{parsed['subject']}”: {parsed['body'][:160]}"
+                    )
+                    approve = self.cfg.approve
+                    approved = False
+                    if approve is not None:
+                        verdict = approve(summary)
+                        if hasattr(verdict, "__await__"):
+                            verdict = await verdict
+                        approved = verdict is True
+                    if not approved:
+                        raise PlanError(f"step {step.id}: sending email was not approved")
+                    result = await belt.send_email(
+                        parsed["to"], parsed["subject"], parsed["body"], approved=True
+                    )
+                    accepted = result.get("accepted") or []
+                    refused = result.get("refused") or []
+                    if not accepted:
+                        raise ToolUnavailable(
+                            "the mail server did not accept the message"
+                            + (f" (refused: {', '.join(refused)})" if refused else "")
+                        )
+                    message = f"Email sent to {', '.join(accepted)} with subject “{parsed['subject']}”."
+                    if refused:
+                        message += f" Refused: {', '.join(refused)}."
+                    return message
+                match = re.search(r"\b(\d{1,2})\b", text)
+                count = max(1, min(int(match.group(1)), 20)) if match else 5
+                return await belt.execute_request(ToolRequest("email", query="latest", count=count), strict=True)
+        except ToolUnavailable as exc:
+            raise PlanError(f"step {step.id}: {exc}") from exc
+        raise PlanError(f"step {step.id}: unknown tool worker {step.worker!r}")
+
     async def _run_plan(self, cmd: Command, frame: Frame, timing: ActionTiming) -> None:
         """Run a typed dependency graph through the scheduler.
 
@@ -1825,14 +1948,86 @@ class Brain:
         run_id = journal.new_run() if journal is not None else ""
         journalled: set[str] = set()
 
-        async def execute(step, context):
+        context = AgentContext(task=self.task)
+
+        def synthesis_text(step: Step) -> str:
+            inputs = context.inputs_for(step)
+            source = inputs or {k: v for k, v in context.results.items() if k != step.id}
+            parts = [f"{k}: {v}" for k, v in source.items() if v not in (None, "")]
+            return "; ".join(parts) or "completed"
+
+        sink = self.executor if hasattr(self.executor, "begin_plan_step") else None
+        parallel = len(steps) > 1
+
+        async def begin_step(step: Step, *, cmd=None, label="", verb="", line="", app=""):
+            if sink is None:
+                return None
+            lane = step.worker or step.role or step.action or "agent"
+            return await sink.begin_plan_step(
+                cmd,
+                label=label,
+                verb=verb,
+                line=line,
+                step_id=step.id,
+                worker=step.worker or step.role or "agent",
+                lane=lane,
+                parallel=parallel,
+                app=app or step.target or "",
+                run_id=run_id,
+            )
+
+        async def finish_step(event, started: float, cmd_id="", status=DONE, error=""):
+            if sink is None:
+                return
+            elapsed = (time.monotonic() - started) * 1000.0
+            await sink.finish_plan_step(
+                event,
+                cmd_id=cmd_id,
+                status="failed" if status != DONE else "done",
+                duration_ms=elapsed,
+                error=error,
+            )
+
+        async def run_worker(step, context):
             nonlocal counter
             if self._stopping():
                 cancel.set()
                 raise asyncio.CancelledError()
-            line = step.line
+            if step.worker in TOOL_WORKERS:
+                rendered = (
+                    context.render(step.instruction, step)
+                    if step.instruction
+                    else context.render(step.line, step)
+                    if step.line
+                    else ""
+                )
+                if journal is not None and step.id not in journalled:
+                    journalled.add(step.id)
+                    journal.start(run_id, step.id, step.action, rendered[:200])
+                started = time.monotonic()
+                label = f"{step.worker.title()}: {short_text(rendered, 44)}" if rendered else step.worker.title()
+                ui_event = await begin_step(step, label=label, verb=step.worker, line=rendered)
+                status, error = DONE, ""
+                try:
+                    return await self._tool_step(step, context)
+                except BaseException as exc:
+                    status = FAILED
+                    error = str(exc) or "interrupted"
+                    raise
+                finally:
+                    if journal is not None:
+                        journal.finish(run_id, step.id, status, error, action=step.action, line=rendered[:200])
+                    await finish_step(ui_event, started, status=status, error=error)
+            line = context.render(step.line, step) if step.line else ""
+            instruction = context.render(step.instruction, step) if step.instruction else ""
             if not line:
-                raise PlanError(f"step {step.id}: no command line")
+                if step.worker == "reporter" or step.role == "reporter" or step.action in ("say", "report", "synthesize"):
+                    text = instruction or synthesis_text(step)
+                    line = f"say {quote(text)}"
+                elif instruction:
+                    line = instruction
+            if not line:
+                raise PlanError(f"step {step.id}: no command line or instruction")
             table = self.elements.for_frame(frame.width, frame.height) if self.elements else None
             sub = parse_line(line, width=frame.width, height=frame.height, elements=table)
             if not isinstance(sub, Command):
@@ -1847,6 +2042,13 @@ class Brain:
             t = self.clock.now()
             sub_timing = ActionTiming(1, counter, sub.raw, frame.t, t, t, t, t)
             status, error = DONE, ""
+            said_before = len(self.said)
+            started = time.monotonic()
+            ui_event = await begin_step(
+                step, cmd=sub, line=sub.raw, app=step.target or app_for(sub)
+            )
+            token = STEP_CONTEXT.set({"run_id": run_id, "step_id": step.id})
+            cmd_id = ""
             try:
                 await self._dispatch(sub, sub_timing, frame)
                 if cancel.is_set():
@@ -1856,17 +2058,26 @@ class Brain:
                     status = FAILED
                     raise PlanError(f"step {step.id}: {error}")
             except BaseException:
-                if journal is not None and status == DONE:
+                if status == DONE:
                     status = FAILED
                     error = "interrupted"
                 raise
             finally:
+                ctx = STEP_CONTEXT.get() or {}
+                cmd_id = ctx.get("cmd_id") or sub_timing.extra.get("cmd_id") or ""
+                STEP_CONTEXT.reset(token)
                 if journal is not None:
                     journal.finish(run_id, step.id, status, error, action=step.action, line=line)
+                await finish_step(ui_event, started, cmd_id=cmd_id, status=status, error=error)
+            if len(self.said) > said_before:
+                return self.said[-1]
             return sub.as_written
 
+        workers = WorkerRegistry(context, default=run_worker)
+        for worker_name in WORKERS:
+            workers.register(worker_name, run_worker)
         scheduler = Scheduler(concurrency=4, retries=1, timeout_s=self.cfg.max_seconds)
-        report = await scheduler.run(steps, execute, cancel=cancel, context=AgentContext(task=self.task))
+        report = await scheduler.run(steps, workers, cancel=cancel, context=context)
         skipped = [r for r in report.results.values() if r.skipped]
         failed = [r for r in report.results.values() if not r.ok and not r.skipped]
         summary = f"{len(steps)} step(s): {len(report.results) - len(skipped) - len(failed)} ok"

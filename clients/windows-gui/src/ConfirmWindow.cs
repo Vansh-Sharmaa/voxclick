@@ -74,6 +74,10 @@ public sealed partial class ConfirmWindow : Window
         body.Children.Add(UiKit.Text("Permission needed", UiTextStyle.Caption));
         body.Children.Add(UiKit.Text("VoxClick wants to:", UiTextStyle.BodyStrong));
         body.Children.Add(UiKit.Text(summary, UiTextStyle.Section, wrap: true));
+        body.Children.Add(UiKit.Text(
+            "Say yes or no, or use a button. Silence cancels it.",
+            UiTextStyle.Caption,
+            wrap: true));
 
         var layout = new Grid
         {
@@ -116,7 +120,7 @@ public sealed partial class ConfirmWindow : Window
     {
         if (_remaining <= 0)
         {
-            _countdownText.Text = "Deny to stop it.";
+            _countdownText.Text = "No answer cancels it.";
             return;
         }
 
@@ -143,7 +147,7 @@ public sealed partial class ConfirmWindow : Window
         _timer.Start();
     }
 
-    private string CountdownText() => $"Denying in {Math.Ceiling(_remaining):0} seconds.";
+    private string CountdownText() => $"Cancelling in {Math.Ceiling(_remaining):0} seconds — say yes to allow.";
 
     private void Answer(bool accept, bool close)
     {

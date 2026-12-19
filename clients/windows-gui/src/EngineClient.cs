@@ -197,6 +197,8 @@ public sealed class EngineClient : IDisposable
 
     public bool SendTaskFinish(string taskId) => SendTaskAction("task.finish", taskId);
 
+    public bool SendTaskCancel(string taskId) => SendTaskAction("task.cancel", taskId);
+
     public bool SendDrawEvent(JsonElement data) => SendData("draw.event", data);
 
     public bool SendMemorySet(JsonElement data) => SendData("memory.set", data);

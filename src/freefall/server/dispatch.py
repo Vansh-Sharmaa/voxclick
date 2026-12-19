@@ -11,7 +11,7 @@ from .. import draw
 from ..act.quartz import DryRunBackend
 from ..act.executor import Executor, ExecResult
 from ..brain.loop import STOPPED_BEFORE_SEND, Brain
-from ..brain.steps import StepFeed
+from ..brain.steps import STEP_CONTEXT, StepFeed
 from ..clock import ActionTiming
 from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, describe_command, parse_line
 from ..elements import _clean_text
@@ -147,15 +147,23 @@ class WireGate(SafetyGate):
             else (verdict.reason if verdict.reason.startswith("the focused element") else "")
         )
         what = f"{cmd.raw} ({target})" if target else describe_command(cmd)
-        approved = await s.request(
-            key,
-            "confirm.request",
-            60,
-            confirm_id=key,
-            cmd_id=s.cmd_id,
-            summary=what + (" (held: " + ", ".join(sorted(self.held)) + ")" if self.held else ""),
-            countdown_s=60,
-        )
+        s.active_confirm = {"id": key, "summary": what}
+        try:
+            await s.emit("say", text=f"Approve {what}? Say yes or no.")
+            approved = await s.request(
+                key,
+                "confirm.request",
+                60,
+                confirm_id=key,
+                cmd_id=s.cmd_id,
+                summary=what + (" (held: " + ", ".join(sorted(self.held)) + ")" if self.held else ""),
+                countdown_s=60,
+            )
+        finally:
+            if isinstance(getattr(s, "active_confirm", None), dict) and s.active_confirm.get("id") == key:
+                s.active_confirm = None
+        if approved is None:
+            await s.emit("say", text="No answer; cancelled.")
         await s.label("Working")
         return approved is True
 
@@ -232,7 +240,36 @@ class WireSink(Executor):
     async def _emit_step(self, cmd):
         """Publish one labelled step; never let a feed failure break a task."""
         try:
+            context = STEP_CONTEXT.get()
+            if context is not None:
+                # A plan worker owns this step's running/done lifecycle.
+                context["cmd_id"] = self.s.cmd_id
+                return
             step = self.steps.add(cmd, self.s.cmd_id)
+            await self.s.emit("step", **step.as_dict())
+        except Exception:
+            pass
+
+    async def begin_plan_step(self, cmd=None, *, label="", verb="", line="", **meta):
+        """Emit a running plan step before its command is posted."""
+        try:
+            if cmd is not None:
+                step = self.steps.start(cmd, 0, **meta)
+            else:
+                step = self.steps.start_label(label, verb, line, **meta)
+            await self.s.emit("step", **step.as_dict())
+            return step
+        except Exception:
+            return None
+
+    async def finish_plan_step(self, step, *, cmd_id=0, status="done", duration_ms=None, error=""):
+        """Finish a plan step with its timing, id and outcome."""
+        if step is None:
+            return
+        try:
+            self.steps.update(
+                step, cmd_id=cmd_id, status=status, duration_ms=duration_ms, error=error or ""
+            )
             await self.s.emit("step", **step.as_dict())
         except Exception:
             pass
@@ -480,7 +517,7 @@ class SessionBrain(Brain):
                 # takes the overlay back instead of leaving it on that target.
                 with suppress(Exception):
                     await s.emit("computer.safety.finished", cmd_id=cmd_id, withdrawn=True)
-        timing.extra["cmd_id"] = s.cmd_id
+        timing.extra["cmd_id"] = cmd_id
         await self.report(timing)
         if timing.extra.get("repeat_skipped") or timing.extra.get("skipped"):
             # The repeat guard skipped it, or a stop landed while it was gated

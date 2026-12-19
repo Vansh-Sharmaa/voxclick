@@ -536,6 +536,8 @@ fn the_gui_drives_tasks_state_and_the_rest_without_the_engine_reshaping_it() {
     assert_eq!(r.brain.expect("task.activate"), json!({"task_id": 7}));
     r.send(r#"{"type":"task.finish","task_id":"t_2"}"#);
     assert_eq!(r.brain.expect("task.finish"), json!({"task_id": "t_2"}));
+    r.send(r#"{"type":"task.cancel","task_id":9}"#);
+    assert_eq!(r.brain.expect("task.cancel"), json!({"task_id": 9}));
     let draw = json!({"kind": "dismissed", "ids": ["d1"], "by": "user"});
     r.send(&json!({"type": "draw.event", "data": draw}).to_string());
     assert_eq!(r.brain.expect("draw.event"), draw);

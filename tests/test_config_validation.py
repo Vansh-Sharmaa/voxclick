@@ -79,3 +79,22 @@ def test_valid_values_still_load(tmp_path):
         False,
         ["com.apple.Safari"],
     )
+
+
+def test_serve_flags_turn_off_brain_wake_gate_and_plans(tmp_path):
+    from freefall.cli import _config_from_args, build_parser
+
+    path = write(tmp_path, "")
+    args = build_parser().parse_args(
+        ["serve", "--config", str(path), "--no-plans", "--no-wake-word"]
+    )
+    cfg = _config_from_args(args)
+    assert cfg.plans is False
+    assert cfg.wake_word == ""
+
+    args = build_parser().parse_args(
+        ["serve", "--config", str(path), "--plans", "--wake-word", "hey vox"]
+    )
+    cfg = _config_from_args(args)
+    assert cfg.plans is True
+    assert cfg.wake_word == "hey vox"

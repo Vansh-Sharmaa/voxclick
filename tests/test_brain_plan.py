@@ -92,3 +92,40 @@ def test_plan_refuses_a_dependency_cycle():
 def test_prompt_hint_is_opt_in():
     assert "Typed plans" not in system_prompt()
     assert "Typed plans" in system_prompt(plans=True)
+
+
+def test_worker_roles_and_instruction_render_dependency_results():
+    steps = [
+        {"id": "find", "action": "say", "line": 'say "top trending repo"', "worker": "browser"},
+        {
+            "id": "tell",
+            "action": "say",
+            "worker": "reporter",
+            "depends_on": ["find"],
+            "instruction": "Tell me: {find}",
+        },
+    ]
+    brain, backend = make("plan " + json.dumps(steps) + '\ndone "ok"\n')
+    result = asyncio.run(brain.run("find the top repo and tell me"))
+    assert result.status == "done"
+    assert "top trending repo" in brain.said
+    assert "Tell me: top trending repo" in brain.said
+
+
+def test_reporter_without_instruction_summarizes_only_completed_steps():
+    steps = [
+        {"id": "ok", "action": "say", "line": 'say "found it"', "worker": "desktop"},
+        {"id": "bad", "action": "open", "line": "not a command", "worker": "desktop"},
+        {"id": "report", "action": "say", "worker": "reporter", "depends_on": ["ok", "bad"]},
+    ]
+    brain, backend = make("plan " + json.dumps(steps) + '\ndone "ok"\n')
+    asyncio.run(brain.run("run two things"))
+    # The reporter depends on failed `bad`, so it is skipped and never invents
+    # a result for it.
+    assert not any("bad" in s for s in brain.said)
+
+
+def test_prompt_documents_worker_instruction_and_placeholders():
+    prompt = system_prompt(plans=True)
+    assert "worker" in prompt and "instruction" in prompt and "{id}" in prompt
+    assert "completed results" in prompt

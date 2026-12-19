@@ -109,3 +109,102 @@ def test_brain_journals_plan_steps(tmp_path):
     assert len(records) == 4  # start + finish per step
     assert all(r.status in (STARTED, DONE) for r in records)
     assert journal.recover(journal.run_ids()[0]).needs_attention is False
+
+
+def test_claim_recovery_resumes_safe_once_and_marks_side_effects_abandoned(tmp_path):
+    from freefall.tasks.recovery import ABANDONED
+
+    journal = RunJournal(tmp_path / "recovery.jsonl")
+    journal.start("r1", "a", "inspect", "inspect 1 2 3 4")
+    journal.start("r1", "b", "click", "click 10 10")
+    journal.start("r1", "c", "say", 'say "done"')
+    journal.finish("r1", "c", DONE, action="say", line='say "done"')
+
+    claimed = journal.claim_recovery()
+    assert len(claimed) == 1
+    assert [r.step_id for r in claimed[0].resume] == ["a"]
+    assert [r.step_id for r in claimed[0].abandoned] == ["b"]
+    assert [r.step_id for r in claimed[0].completed] == ["c"]
+
+    # A crash before replay finishes must not replay the safe step a second time:
+    # its RESUMED marker now reads as abandoned, never as resumable.
+    second = journal.recover("r1")
+    assert second.resume == []
+    assert [r.step_id for r in second.abandoned] == ["a"]
+    records = journal.records("r1")
+    assert any(r.step_id == "b" and r.status == ABANDONED for r in records)
+    assert any(r.step_id == "a" and r.status == "resume" for r in records)
+
+    # Running replay to completion marks the safe step done; nothing is left.
+    journal.finish("r1", "a", DONE, action="inspect", line="inspect 1 2 3 4")
+    fresh = RunJournal(tmp_path / "recovery.jsonl")
+    assert fresh.pending_reports() == []
+
+
+def test_session_boot_surfaces_recovery_card_and_resumes_safe_once(tmp_path):
+    import json
+    from collections import deque
+
+    from freefall.config import Config
+    from freefall.server.session import Session
+    from freefall.types import Frame
+
+    journal = RunJournal(tmp_path / "runs" / "recovery.jsonl")
+    journal.start("r1", "a", "inspect", "inspect 10 10 20 20")
+    journal.start("r1", "b", "click", "click 30 30")
+
+    class WS:
+        def __init__(self):
+            self.events = []
+            self.session = None
+
+        async def send(self, raw):
+            event = json.loads(raw)
+            self.events.append(event)
+            if event["type"] == "computer.commands" and self.session is not None:
+                for cmd in event["data"]["cmds"]:
+                    self.session.resolve(cmd["cmd_id"], {"ok": True, "at": 1.0})
+
+    def make_session():
+        cfg = Config(
+            provider="fake",
+            decider="fake",
+            stt="fake",
+            data_dir=str(tmp_path / "data"),
+            runs_dir=str(tmp_path / "runs"),
+        )
+        ws = WS()
+        s = Session(cfg, ws)
+        ws.session = s
+        s.ring.push(Frame(b"\xff\xd8jpeg", 1280, 720, 0.0))
+        return s, ws
+
+    async def run():
+        s, ws = make_session()
+        await s.create({"modes": ["dry-run", "background"], "mode": "dry-run"})
+        assert s.recovery_tasks
+        await asyncio.wait_for(asyncio.gather(*list(s.recovery_tasks)), 5)
+        await s.close()
+
+        cards = [e for e in ws.events if e["type"] == "recovery.card"]
+        assert len(cards) == 1
+        card = cards[0]["data"]
+        assert card["run_id"] == "r1"
+        assert card["auto_resumed"] is True
+        assert [x["step_id"] for x in card["resume"]] == ["a"]
+        assert [x["step_id"] for x in card["abandoned"]] == ["b"]
+        sent = [c["line"] for e in ws.events if e["type"] == "computer.commands" for c in e["data"]["cmds"]]
+        assert sent == ["inspect 10 10 20 20"]  # the click side effect never replayed
+
+        saved = RunJournal(tmp_path / "runs" / "recovery.jsonl")
+        latest_a = [r for r in saved.records("r1") if r.step_id == "a"][-1]
+        assert latest_a.status == DONE
+
+        again, ws2 = make_session()
+        await again.create({"modes": ["dry-run", "background"], "mode": "dry-run"})
+        assert not again.recovery_tasks
+        await again.close()
+        assert not [e for e in ws2.events if e["type"] == "recovery.card"]
+        assert not [e for e in ws2.events if e["type"] == "computer.commands"]
+
+    asyncio.run(run())

@@ -96,6 +96,34 @@ def reply_ok(reply: str, instruction: str, allowed_scripts: list[str]) -> bool:
     return shown == asked
 
 
+def rewrite_target(reply: str, instruction: str, allowed_scripts: list[str]) -> str:
+    """The script a wrong-script reply should be rewritten into.
+
+    A non-Latin request pins the reply to that request's script; otherwise the
+    user's primary configured script. The answer is only a hint for the
+    rewriter, validated again with :func:`reply_ok` afterwards.
+    """
+    asked = detect(instruction)
+    if asked != "en-IN":
+        return asked
+    for code in allowed_scripts:
+        if code != "en-IN":
+            return code
+    return "en-IN"
+
+
+def rewrite_prompt(reply: str, instruction: str, target: str) -> str:
+    """Prompt for the fast reply-language rewriter (one short spoken reply)."""
+    return (
+        f"Rewrite the assistant reply so it is written in the {target} script/language, "
+        "matching the user's request. Keep the same meaning, keep it short and natural "
+        "for speech, and output only the rewritten reply text with no quotes, notes or "
+        "extra lines.\n\n"
+        f"User request:\n{instruction}\n\n"
+        f"Reply to rewrite:\n{reply}"
+    )
+
+
 @dataclass
 class LanguageLock:
     """Configured guard; construct from a Config and pass to the voice pipeline."""
@@ -119,3 +147,6 @@ class LanguageLock:
 
     def reply_ok(self, reply: str, instruction: str) -> bool:
         return not self.enabled or reply_ok(reply, instruction, self.scripts)
+
+    def rewrite_target(self, reply: str, instruction: str) -> str:
+        return rewrite_target(reply, instruction, self.scripts)

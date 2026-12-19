@@ -198,7 +198,7 @@ impl<T: Transport> Engine<T> {
             "confirm.reply" => self.confirm_reply(&msg),
             "live.start" | "live.stop" => self.live_command(&kind, &msg),
             "state" => self.state(&msg),
-            "task.activate" | "task.dismiss" | "task.finish" => self.task(&kind, &msg),
+            "task.activate" | "task.dismiss" | "task.finish" | "task.cancel" => self.task(&kind, &msg),
             "draw.event" | "memory.set" | "routines.set" => self.passthrough(&kind, &msg),
             "answer.insert" => self.answer_insert(&msg),
             "shutdown" => {
@@ -453,6 +453,7 @@ impl<T: Transport> Engine<T> {
         let event = match kind {
             "task.activate" => ev::TASK_ACTIVATE,
             "task.dismiss" => ev::TASK_DISMISS,
+            "task.cancel" => ev::TASK_CANCEL,
             _ => ev::TASK_FINISH,
         };
         self.with_client(kind, |c| c.send_event(event, &json!({"task_id": task_id})));
@@ -575,6 +576,8 @@ impl<T: Transport> Engine<T> {
             ev::INK_DRAW => self.emit(json!({"type": "ink", "data": data})),
             // Labelled steps for the GUI's live activity feed.
             ev::STEP => self.emit(json!({"type": "step", "data": data})),
+            // Restart recovery card shown once on boot when a run was unfinished.
+            ev::RECOVERY_CARD => self.emit(json!({"type": "recovery", "data": data})),
             ev::SAY => {
                 let said = text(&data, "text");
                 if !said.is_empty() {

@@ -42,6 +42,7 @@ public sealed partial class CommandBoxWindow : Window
     private StackPanel _liveSteps = null!;
     private StackPanel _contextHost = null!;
     private TextBlock _modeHint = null!;
+    private TextBlock _activityHint = null!;
     private Button _approvalChip = null!;
     private Ellipse _connectionDot = null!;
     private readonly Dictionary<InputMode, Button> _modeButtons = new();
@@ -314,6 +315,7 @@ public sealed partial class CommandBoxWindow : Window
         timelineHeader.Children.Add(UiKit.Text("Activity", UiTextStyle.CardTitle));
         var activityHint = UiKit.Text("Recent and running", UiTextStyle.Caption);
         activityHint.VerticalAlignment = VerticalAlignment.Center;
+        _activityHint = activityHint;
         Grid.SetColumn(activityHint, 1);
         timelineHeader.Children.Add(activityHint);
         Grid.SetRow(timelineHeader, 0);
@@ -709,11 +711,21 @@ public sealed partial class CommandBoxWindow : Window
             return;
         }
 
-        foreach (var task in _state.Tasks.Take(5))
+        var running = _state.Tasks.Count(IsTaskRunning);
+        _activityHint.Text = running > 0 ? $"{running} running" : "Recent and running";
+
+        var ordered = _state.Tasks
+            .OrderByDescending(IsTaskRunning)
+            .ThenByDescending(t => t.Started)
+            .Take(5);
+        foreach (var task in ordered)
         {
             _recentTasks.Children.Add(BuildTaskRow(task));
         }
     }
+
+    private static bool IsTaskRunning(TaskRecord task) =>
+        task.State is "active" or "running" or "queued";
 
     private static string StateLabel(string? state)
     {
@@ -724,7 +736,8 @@ public sealed partial class CommandBoxWindow : Window
 
     private FrameworkElement BuildTaskRow(TaskRecord task)
     {
-        var active = string.Equals(task.State, "active", StringComparison.OrdinalIgnoreCase);
+        var running = IsTaskRunning(task);
+        var active = running || string.Equals(task.State, "active", StringComparison.OrdinalIgnoreCase);
         var dot = new Ellipse
         {
             Width = 7,
@@ -735,7 +748,8 @@ public sealed partial class CommandBoxWindow : Window
 
         var title = UiKit.Text(task.Title, active ? UiTextStyle.BodyStrong : UiTextStyle.Body);
         title.TextTrimming = TextTrimming.CharacterEllipsis;
-        var meta = UiKit.Text($"{StateLabel(task.State)} · {task.Mode} · {task.Duration:F0}s", UiTextStyle.Caption);
+        var prefix = task.Background ? "Background · " : "";
+        var meta = UiKit.Text($"{prefix}{StateLabel(task.State)} · {task.Mode} · {task.Duration:F0}s", UiTextStyle.Caption);
         var texts = new StackPanel
         {
             Spacing = 2,
@@ -774,7 +788,26 @@ public sealed partial class CommandBoxWindow : Window
             "AppBorderStrongBrush", "AppBorderStrongBrush",
             backgroundDisabled: "AppSurfaceBrush");
         button.Click += (_, _) => UsePrompt(task.Title);
-        return button;
+        if (!running) return button;
+
+        var row = new Grid
+        {
+            ColumnSpacing = 6,
+            ColumnDefinitions =
+            {
+                new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) },
+                new ColumnDefinition { Width = GridLength.Auto },
+            },
+        };
+        Grid.SetColumn(button, 0);
+        row.Children.Add(button);
+
+        var cancel = SettingsUi.SmallButton("Cancel", null, AppIconKind.Close);
+        cancel.VerticalAlignment = VerticalAlignment.Center;
+        cancel.Click += (_, _) => _state.CancelTask(task.Id);
+        Grid.SetColumn(cancel, 1);
+        row.Children.Add(cancel);
+        return row;
     }
 
     private FrameworkElement BuildEmptyState()

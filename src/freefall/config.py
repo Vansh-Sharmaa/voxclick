@@ -84,7 +84,8 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         "risk_fast_path",
         "confirmations",
         "approval_mode",
-        # Opting into typed plans changes what the planner is asked to emit.
+        # Typed plans change what the planner is asked to emit; a cloned
+        # repo may not flip this setting either way.
         "plans",
         "pointer",
         "dexter_url",
@@ -257,7 +258,7 @@ class Config:
     voice_profile: str = ""
     # Typed dependency graphs from the planner (Phase B). Off by default;
     # a working-directory config may not switch it on.
-    plans: bool = False
+    plans: bool = True
     partial_every_s: float = 1.0
     # Start transcribing in the pause before push to talk is released (or the
     # VAD closes an utterance), so the transcript is ready sooner

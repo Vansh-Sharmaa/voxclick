@@ -46,6 +46,9 @@ def _config_from_args(args) -> Config:
         "language": getattr(args, "language", None),
         "voice_profile": getattr(args, "voice_profile", None),
         "plans": getattr(args, "plans", None),
+        "wake_word": (
+            "" if getattr(args, "no_wake_word", False) else getattr(args, "wake_word", None)
+        ),
         "runs_dir": getattr(args, "runs_dir", None),
         "pointer": getattr(args, "pointer", None),
         "approval_mode": getattr(args, "approval", None),
@@ -1431,9 +1434,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     r.add_argument(
         "--plans",
-        action="store_true",
+        action=argparse.BooleanOptionalAction,
         default=None,
-        help="let the planner emit typed dependency graphs for compound requests (Phase B)",
+        help="let the planner emit typed dependency graphs with worker roles for compound requests (default: on)",
     )
     mode = r.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true", default=True, help="print commands, inject nothing (default)")
@@ -1526,9 +1529,18 @@ def build_parser() -> argparse.ArgumentParser:
     )
     serve.add_argument(
         "--plans",
-        action="store_true",
+        action=argparse.BooleanOptionalAction,
         default=None,
-        help="let the planner emit typed dependency graphs for compound requests (Phase B)",
+        help="let the planner emit typed dependency graphs with worker roles for compound requests (default: on)",
+    )
+    serve.add_argument(
+        "--wake-word",
+        help="spoken wake phrase alias list; empty disables the brain gate (default from config)",
+    )
+    serve.add_argument(
+        "--no-wake-word",
+        action="store_true",
+        help="disable the brain wake-word gate (the client listener owns wake)",
     )
     serve.add_argument("--runs-dir", help="write a JSONL timing log per app session here (local only)")
     serve.add_argument("--pointer", help="pointer lane for `point` lines: dexter or dexter:ws://host:port/ws")
@@ -1561,6 +1573,14 @@ def build_parser() -> argparse.ArgumentParser:
     wr.add_argument("--arg", default="", help="value for {{arg}} in the workflow")
     wr.add_argument("--json", action="store_true", help="machine-readable output")
     wf.set_defaults(func=cmd_workflow)
+    sc = sub.add_parser("shortcuts", help="learned whole-sentence shortcuts: list or delete one")
+    sc.add_argument("--config", help="TOML config path")
+    ssub = sc.add_subparsers(dest="action", required=True)
+    sl = ssub.add_parser("list", help="show learned shortcuts")
+    sl.add_argument("--json", action="store_true", help="machine-readable output")
+    sd = ssub.add_parser("delete", help="delete a learned shortcut by sentence or template")
+    sd.add_argument("template")
+    sc.set_defaults(func=cmd_shortcuts)
     dc = sub.add_parser("dictate", help="dictation mode: transcribe audio or text, apply vocabulary, paste at the cursor")
     dc.add_argument("text", nargs="?", help="text to normalize and store (no audio)")
     dc.add_argument("--config", help="TOML config path")
@@ -1618,16 +1638,26 @@ def build_parser() -> argparse.ArgumentParser:
     nsub.add_parser("clear", help="forget all notes for all apps")
     notes.set_defaults(func=cmd_notes)
 
-    remind = sub.add_parser("remind", help="reminders: list, add, remove")
+    remind = sub.add_parser("remind", help="reminders and scheduled tasks: list, add, edit, remove")
     remind.add_argument("--config", help="TOML config path")
     remind.add_argument("--json", action="store_true", help="one JSON object (Freefall.app reads it)")
     rsub = remind.add_subparsers(dest="remind_cmd")
-    rsub.add_parser("list", help="show active reminders (the default)")
+    rsub.add_parser("list", help="show active reminders and scheduled tasks (the default)")
     ra = rsub.add_parser("add", help='add a reminder: freefall remind add "buy milk" "at 18:00"')
     ra.add_argument("text")
     ra.add_argument("when")
+    ra.add_argument("--task", action="store_true", help="run the text as a task at that time")
+    ra.add_argument("--instruction", default="", help="with --task: request sent to the brain")
+    re_ = rsub.add_parser("edit", help="edit a reminder or scheduled task")
+    re_.add_argument("id", type=int)
+    re_.add_argument("--text")
+    re_.add_argument("--when", help="new time phrase, e.g. 'every weekday at 8'")
+    re_.add_argument("--instruction")
+    re_.add_argument("--kind", choices=["reminder", "task"])
     rr = rsub.add_parser("remove", help="remove a reminder by id")
     rr.add_argument("id", type=int)
+    for leaf in rsub.choices.values():
+        leaf.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="machine-readable output")
     remind.set_defaults(func=cmd_remind)
 
     recover = sub.add_parser("recover", help="restart recovery: inspect or replay safe plan steps")
@@ -1638,6 +1668,32 @@ def build_parser() -> argparse.ArgumentParser:
     rr2 = rsub2.add_parser("run", help="replay the safe steps of a run")
     rr2.add_argument("run_id")
     recover.set_defaults(func=cmd_recover)
+
+    mem = sub.add_parser("memory", help="long-term memory: list, add, search, ask, edit or delete facts")
+    mem.add_argument("--config", help="TOML config path")
+    mem.add_argument("--json", action="store_true", help="machine-readable output")
+    msub = mem.add_subparsers(dest="memory_cmd")
+    msub.add_parser("list", help="show active facts (the default)")
+    msub.add_parser("proposals", help="show facts proposed by tasks/sessions awaiting confirmation")
+    msub.add_parser("quarantine", help="show untrusted facts held back from answers")
+    ma = msub.add_parser("add", help='add a fact: freefall memory add "my dentist is Dr Rao"')
+    ma.add_argument("text")
+    ms = msub.add_parser("search", help="search memory")
+    ms.add_argument("query")
+    ma2 = msub.add_parser("ask", help="answer a question from memory with citations")
+    ma2.add_argument("query")
+    me = msub.add_parser("edit", help="replace a fact with corrected text")
+    me.add_argument("id")
+    me.add_argument("text")
+    md = msub.add_parser("delete", help="delete a fact by id")
+    md.add_argument("id")
+    mok = msub.add_parser("accept", help="accept a proposed fact")
+    mok.add_argument("id")
+    mno = msub.add_parser("reject", help="reject a proposed fact")
+    mno.add_argument("id")
+    for leaf in msub.choices.values():
+        leaf.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="machine-readable output")
+    mem.set_defaults(func=cmd_memory)
     return p
 
 
@@ -1718,33 +1774,71 @@ def cmd_recover(args) -> int:
     return 0 if result.status in ("done", "ok") else 1
 
 
+def _format_schedule_line(item, when: str) -> str:
+    kind = " [task]" if item.kind == "task" else ""
+    line = f"#{item.id}:{kind} {item.text} at {when}"
+    if item.repeat:
+        line += f" ({item.repeat})"
+    if item.last_result:
+        line += f" [last: {item.last_result}]"
+    return line
+
+
 def cmd_remind(args) -> int:
     from .schedules import ScheduleStore, format_when
 
     cfg = _config_from_args(args)
     store = ScheduleStore(Path(cfg.data_dir) / "schedules.json")
     action = getattr(args, "remind_cmd", None) or "list"
+    as_json = bool(getattr(args, "json", False))
     try:
         if action == "add":
-            reminder = store.add_phrase(args.text, args.when)
-            line = f"#{reminder.id}: {reminder.text} at {format_when(reminder.due_at)}"
-            if reminder.repeat:
-                line += f" ({reminder.repeat})"
-            print(line)
+            reminder = store.add_phrase(
+                args.text,
+                args.when,
+                kind="task" if getattr(args, "task", False) else "reminder",
+                instruction=getattr(args, "instruction", "") or (args.text if getattr(args, "task", False) else ""),
+            )
+            if as_json:
+                print(json.dumps({"ok": True, "reminder": reminder.as_dict()}))
+            else:
+                print(_format_schedule_line(reminder, format_when(reminder.due_at)))
+        elif action == "edit":
+            try:
+                reminder = store.update(
+                    args.id,
+                    text=args.text,
+                    when=args.when,
+                    instruction=args.instruction,
+                    kind=getattr(args, "kind", None),
+                )
+            except ValueError as exc:
+                print(f"error: {exc}", file=sys.stderr)
+                return 2
+            if reminder is None:
+                print(f"no reminder #{args.id}", file=sys.stderr)
+                return 1
+            if as_json:
+                print(json.dumps({"ok": True, "reminder": reminder.as_dict()}))
+            else:
+                print(_format_schedule_line(reminder, format_when(reminder.due_at)))
         elif action == "remove":
             if not store.remove(args.id):
                 print(f"no reminder #{args.id}", file=sys.stderr)
                 return 1
-            print(f"removed reminder #{args.id}")
+            if as_json:
+                print(json.dumps({"ok": True, "removed": args.id}))
+            else:
+                print(f"removed reminder #{args.id}")
         else:
             items = store.list()
+            if as_json:
+                print(json.dumps({"reminders": [item.as_dict() for item in items]}))
+                return 0
             if not items:
                 print("no reminders yet: freefall remind add \"buy milk\" \"at 18:00\"")
             for item in items:
-                line = f"#{item.id}: {item.text} at {format_when(item.due_at)}"
-                if item.repeat:
-                    line += f" ({item.repeat})"
-                print(line)
+                print(_format_schedule_line(item, format_when(item.due_at)))
             print(f"(stored in {store.path})")
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -2082,6 +2176,115 @@ def cmd_workflow(args) -> int:
     else:
         for line in lines:
             print(line)
+    return 0
+
+
+def cmd_memory(args) -> int:
+    """Long-term memory in the brain's data dir (SQLite)."""
+    from .memory import MemoryStore
+
+    cfg = _config_from_args(args)
+    store = MemoryStore(Path(cfg.data_dir) / "memory.db")
+    action = getattr(args, "memory_cmd", None) or "list"
+    try:
+        if action == "add":
+            row = store.remember(args.text, source="user", confidence=1.0)
+            if row["status"] == "quarantined":
+                print(f"error: that text was quarantined as unsafe ({row['id']})", file=sys.stderr)
+                return 1
+            payload = {"ok": True, "fact": row}
+        elif action == "search":
+            found = store.search(args.query)
+            payload = {"query": args.query, "facts": found}
+            if not args.json:
+                if not found:
+                    print("nothing found in memory")
+                for f in found:
+                    print(f"{f['id']}: {f['content']} (source: {f['source']}, score: {f.get('score', 0):.2f})")
+                return 0
+        elif action == "ask":
+            ans = store.answer(args.query)
+            payload = ans
+            if not args.json:
+                print(ans["text"])
+                return 0
+        elif action == "edit":
+            try:
+                edited = store.update(args.id, args.text, source="user")
+            except KeyError:
+                print(f"error: no fact {args.id}", file=sys.stderr)
+                return 1
+            payload = {"ok": True, "fact": edited}
+        elif action == "delete":
+            removed = store.delete(args.id)
+            payload = {"ok": removed, "id": args.id}
+            if not args.json:
+                print(f"deleted {args.id}" if removed else f"error: no fact {args.id}", file=sys.stdout if removed else sys.stderr)
+                return 0 if removed else 1
+        elif action == "accept":
+            try:
+                resolved = store.resolve_proposal(args.id, accept=True)
+            except KeyError:
+                print(f"error: no proposal {args.id}", file=sys.stderr)
+                return 1
+            payload = {"ok": True, "fact": resolved}
+        elif action == "reject":
+            try:
+                resolved = store.resolve_proposal(args.id, accept=False)
+            except KeyError:
+                print(f"error: no proposal {args.id}", file=sys.stderr)
+                return 1
+            payload = {"ok": True, "fact": resolved}
+        else:
+            if action == "proposals":
+                items = store.proposals()
+            elif action == "quarantine":
+                items = store.quarantined()
+            else:
+                items = store.list_facts("active")
+            payload = {"facts": items}
+            if not args.json:
+                if not items:
+                    print("no facts in memory yet" if action == "list" else f"no {action} facts")
+                for f in items:
+                    extra = f" ({f['fact_key']})" if f.get("fact_key") else ""
+                    print(f"{f['id']}: {f['content']}{extra} [source: {f['source']}]")
+                return 0
+        if args.json:
+            print(json.dumps(payload, indent=1))
+        else:
+            fact = payload.get("fact")
+            if fact:
+                print(f"{fact['id']}: {fact['content']} [{fact['status']}]")
+            elif action == "add":
+                print(f"remembered: {args.text}")
+        return 0
+    finally:
+        store.close()
+
+
+def cmd_shortcuts(args) -> int:
+    """Learned whole-sentence shortcuts in the brain's data dir."""
+    from .shortcuts import ShortcutStore
+
+    cfg = _config_from_args(args)
+    store = ShortcutStore(cfg.data_dir)
+    if args.action == "list":
+        items = store.list()
+        if args.json:
+            print(json.dumps({"shortcuts": items}, indent=1))
+        elif not items:
+            print("no shortcuts learned yet")
+        else:
+            for item in items:
+                print(f"{item['template']}  ({item['uses']} use{'s' if item['uses'] != 1 else ''})")
+                for line in item["lines"]:
+                    print(f"  {line}")
+        return 0
+    if not store.delete(args.template):
+        print(f'error: no shortcut matching "{args.template}"', file=sys.stderr)
+        return 1
+    print(f'shortcut "{args.template}" deleted')
     return 0
 
 

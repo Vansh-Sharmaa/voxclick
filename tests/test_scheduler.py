@@ -13,6 +13,7 @@ from freefall.tasks.scheduler import (
     RoleAgents,
     Scheduler,
     Step,
+    WorkerRegistry,
     build_plan,
 )
 
@@ -204,3 +205,57 @@ def test_operator_steps_are_serialized():
     report = run(Scheduler(concurrency=4).run(plan, execute))
     assert report.ok
     assert peak == 1
+
+
+def test_step_worker_maps_role_and_keeps_instruction():
+    step = Step.from_dict(
+        {"id": "b", "action": "say", "worker": "reporter", "instruction": "found {a}", "depends_on": ["a"]}
+    )
+    assert step.worker == "reporter" and step.role == "reporter"
+    assert step.instruction == "found {a}"
+    assert Step.from_dict({"id": "x", "action": "open", "worker": "desktop"}).role == "operator"
+    assert step.as_dict()["worker"] == "reporter"
+
+
+def test_scheduler_injects_dependency_outputs_and_renders_placeholders():
+    seen = {}
+
+    async def execute(step, context):
+        seen[step.id] = dict(context.inputs_for(step))
+        if step.id == "a":
+            return "top repo: freefall"
+        return context.render(step.instruction or step.line, step)
+
+    steps = [
+        {"id": "a", "action": "inspect", "worker": "browser"},
+        {"id": "b", "action": "say", "worker": "reporter", "depends_on": ["a"], "instruction": "say {a}"},
+    ]
+    report = asyncio.run(Scheduler().run(steps, execute))
+    assert report.ok
+    assert seen["b"] == {"a": "top repo: freefall"}
+    assert report.results["b"].value == "say top repo: freefall"
+    assert seen["a"] == {}
+
+
+def test_worker_registry_routes_and_shares_context():
+    calls = []
+
+    async def handler(step, context):
+        calls.append(step.worker)
+        return context.shared.get("seed")
+
+    ctx = AgentContext(task="demo")
+    ctx.shared["seed"] = "ok"
+    workers = WorkerRegistry(ctx, default=handler)
+    workers.register("reporter", handler)
+    report = asyncio.run(
+        Scheduler().run(
+            [
+                {"id": "a", "action": "say", "worker": "reporter"},
+                {"id": "b", "action": "open", "worker": "desktop"},
+            ],
+            workers,
+        )
+    )
+    assert report.ok and sorted(calls) == ["desktop", "reporter"]
+    assert all(r.value == "ok" for r in report.results.values())

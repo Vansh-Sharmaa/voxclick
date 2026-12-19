@@ -11,6 +11,7 @@ public enum EventType {
     public static let taskActivate = "task.activate"
     public static let taskDismiss = "task.dismiss"
     public static let taskFinish = "task.finish"
+    public static let taskCancel = "task.cancel"
     public static let confirmReply = "confirm.reply"
     public static let clientState = "client.state"
     public static let mediaFrameMeta = "media.frame.meta"
@@ -43,6 +44,8 @@ public enum EventType {
     public static let taskUpdated = "task.updated"
     public static let clockReport = "clock.report"
     public static let error = "error"
+    /// Boot found an unfinished run: safe steps resume once, side effects never.
+    public static let recoveryCard = "recovery.card"
 }
 
 /// `{"type", "id", "session", "ts", "data"}`.
@@ -602,6 +605,31 @@ public struct StepEvent: Codable, Equatable, Sendable {
     public var verb: String
     public var line: String
     public var cmd_id: String?
+    public var status: String?
+    public var step_id: String?
+    public var worker: String?
+    public var app: String?
+    public var lane: String?
+    public var parallel: Bool?
+    public var duration_ms: Double?
+    public var error: String?
+    public var run_id: String?
+}
+
+public struct RecoveryStep: Codable, Equatable, Sendable {
+    public var step_id: String
+    public var action: String
+    public var line: String
+    public var safe: Bool
+}
+
+public struct RecoveryCardEvent: Codable, Equatable, Sendable {
+    public var run_id: String
+    public var summary: String
+    public var auto_resumed: Bool
+    public var resume: [RecoveryStep]
+    public var abandoned: [RecoveryStep]
+    public var completed: Int
 }
 
 public struct RoutineStep: Codable, Equatable, Sendable {
@@ -636,12 +664,14 @@ public struct TaskUpdated: Codable, Equatable, Sendable {
     /// "user" when the user started it (typed, spoken, re-activated); "model"
     /// for a task the model added. Memory keeps only "user" tasks.
     public var origin: String?
-    public init(taskID: String, state: String, title: String, notes: [String]? = nil, origin: String? = nil) {
+    public var background: Bool? = nil
+    public init(taskID: String, state: String, title: String, notes: [String]? = nil, origin: String? = nil, background: Bool? = nil) {
         self.task_id = taskID
         self.state = state
         self.title = title
         self.notes = notes
         self.origin = origin
+        self.background = background
     }
 
     public var startedByUser: Bool { origin == "user" }
@@ -664,6 +694,7 @@ public struct TaskUpdated: Codable, Equatable, Sendable {
             notes = nil
         }
         origin = try? c.decode(String.self, forKey: .origin)
+        background = try? c.decode(Bool.self, forKey: .background)
         routine = try? c.decode(RoutinePlan.self, forKey: .routine)
     }
 }

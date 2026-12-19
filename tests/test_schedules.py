@@ -130,3 +130,185 @@ def test_brain_reports_an_unparseable_time(tmp_path):
     asyncio.run(brain.run("remind me"))
     assert not store.list()
     assert any("do not understand" in f for f in brain.feedback)
+
+
+# ---- S3-3: scheduled tasks v2 ----------------------------------------------
+
+
+def test_parse_weekday_and_morning_schedules():
+    from datetime import datetime
+
+    due, repeat = parse_schedule("every morning at 8", NOW)
+    assert repeat == "daily" and datetime.fromtimestamp(due).hour == 8
+    due, repeat = parse_schedule("every weekday at 8", NOW)
+    assert repeat == "weekdays" and datetime.fromtimestamp(due).weekday() < 5
+    due, repeat = parse_schedule("every monday at 9", NOW)
+    assert repeat == "weekly" and datetime.fromtimestamp(due).weekday() == 0
+    due, repeat = parse_schedule("every morning", NOW)
+    assert repeat == "daily" and datetime.fromtimestamp(due).hour == 8
+
+
+def test_store_task_kind_instruction_and_update(tmp_path):
+    store = store_at(tmp_path)
+    task = store.add("Morning mail", NOW + 10, repeat="daily", now=NOW, kind="task", instruction="summarize my emails")
+    assert task.kind == "task" and task.instruction == "summarize my emails"
+    reopened = ScheduleStore(tmp_path / "schedules.json")
+    loaded = reopened.list()[0]
+    assert loaded.kind == "task" and loaded.instruction == "summarize my emails" and loaded.repeat == "daily"
+    edited = reopened.update(task.id, text="Weekday mail", when="every weekday at 8", now=NOW)
+    assert edited.text == "Weekday mail" and edited.repeat == "weekdays"
+    assert reopened.list()[0].text == "Weekday mail"
+
+
+def test_claim_due_advances_before_return_and_never_fires_twice(tmp_path):
+    from datetime import datetime
+
+    store = store_at(tmp_path)
+    friday = datetime(2026, 12, 18, 8, 0).timestamp()
+    store.add("standup", friday, repeat="weekdays", now=friday - 60)
+    first = store.claim_due(friday + 1)
+    assert len(first) == 1 and first[0][1] is False
+    assert first[0][0].due_at == friday  # snapshot keeps the original due time
+    reopened = ScheduleStore(tmp_path / "schedules.json")
+    rolled = reopened.list()[0]
+    assert rolled.due_at == datetime(2026, 12, 21, 8, 0).timestamp()  # skips the weekend
+    assert reopened.claim_due(friday + 2) == []  # already claimed: no duplicate
+
+
+def test_claim_due_reports_missed_and_one_shot_is_done(tmp_path):
+    store = store_at(tmp_path)
+    item = store.add("stretch", NOW + 10, now=NOW)
+    missed = store.claim_due(NOW + 10 + 1000)
+    assert len(missed) == 1 and missed[0][1] is True and missed[0][0].id == item.id
+    reopened = ScheduleStore(tmp_path / "schedules.json")
+    assert reopened.list() == []
+    assert reopened.claim_due(NOW + 5000) == []
+    reopened.record_result(item.id, "done", NOW + 1001)
+
+
+def test_instant_scheduled_task_grammar_and_simple_reminders():
+    from freefall import instant
+
+    task = instant.match("every morning at 8 summarize my mail")
+    assert task is not None and task.kind == "remind" and task.task is True
+    assert task.when == "every morning at 8" and task.text == "summarize my mail"
+    weekday_task = instant.match("every weekday at eight summarize my last 5 emails")
+    assert weekday_task is not None and weekday_task.task and weekday_task.when == "every weekday at 8"
+    assert weekday_task.text == "summarize my last 5 emails"
+    reminder = instant.match("remind me every morning at 8 to stretch")
+    assert reminder is not None and reminder.kind == "remind" and reminder.task is False
+    assert reminder.when == "every morning at 8" and reminder.text == "stretch"
+    assert instant.match("remind me in the morning to stretch") is None
+
+
+class _FakeWS:
+    def __init__(self):
+        self.events = []
+
+    async def send(self, raw):
+        self.events.append(json.loads(raw))
+
+
+def _session(tmp_path, ws=None, belt=None):
+    from freefall.config import Config
+    from freefall.server.session import Session
+
+    cfg = Config(
+        provider="fake",
+        decider="fake",
+        stt="fake:search",
+        data_dir=str(tmp_path / "data"),
+        runs_dir=str(tmp_path / "runs"),
+    )
+    s = Session(cfg, ws or _FakeWS())
+    if belt is not None:
+        s.toolbelt = belt
+    return s
+
+
+def test_session_schedules_a_recurring_task_without_a_model_or_frame(tmp_path):
+    ws = _FakeWS()
+    s = _session(tmp_path, ws)
+
+    async def run():
+        await s.start("every morning at 8 summarize my mail", user=True)
+        await s.job
+        if s.reminder_task:
+            s.reminder_task.cancel()
+            try:
+                await s.reminder_task
+            except asyncio.CancelledError:
+                pass
+
+    asyncio.run(run())
+    saved = ScheduleStore(tmp_path / "data" / "schedules.json").list()
+    assert len(saved) == 1
+    assert saved[0].kind == "task" and saved[0].repeat == "daily"
+    assert saved[0].instruction == "summarize my mail"
+    says = [e["data"]["text"] for e in ws.events if e["type"] == "say"]
+    assert any("Scheduled task set" in text for text in says)
+
+
+def test_due_task_schedule_runs_itself_and_records_result(tmp_path):
+    from freefall.tools import ToolBelt, ToolSettings
+
+    async def reader(n):
+        return [{"id": "1", "from": "Dr Rao <dr@clinic.example>", "subject": "Appointment", "text": "Tomorrow at 9."}]
+
+    belt = ToolBelt(
+        ToolSettings(email_address="me@example.com", email_password="pw"),
+        email_reader=reader,
+    )
+    ws = _FakeWS()
+    s = _session(tmp_path, ws, belt)
+    s.schedules.add(
+        "Morning mail", NOW + 10, repeat="daily", now=NOW, kind="task", instruction="summarize my emails"
+    )
+
+    async def run():
+        claimed = await s._fire_due(NOW + 11)
+        assert len(claimed) == 1 and claimed[0][1] is False
+        tasks = list(s.scheduled_tasks)
+        assert tasks
+        await asyncio.gather(*tasks)
+
+    asyncio.run(run())
+    says = [e["data"]["text"] for e in ws.events if e["type"] == "say"]
+    assert any("Appointment" in text and "Dr Rao" in text for text in says)
+    reopened = ScheduleStore(tmp_path / "data" / "schedules.json").list()
+    assert reopened[0].last_result == "done"
+    assert reopened[0].due_at > NOW + 11  # rolling daily schedule advanced
+
+
+def test_missed_reminder_says_missed_and_does_not_refire_after_restart(tmp_path):
+    s = _session(tmp_path)
+    s.schedules.add("stretch", NOW + 10, now=NOW)
+
+    async def run():
+        first = await s._fire_due(NOW + 1000)
+        assert len(first) == 1 and first[0][1] is True
+        restarted = _session(tmp_path)
+        assert await restarted._fire_due(NOW + 2000) == []
+
+    asyncio.run(run())
+    says = [e["data"]["text"] for e in s.ws.events if e["type"] == "say"]
+    assert any("Missed reminder: stretch" in text for text in says)
+    assert ScheduleStore(tmp_path / "data" / "schedules.json").list() == []
+
+
+def test_missed_task_schedule_is_reported_and_not_run_late(tmp_path):
+    s = _session(tmp_path)
+    s.schedules.add(
+        "Morning mail", NOW + 10, now=NOW, kind="task", instruction="summarize my emails"
+    )
+
+    async def run():
+        claimed = await s._fire_due(NOW + 1000)
+        assert len(claimed) == 1 and claimed[0][1] is True
+        assert not s.scheduled_tasks
+
+    asyncio.run(run())
+    says = [e["data"]["text"] for e in s.ws.events if e["type"] == "say"]
+    assert any("Missed scheduled task: Morning mail" in text for text in says)
+    saved = ScheduleStore(tmp_path / "data" / "schedules.json").list()
+    assert saved == []  # one-shot claimed done, never run late
