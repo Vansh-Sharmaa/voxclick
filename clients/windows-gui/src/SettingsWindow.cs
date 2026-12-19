@@ -1763,6 +1763,7 @@ public sealed partial class VoiceSettingsPage : Page
             "Spoken Replies",
             "Spoken replies, the test button and Live all use the same voice. Kokoro runs on this PC and needs no API key. The first use downloads the model (about 325 MB).",
             CreateToggleSetting("Speak replies aloud", "VoiceOn"),
+            CreateToggleSetting("Conversation voice (short, plain spoken replies)", "VoiceProfile"),
             UiKit.Field("Speech engine", ttsEngineCombo),
             UiKit.Field("Voice", voiceCombo),
             CreateNumberSetting("Speech Rate", "VoiceRate", 0.25, 2.0, 0.05),

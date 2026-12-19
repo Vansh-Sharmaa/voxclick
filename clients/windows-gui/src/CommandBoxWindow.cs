@@ -39,6 +39,7 @@ public sealed partial class CommandBoxWindow : Window
     private Ellipse _buddyIndicator = null!;
     private TextBlock _buddyText = null!;
     private StackPanel _recentTasks = null!;
+    private StackPanel _liveSteps = null!;
     private StackPanel _contextHost = null!;
     private TextBlock _modeHint = null!;
     private Button _approvalChip = null!;
@@ -297,6 +298,7 @@ public sealed partial class CommandBoxWindow : Window
             RowDefinitions =
             {
                 new RowDefinition { Height = GridLength.Auto },
+                new RowDefinition { Height = GridLength.Auto },
                 new RowDefinition { Height = new GridLength(1, GridUnitType.Star) },
             },
         };
@@ -317,6 +319,10 @@ public sealed partial class CommandBoxWindow : Window
         Grid.SetRow(timelineHeader, 0);
         timelineGrid.Children.Add(timelineHeader);
 
+        _liveSteps = new StackPanel { Spacing = 4 };
+        Grid.SetRow(_liveSteps, 1);
+        timelineGrid.Children.Add(_liveSteps);
+
         _recentTasks = new StackPanel { Spacing = 8 };
         var scrollViewer = new ScrollViewer
         {
@@ -324,7 +330,7 @@ public sealed partial class CommandBoxWindow : Window
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
         };
-        Grid.SetRow(scrollViewer, 1);
+        Grid.SetRow(scrollViewer, 2);
         timelineGrid.Children.Add(scrollViewer);
 
         Grid.SetRow(timelineGrid, 2);
@@ -549,7 +555,7 @@ public sealed partial class CommandBoxWindow : Window
     {
         _state.PropertyChanged += (s, e) =>
         {
-            if (e.PropertyName is nameof(AppState.Status) or nameof(AppState.Label) or nameof(AppState.LabelText) or nameof(AppState.Listening) or nameof(AppState.Live) or nameof(AppState.Tasks) or nameof(AppState.ContextNote) or nameof(AppState.ApprovalMode))
+            if (e.PropertyName is nameof(AppState.Status) or nameof(AppState.Label) or nameof(AppState.LabelText) or nameof(AppState.Listening) or nameof(AppState.Live) or nameof(AppState.Tasks) or nameof(AppState.Steps) or nameof(AppState.ContextNote) or nameof(AppState.ApprovalMode))
             {
                 _ = Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread().TryEnqueue(UpdateUI);
             }
@@ -580,6 +586,7 @@ public sealed partial class CommandBoxWindow : Window
         UpdateApprovalUi();
         UpdateConnectionUi();
         UpdateMicButtonUi();
+        UpdateStepsUi();
         UpdateTasksUi();
     }
 
@@ -668,6 +675,29 @@ public sealed partial class CommandBoxWindow : Window
         ToolTipService.SetToolTip(
             _micButton,
             recording ? "Stop listening (Ctrl+Space)" : $"Voice ({_state.Companion.Talk.Display})");
+    }
+
+    private void UpdateStepsUi()
+    {
+        _liveSteps.Children.Clear();
+        if (_state.Steps.Count == 0)
+        {
+            return;
+        }
+
+        foreach (var step in _state.Steps.Take(4))
+        {
+            var index = UiKit.Text(step.Id, UiTextStyle.Caption);
+            index.Foreground = UiKit.Brush("AppAccentBrush");
+            var label = UiKit.Text(step.Text, UiTextStyle.Caption);
+            label.TextTrimming = TextTrimming.CharacterEllipsis;
+            _liveSteps.Children.Add(new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 8,
+                Children = { index, label },
+            });
+        }
     }
 
     private void UpdateTasksUi()
@@ -871,7 +901,7 @@ public sealed partial class CommandBoxWindow : Window
 
     public bool IsRecording => _isRecording;
 
-    public void StartLocalVoice(bool fromWake = false)
+    public void StartLocalVoice(bool fromWake = false, bool fromFollowUp = false)
     {
         if (_isRecording)
         {
@@ -879,7 +909,7 @@ public sealed partial class CommandBoxWindow : Window
             _stopRecordingRequested = true;
             return;
         }
-        StartupLog.Note("voice", "StartLocalVoice");
+        StartupLog.Note("voice", fromFollowUp ? "StartLocalVoice (follow-up)" : "StartLocalVoice");
 
         // Instant barge-in: talking cancels a running vision loop and any speech.
         _state?.BargeIn();
@@ -906,7 +936,7 @@ public sealed partial class CommandBoxWindow : Window
                 // recognized while the user keeps talking. Only when the
                 // in-process recognizer is unavailable does the old
                 // record-then-transcribe batch path run.
-                if (!await RunStreamingVoiceAsync(overlay, trace, fromWake))
+                if (!await RunStreamingVoiceAsync(overlay, trace, fromWake, fromFollowUp))
                 {
                     await RunBatchVoiceAsync(overlay);
                 }
@@ -937,7 +967,7 @@ public sealed partial class CommandBoxWindow : Window
     /// Returns false when no in-process recognizer is available so the caller
     /// can fall back to the batch pipeline.
     /// </summary>
-    private async Task<bool> RunStreamingVoiceAsync(VoiceOverlayWindow? overlay, LatencyTrace trace, bool fromWake)
+    private async Task<bool> RunStreamingVoiceAsync(VoiceOverlayWindow? overlay, LatencyTrace trace, bool fromWake, bool fromFollowUp = false)
     {
         var cts = new System.Threading.CancellationTokenSource();
         var queue = System.Threading.Channels.Channel.CreateUnbounded<VoicePlanSignal>(
@@ -955,7 +985,9 @@ public sealed partial class CommandBoxWindow : Window
                     .ToList(),
                 trace: trace,
                 useWarmMic: !(_state?.HandsFree ?? false) && (_state?.HotMic ?? true),
-                usePreRoll: !fromWake);
+                // A follow-up opens right after TTS: no pre-roll, so the
+                // assistant's own last words are not replayed into the mic.
+                usePreRoll: !fromWake && !fromFollowUp);
 
             session.PartialTranscript += text => DispatcherQueue.TryEnqueue(() =>
             {

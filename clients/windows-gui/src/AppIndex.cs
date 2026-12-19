@@ -785,6 +785,9 @@ internal static class AppIndex
     public static string Normalize(string? name)
     {
         var s = (name ?? string.Empty).ToLowerInvariant();
+        // Keep "Notepad++" / "C++" distinct from "Notepad" / "C" so an exact
+        // match never lands on a different app that only shares the name stem.
+        s = s.Replace("+", " plus ");
         s = Regex.Replace(s, @"[^a-z0-9]+", " ").Trim();
         return s;
     }

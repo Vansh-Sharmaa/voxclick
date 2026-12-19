@@ -18,6 +18,18 @@ public class KokoroSpeechTests
     }
 
     [Fact]
+    public void Clean_turns_a_conversation_reply_into_plain_speech()
+    {
+        var text = "Done - opened **Notepad** and pasted the [link](https://example.com). `ctrl+s` saved it.";
+
+        var clean = SpeechText.Clean(text);
+
+        clean.Should().Be("Done opened Notepad and pasted the link. ctrl+s saved it.");
+        clean.Should().NotContain("**");
+        clean.Should().NotContain("https://");
+    }
+
+    [Fact]
     public void SplitSentences_breaks_at_sentence_ends_and_keeps_decimals()
     {
         var sentences = SpeechText.SplitSentences("It costs 3.5 dollars. Is that fine? Yes! Done");

@@ -274,6 +274,35 @@ Restart the brain for the change to take effect (quit and reopen the app if it s
 
 The on-device Canary model uses this setting for English (`en`), French (`fr`), German (`de`) and Spanish (`es`). With `auto` or another language, Canary keeps its usual language preference. On-device Parakeet and Whisper still detect the language themselves.
 
+**Voice that feels like an assistant.** Three brain settings make spoken sessions calmer. Put them at the top level of `~/.config/VoxClick/config.toml` (or set the matching `FREEFALL_*` environment variable) and restart the brain:
+
+```toml
+# Only act on speech that begins with one of these phrases (comma-separated).
+# Leave empty if the Windows app's hands-free listener is on: it already gates
+# listening ("hey vox", "hey voxclick", "hey jarvis") and strips the phrase, so
+# a brain-side gate on top of it would reject the command that follows.
+wake_word = "hey voxclick, hey vox"
+
+# Reply language, independent of stt_language. Command lines stay English;
+# say/answer lines follow this code. With a script language, a reply written in
+# a look-alike script is corrected on the next turn instead of being dropped.
+language = "hi"
+
+# Short, plain, speakable say lines: no markdown, lists, links or code.
+voice_profile = "conversation"
+```
+
+`wake_word` and the language lock cannot be set from a `./freefall.toml` that ships in a cloned checkout. Before planning, transcripts are also checked for empty audio, noise tags and word counts that are impossible for a clip of that length; your dictation vocabulary is used both as a transcription hint and as a guard against the transcriber echoing it back. In the Windows app, Settings > Voice has a **Conversation voice** toggle, and the command box's Activity panel shows a live, labelled feed of the agent's recent steps above the task list.
+
+**Doing several things at once.** Four additions to the brain cover compound requests:
+
+- **Chained instant commands.** "open Brave and open GitHub" splits into two instant commands and runs with zero model calls. Connectors inside quotes and phrases that are not real commands stay on the planner path.
+- **Typed plans** (opt-in). Set `plans = true` in the config or pass `--plans` to `run` / `serve`. The planner may emit one `plan [...]` line whose steps carry an `id`, a command `line`, optional `depends_on`, and a role (`navigator`, `operator`, `verifier`, `reporter`). A bounded scheduler runs independent steps in parallel, serializes input steps, retries only safe steps, and skips dependants when a step fails. Every step still goes through the normal safety gate. `plans` cannot be enabled from a cloned repo's `freefall.toml`.
+- **Reminders.** Say "remind me in 5 minutes", "remind me at 6", "tomorrow at 9", or "every day at 8", or use `freefall remind add "buy milk" "at 18:00"` / `list` / `remove`. Reminders are stored in `~/.freefall/schedules.json` and spoken by the app session when due. Repeating reminders roll forward instead of being marked done.
+- **Restart recovery.** Typed plan steps are journalled to `runs/recovery.jsonl`. After a crash, `freefall recover list` shows what happened and `freefall recover run <run_id>` replays only the safe, unfinished steps once. Side-effecting steps (clicks, typing, launches) are never replayed. `recover run` is a dry run unless you pass `--live`.
+
+Approval presets are available as `approval_mode = "smart" | "every" | "never"` (or `--approval`), with tests covering all three.
+
 **Permissions.** Onboarding walks you through each one and opens the right System Settings page.
 
 | Permission | Why |

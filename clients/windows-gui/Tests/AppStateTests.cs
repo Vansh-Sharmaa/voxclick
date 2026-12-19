@@ -49,6 +49,40 @@ public class BrainLaunchTests
     }
 
     [Fact]
+    public void StepRecord_FromWire_reads_a_labelled_step()
+    {
+        using var doc = System.Text.Json.JsonDocument.Parse(
+            "{\"index\":3,\"label\":\"Open Gmail\",\"verb\":\"open\",\"line\":\"open \\\"Gmail\\\"\"}");
+        var step = StepRecord.FromWire(doc.RootElement);
+
+        step.Should().NotBeNull();
+        step!.Id.Should().Be("3");
+        step.Text.Should().Be("Open Gmail");
+        step.Via.Should().Be("open");
+        step.Line.Should().Be("open \"Gmail\"");
+        step.Status.Should().Be("done");
+    }
+
+    [Fact]
+    public void StepRecord_FromWire_ignores_unlabelled_events()
+    {
+        using var empty = System.Text.Json.JsonDocument.Parse("{}");
+        StepRecord.FromWire(empty.RootElement).Should().BeNull();
+
+        using var blank = System.Text.Json.JsonDocument.Parse("{\"label\":\"  \"}");
+        StepRecord.FromWire(blank.RootElement).Should().BeNull();
+    }
+
+    [Fact]
+    public void VoiceProfileArguments_AreEmptyUnlessConversation()
+    {
+        BrainLaunch.VoiceProfileArguments(false).Should().BeEmpty();
+
+        var args = BrainLaunch.VoiceProfileArguments(true);
+        args.Should().Equal("--voice-profile", "conversation");
+    }
+
+    [Fact]
     public void BrainKeyAccounts_IncludesExpectedKeys()
     {
         var accounts = BrainLaunch.BrainKeyAccounts("openrouter", "gemini-live:gemini-2.5-flash-live");

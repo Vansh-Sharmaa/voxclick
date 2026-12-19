@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import re
 import math
 import struct
 import sys
@@ -12,6 +13,7 @@ from collections import deque
 from contextlib import AsyncExitStack, contextmanager, suppress
 from dataclasses import asdict, replace
 from io import BytesIO
+from pathlib import Path
 
 from PIL import Image
 
@@ -20,9 +22,11 @@ from ..app_notes import AppNotes
 from ..audio.local_speech import LocalSpeechError, is_local
 from .. import local_mode
 from ..audio.early import EarlyTranscriber, early_enabled
-from ..audio.stt import AudioTooLong, MissingSTTKey, make_stt, voice_stays_local
-from ..audio.utterance import clean_transcript, heard_speech, is_stop
+from ..audio.stt import AudioTooLong, MissingSTTKey, make_stt, transcribe_pinned, voice_stays_local
+from ..audio.utterance import clean_transcript, heard_speech, is_stop, sanitize_transcript
+from ..audio.wake import strip_wake
 from ..brain import BrainConfig
+from ..brain.lang import LanguageLock
 from ..brain.prompt import BACKGROUND_HINT
 from ..commands import PIXELS
 from ..config import split_spec
@@ -33,7 +37,9 @@ from ..commands import MAX_TYPE_CHARS, quote
 from ..decide import Question, get_decider
 from ..providers import get_provider
 from ..redact import error_text, redact
+from ..schedules import ScheduleStore, format_when
 from ..tasks import TaskStore
+from ..tasks.recovery import RunJournal
 from ..tasks.routines import Recording
 from ..elements import ElementStore
 from ..types import Frame
@@ -335,6 +341,11 @@ class Session:
         self.ring = FrameRing(cfg.ring_size)
         self._validated_jpeg: tuple[bytes, int, int] | None = None
         self.tasks = TaskStore()
+        self.schedules = ScheduleStore(Path(cfg.data_dir) / "schedules.json")
+        self.recovery = RunJournal(Path(cfg.runs_dir) / "recovery.jsonl")
+        # A session may be built off-loop (tests, CLI helpers). The ticker is
+        # started on the first async operation instead.
+        self.reminder_task = None
         self.mode = "dry-run"
         self.modes = {"dry-run"}
         self.consent = False
@@ -441,7 +452,15 @@ class Session:
 
             self.telemetry = Telemetry(cfg.runs_dir, self.clock, session_id=self.id)
 
+    def _start_reminders(self) -> None:
+        if self.reminder_task is None:
+            try:
+                self.reminder_task = asyncio.create_task(self._reminder_loop())
+            except RuntimeError:  # off-loop construction
+                pass
+
     async def emit(self, kind, **data):
+        self._start_reminders()
         if self.ws is not None:
             await self.ws.send(
                 json.dumps(
@@ -681,6 +700,19 @@ class Session:
                 return  # a bad setting or STT: transcribe at release as before
         self.early.feed(payload, self.audio)
 
+    def _stt_hints(self) -> list[str]:
+        """Vocabulary terms fed to the recognizer, used to detect a prompt echo.
+
+        A missing or unreadable vocabulary file is not an error: the echo guard
+        simply has no hints to compare against.
+        """
+        try:
+            from ..dictation import Vocabulary
+
+            return Vocabulary(self.cfg.data_dir).list()
+        except Exception:
+            return []
+
     async def listen(self, pcm, early=None):
         try:
             failure = None
@@ -694,11 +726,38 @@ class Session:
             if text is None:
                 # Silence is never transcribed (nor sent to a cloud speech service).
                 text = await make_stt(self.cfg.stt, self.cfg).transcribe(pcm, 24000) if heard_speech(pcm, 24000) else ""
-            # Speech-to-text writes noise as tags ("[BLANK_AUDIO]", "(coughing)"):
-            # those are not a request, so nothing is planned for them.
-            text = clean_transcript(text)
+            # Speech-to-text writes noise as tags ("[BLANK_AUDIO]", "(coughing)") and
+            # can hallucinate on noise or echo its own prompt back. None of that is a
+            # request, so nothing is planned for it.
+            checked = sanitize_transcript(text, pcm=pcm, rate=24000, hints=self._stt_hints())
+            text = checked.text
+            # Language lock: if the recognizer drifted into a script the user
+            # does not speak, read the same audio again with the language pinned.
+            lock = LanguageLock.from_config(self.cfg)
+            if text and lock.needs_reread(text):
+                pinned = await transcribe_pinned(
+                    make_stt(self.cfg.stt, self.cfg), pcm, 24000, lock.pin
+                )
+                if pinned:
+                    again = sanitize_transcript(pinned, pcm=pcm, rate=24000, hints=self._stt_hints())
+                    if again.text:
+                        text = again.text
             if not text:
-                await self.emit("error", code="audio", message="No speech heard")
+                message = {
+                    "empty": "No speech heard",
+                    "implausible": "That audio did not sound like speech. Nothing was sent.",
+                    "hint_echo": "That sounded like the vocabulary list, not a request. Nothing was sent.",
+                }.get(checked.reason, "No speech heard")
+                await self.emit("error", code="audio", message=message)
+                return
+            # Optional wake gate: speech not meant for the agent is ignored.
+            # The Windows client has its own listener; this covers other surfaces.
+            wake = strip_wake(text, getattr(self.cfg, "wake_word", ""))
+            if not wake.acted:
+                return
+            text = wake.text
+            if not text:
+                await self.emit("error", code="audio", message="No speech heard after the wake word")
                 return
             failure = "Speech recognized. Task did not start."
             if is_stop(text):
@@ -1011,6 +1070,11 @@ class Session:
                 app_response_timeout_s=cfg.app_response_timeout_s,
                 coordinate_space=cfg.coordinate_space,
                 language=self.language or cfg.language or cfg.stt_language,
+                voice_profile=cfg.voice_profile,
+                language_lock=LanguageLock.from_config(cfg),
+                plans=cfg.plans,
+                schedules=self.schedules,
+                journal=self.recovery,
                 guide=guide,
                 platform=self.platform,
                 app_client=not self.local,
@@ -1143,30 +1207,67 @@ class Session:
                 return handled
             # Browser shortcuts need the app input goes to: the target, else
             # the app the client reports in front (None when it does not say).
-            front = self.state.get("frontmost_app")
-            app = self.target_app or (front if isinstance(front, str) else None)
-            intent = instant.match(
-                text, last_scroll=self.last_scroll, now=self.clock.now(), platform=self.platform, app=app
-            )
-            if intent is not None:
-                return self.start_instant(text, intent, mode, decider, user=user)
+            intents, remainder = self.match_instant(text)
+            if intents is not None:
+                return self.start_instant(text, intents, mode, decider, user=user, remainder=remainder)
         # Local-only mode: no key, no network, no model. Instant commands
         # (already tried above when provider is None), workflows and local
         # element commands run; anything else reports that local mode has no
         # model instead of calling one (src/freefall/local_mode.py).
         if routine is None and key is None and local_mode.is_local(provider or self.cfg.provider):
             if provider is not None:
-                front = self.state.get("frontmost_app")
-                app = self.target_app or (front if isinstance(front, str) else None)
-                intent = instant.match(
-                    text, last_scroll=self.last_scroll, now=self.clock.now(), platform=self.platform, app=app
-                )
-                if intent is not None:
-                    return self.start_instant(text, intent, mode, decider, user=user)
+                intents, remainder = self.match_instant(text)
+                if intents is not None:
+                    return self.start_instant(
+                        text, intents, mode, decider, user=user, remainder=remainder, provider=provider
+                    )
             lines = await self.local_lines(text)
             if lines is not None:
                 return self.start_local(text, lines, mode, decider, user=user)
             return await self.local_unavailable(text, user=user)
+        return self._start_planner(
+            text, mode=mode, provider=provider, decider=decider, key=key, routine=routine, user=user
+        )
+
+    def match_instant(self, text):
+        """Instant intents for `text` plus any unmatched tail for the planner.
+
+        Full matches and single commands come first; a leading instant prefix
+        ("open Brave" in "open Brave and summarize my screen") runs at once
+        and only the remainder goes to the planner. A greedy "type" clause is
+        never split (it stays on the planner path).
+        """
+        front = self.state.get("frontmost_app")
+        app = self.target_app or (front if isinstance(front, str) else None)
+        options = dict(
+            last_scroll=self.last_scroll, now=self.clock.now(), platform=self.platform, app=app
+        )
+        intent = instant.match(text, **options)
+        if intent is not None:
+            return [intent], ""
+        # A Private-target session only acts in its target app; compound
+        # open/type phrases stay on the planner so it can work inside it.
+        if self.target_app and self.capture_mode == "app":
+            return None, ""
+        intents = instant.match_chain(text, **options)
+        if intents is not None:
+            return intents, ""
+        partial = instant.match_chain_partial(text, **options)
+        if partial is not None:
+            matched, remainder = partial
+            remainder = remainder.strip()
+            # "open Safari and search for kites" is one browser task for the
+            # planner, not an instant open plus a second request.
+            if remainder and re.match(r"^(?:search|look\s+up|find|type|fill|enter|navigate|go\s+to|browse|play)\b", remainder, re.I):
+                return None, ""
+            if matched and remainder:
+                return matched, remainder
+            if matched:
+                return matched, ""
+        return None, ""
+
+    def _start_planner(self, text, mode=None, provider=None, decider=None, key=None, routine=None, user=False):
+        """Start a planner task for `text` (the non-instant path of start())."""
         self.require_key(provider or self.cfg.provider)
         # A scripted planner (fake:demo and friends) replays fixed clicks and
         # keys without looking at the screen: never let them reach a real app.
@@ -1499,17 +1600,23 @@ class Session:
         "guide_mode": "Guide mode never acts; switch to Background or Drive to run it",
     }
 
-    def start_instant(self, text, intent, mode=None, decider=None, user=False):
-        """Run an instant command as a task of its own (src/freefall/instant.py)."""
+    def start_instant(self, text, intent, mode=None, decider=None, user=False, remainder="", provider=None):
+        """Run one instant command or a whole chained task without a model."""
         self.mode = mode or self.mode
         t = self.tasks.add(text, activate=True)
         if user:
             self.user_tasks.add(t.id)
+        intents = intent if isinstance(intent, list) else [intent]
         if self.telemetry:
-            self.telemetry.event("task_start", task_id=t.id, mode=self.mode, instant=intent.kind)
+            self.telemetry.event(
+                "task_start", task_id=t.id, mode=self.mode,
+                instant="+".join(i.kind for i in intents),
+            )
         self.stopped.discard(t.id)
         self.current = t.id
-        self.job = asyncio.create_task(self.run_instant(t, intent, decider))
+        self.job = asyncio.create_task(
+            self.run_instant(t, intents, decider, remainder=remainder, provider=provider, user=user)
+        )
         return self.describe(t)
 
     def pointer_px(self, frame):
@@ -1519,9 +1626,34 @@ class Session:
         p = self.request_pointer
         return instant.pointer_in_frame(p["x"], p["y"], frame, self.displays) if p else None
 
-    async def run_instant(self, t, intent, decider=None):
+    def plan_instant(self, intents, width, height, pointer, now_wall):
+        """Command lines + reminder confirmations for a list of intents."""
+        lines: list[str] = []
+        confirmations: list[str] = []
+        batch = []
+        for intent in intents:
+            if intent.kind != "remind":
+                batch.append(intent)
+                continue
+            if batch:
+                lines.extend(instant.plan_chain(batch, width, height, pointer))
+                batch = []
+            try:
+                reminder = self.schedules.add_phrase(intent.text, intent.when, now_wall)
+            except ValueError as exc:
+                raise instant.InstantError(str(exc)) from None
+            when = format_when(reminder.due_at, now_wall)
+            confirmations.append(f"Reminder set for {when}: {reminder.text}")
+        if batch:
+            lines.extend(instant.plan_chain(batch, width, height, pointer))
+        for message in confirmations:
+            lines.append("say " + quote(message))
+        return lines, confirmations
+
+    async def run_instant(self, t, intent, decider=None, remainder="", provider=None, user=False):
         """The matched lines go through the same safety gate, mode checks and
         client acknowledgements as a model's lines; no model is called."""
+        intents = intent if isinstance(intent, list) else [intent]
         b = None
         status = "stopped"
         try:
@@ -1530,10 +1662,16 @@ class Session:
                 frame = self.ring.newest() or await self.ring.wait_first()
                 if frame is None:
                     raise instant.InstantError("No screen frame yet: Freefall needs Screen Recording to act.")
-                lines = instant.plan(intent, frame.width, frame.height, self.pointer_px(frame))
+                wall = self.clock.wall(self.clock.now())
+                lines, confirmed_reminders = self.plan_instant(
+                    intents, frame.width, frame.height, self.pointer_px(frame), wall
+                )
+                if confirmed_reminders:
+                    self.tasks.note("; ".join(confirmed_reminders), t.id)
                 b = self.brain(decider=decider, model=NoModel())
                 await self.publish_tasks()
-                await b.raw(lines)
+                if lines:
+                    await b.raw(lines)
             failed = [m for m in b.timings if m.extra.get("error") or m.extra.get("verdict") == "deny"]
             self.tasks.note("instant: " + "; ".join(b.confirmed), t.id)
             if failed or len(b.timings) < len(lines):
@@ -1571,11 +1709,32 @@ class Session:
             await self.task_crashed(t, exc)
         finally:
             if self.telemetry:
-                self._log_instant(intent.kind, status, b.timings if b else ())
+                self._log_instant("+".join(i.kind for i in intents), status, b.timings if b else ())
         self.tasks.done(t.id)
         self.current = None
         await self.publish_tasks()
+        if remainder and status == "done" and not self.stopping and not self.guard_tripped():
+            if await self.continue_with_remainder(remainder, decider=decider, provider=provider, user=user):
+                return
         await self.label("Listening")
+
+    async def continue_with_remainder(self, remainder, decider=None, provider=None, user=False):
+        """Hand the unmatched tail of a mixed sentence to the planner (or, in
+        local-only mode, run local lines or say plainly that it is unavailable).
+        Returns True when a follow-up task took over the turn."""
+        if local_mode.is_local(provider or self.cfg.provider):
+            lines = await self.local_lines(remainder)
+            if lines is not None:
+                self.start_local(remainder, lines, self.mode, decider, user=user)
+                return True
+            await self.local_unavailable(remainder, user=user)
+            return False
+        try:
+            self._start_planner(remainder, mode=self.mode, provider=provider, decider=decider, user=user)
+        except Exception as exc:
+            await self.emit("error", code="remainder", message=f"“{remainder[:80]}” did not start: {exc}"[:300])
+            return False
+        return True
 
     def _log_instant(self, kind, status, timings):
         # Omit arguments, client errors and the placeholder model timestamps from raw().
@@ -1801,7 +1960,28 @@ class Session:
             await self.label("Paused")
             await self.publish_tasks()
 
+    async def _reminder_loop(self) -> None:
+        """Tick due reminders into `say` events (P1-3)."""
+        try:
+            while True:
+                await asyncio.sleep(1.0)
+                now = time.time()
+                for due in self.schedules.due(now):
+                    self.schedules.mark_fired(due.id, now)
+                    try:
+                        await self.emit("say", text=f"Reminder: {due.text}")
+                    except Exception:
+                        pass  # the client went away; close() ends this loop
+                    if self.telemetry:
+                        self.telemetry.event("reminder_fired", id=due.id, repeat=due.repeat)
+        except asyncio.CancelledError:
+            pass
+
     async def close(self):
+        if self.reminder_task and not self.reminder_task.done():
+            self.reminder_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await self.reminder_task
         async with AsyncExitStack() as cleanup:
             if self.telemetry:
                 cleanup.callback(self.telemetry.close)
@@ -1816,6 +1996,7 @@ class Session:
             await self.stop(False)
 
     async def call(self, op, **args):
+        self._start_reminders()
         if self.local and op == "run_task":
             self.validate_mode(args.get("mode") or self.mode)
         if self.local and op in ("observe", "run_task", "act", "decide") and not self.capture:

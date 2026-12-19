@@ -133,4 +133,33 @@ public class SpeedHelpersTests
     {
         AppState.ResolveVisionModel(configured).Should().Be(expected);
     }
+
+    [Fact]
+    public void SplitLocal_Rejects_Type_First_Chain()
+    {
+        CommandRouter.TrySplitLocal("type hello and open notepad", true, null, out _).Should().BeFalse();
+    }
+
+    [Fact]
+    public void SplitPartialLocal_Returns_Leading_Local_Commands_And_Remainder()
+    {
+        CommandRouter.TrySplitPartialLocal(
+            "open notepad and summarize this page",
+            hasGeminiKey: true,
+            hasPersonalCommand: null,
+            out var parts,
+            out var remainder).Should().BeTrue();
+
+        parts.Should().ContainSingle();
+        parts[0].Intent.Should().Be("open");
+        parts[0].Target.Should().Be("notepad");
+        remainder.Should().Be("summarize this page");
+    }
+
+    [Fact]
+    public void SplitPartialLocal_Rejects_Type_First_And_Fully_Local()
+    {
+        CommandRouter.TrySplitPartialLocal("type hello and open notepad", true, null, out _, out _).Should().BeFalse();
+        CommandRouter.TrySplitPartialLocal("open notepad and open calculator", true, null, out _, out _).Should().BeFalse();
+    }
 }

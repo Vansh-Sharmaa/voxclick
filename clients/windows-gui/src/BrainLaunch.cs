@@ -227,5 +227,13 @@ public static class BrainLaunch
         return args.ToArray();
     }
 
+    /// <summary>--voice-profile for the brain; empty when the profile is off.</summary>
+    public static string[] VoiceProfileArguments(bool conversation)
+    {
+        return conversation
+            ? new[] { "--voice-profile", "conversation" }
+            : Array.Empty<string>();
+    }
+
     public record ProviderInfo(string Name, string Vendor, string? KeyAccount, string DefaultModel, string DefaultBaseUrl = "");
 }

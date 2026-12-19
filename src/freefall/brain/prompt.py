@@ -86,6 +86,24 @@ LANGUAGE_PROMPT = """
 Language: the user speaks {name}. Read the task and what they say in {name}. Command words stay in English exactly as listed above; text you type follows the task as the user said it, and say, done and label text is in {name}.
 """
 
+# Voice-first style: the user is listening, not reading a transcript. Kept as
+# an appended hint so the command grammar above stays untouched and every
+# command word remains English.
+CONVERSATION_VOICE_PROMPT = """
+Conversation voice (the user is listening): use say "..." for anything they should hear. Keep each say line to one or two short, plain sentences (under about 160 characters), with no markdown, bullets, code, links or numbering. Sound like a calm assistant speaking aloud, not a status log: give one brief acknowledgment before a multi-step action and one short confirmation when you are done, but do not narrate every click. Never put a question or a sentence you need an answer to only in say if the task also needs a tool call; ask with say and stop.
+"""
+
+# Typed dependency graph for compound requests (Phase B). Appended only when
+# plans are enabled; the ordinary command grammar never changes.
+PLAN_PROMPT = """
+Typed plans (compound requests): for a request with several independent actions, emit one `plan` line instead of several loose lines. The line is `plan [{"id": "a", "action": "open", "line": "open \\"Brave\\"", "role": "navigator"}, ...]`. Each step needs an `id` and an `action`; put the exact command line in `line`. Add `depends_on: ["<id>"]` only for a real data or focus dependency: opening two separate apps has none, while type -> press enter does. Use role "navigator" for openings, "operator" for keyboard/mouse input, "verifier" for inspect/read, "reporter" for say/note. Every step still goes through the safety gate. Do not emit a plan for a single command.
+"""
+
+# Reminders: appended only when the session has a store.
+REMIND_PROMPT = """
+Reminders: when the user asks to be reminded, emit `remind "short message" at 18:00`, `remind "..." in 5 minutes`, `remind "..." tomorrow at 9`, or `remind "..." every day at 8`. Time is the user's local time. Always confirm with a short say line afterwards.
+"""
+
 
 # Small models asked to draw a picture often answer "I can't draw". They can:
 # mouse drags draw in any canvas, paint app, whiteboard or diagram. A
@@ -264,6 +282,9 @@ def system_prompt(
     app_client: bool = False,
     draw: bool = True,
     draw_visible: bool = False,
+    voice_profile: str = "",
+    plans: bool = False,
+    reminders: bool = False,
 ) -> str:
     """The planner prompt in the coordinate space the model writes.
 
@@ -283,6 +304,10 @@ def system_prompt(
     the v1 Guide prompt and no drawing section.
     draw_visible: the drawings are in the screenshots (capability
     `draw.visible`): the prompt says which marks are the model's own.
+    voice_profile: "conversation" adds a hint for short, plain, speakable
+    say lines; anything else leaves the default terse style.
+    plans: add the typed dependency-graph hint for compound requests.
+    reminders: add the hint for `remind "..." at/in` lines.
     """
     platform = resolve_platform(platform)
     prompt = _guide_prompt(platform, draw) if guide else _platform_prompt(platform)
@@ -301,11 +326,17 @@ def system_prompt(
         if guide:
             prompt = prompt.replace("radius R around X Y", "radius R (on the grid) around X Y")
     seen = DRAW_VISIBLE_NOTE if draw and draw_visible else ""
+    voice = CONVERSATION_VOICE_PROMPT if voice_profile == "conversation" else ""
+    plan_hint = PLAN_PROMPT if plans and not guide else ""
+    remind_hint = REMIND_PROMPT if reminders and not guide else ""
     if guide:
         el = (GUIDE_ELEMENT_PROMPT + (DRAW_ELEMENT_PROMPT if draw else "")) if elements else ""
-        return prompt + el + seen + _language_hint(language)
+        return prompt + el + seen + voice + _language_hint(language)
     el = (ELEMENT_PROMPT + (DRAW_ELEMENT_PROMPT if draw else "")) if elements else ""
-    return prompt + el + (POINT_PROMPT if pointer else "") + seen + _language_hint(language)
+    return (
+        prompt + el + (POINT_PROMPT if pointer else "") + seen + voice
+        + plan_hint + remind_hint + _language_hint(language)
+    )
 
 
 def build_context(

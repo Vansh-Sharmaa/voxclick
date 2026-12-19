@@ -14,13 +14,14 @@ import asyncio
 import re
 import time
 from dataclasses import dataclass, field
-from typing import AsyncIterator, Awaitable, Callable
+from typing import Any, AsyncIterator, Awaitable, Callable
 
 from ..decide import base as dq
 from ..decide.base import Decider
 from .early import EarlyTranscriber
-from .stt import STT
-from .utterance import clean_transcript
+from .stt import STT, transcribe_pinned
+from .utterance import sanitize_transcript
+from .wake import strip_wake
 from .vad import EnergyVAD
 
 INTENT_COMPLETE = dq.Question(
@@ -84,6 +85,13 @@ class VoicePipeline:
     events: list[VoiceEvent] = field(default_factory=list)
     # Reasons of the final transcriptions that failed (stt_failure_reason).
     stt_failures: list[str] = field(default_factory=list)
+    # Vocabulary terms fed to STT; a transcript that merely echoes them is dropped.
+    hints: list[str] = field(default_factory=list)
+    # Optional wake phrase (comma-separated aliases); "" disables the gate.
+    wake_word: str = ""
+    # Optional brain.lang.LanguageLock: re-reads drifted transcripts in the
+    # user's language. Duck-typed so audio/ never imports brain/ at module load.
+    language_lock: Any = None
     had_final_decision_failure: bool = field(default=False, init=False)
     on_intent: Callable[[str], Awaitable[None] | None] | None = None
     on_final: Callable[[str], Awaitable[None] | None] | None = None
@@ -128,7 +136,11 @@ class VoicePipeline:
             nonlocal pending_fired
             t0 = time.perf_counter()
             try:
-                text = clean_transcript(await self.stt.transcribe(pcm, rate))
+                text = sanitize_transcript(
+                    await self.stt.transcribe(pcm, rate), pcm=pcm, rate=rate, hints=self.hints
+                ).text
+                wake = strip_wake(text, self.wake_word)
+                text = wake.text if wake.acted else ""
             except Exception:
                 return
             if not accept_partials:
@@ -220,7 +232,15 @@ class VoicePipeline:
             text = await early.take() if early is not None else None
             if text is None:
                 text = await self.stt.transcribe(pcm, rate)
-            text = clean_transcript(text)
+            text = sanitize_transcript(text, pcm=pcm, rate=rate, hints=self.hints).text
+            wake = strip_wake(text, self.wake_word)
+            text = wake.text if wake.acted else ""
+            if text and self.language_lock is not None and self.language_lock.needs_reread(text):
+                pinned = await transcribe_pinned(self.stt, pcm, rate, self.language_lock.pin)
+                if pinned:
+                    again = sanitize_transcript(pinned, pcm=pcm, rate=rate, hints=self.hints).text
+                    if again:
+                        text = again
         except Exception as exc:
             reason = stt_failure_reason(exc)
             self.stt_failures.append(reason)

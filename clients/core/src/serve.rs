@@ -573,6 +573,8 @@ impl<T: Transport> Engine<T> {
                 }
             }
             ev::INK_DRAW => self.emit(json!({"type": "ink", "data": data})),
+            // Labelled steps for the GUI's live activity feed.
+            ev::STEP => self.emit(json!({"type": "step", "data": data})),
             ev::SAY => {
                 let said = text(&data, "text");
                 if !said.is_empty() {

@@ -427,6 +427,9 @@ public static class CommandRouter
         {
             var decision = Route(part, hasGeminiKey, hasPersonalCommand);
             if (decision.Kind != RouteKind.Local) return false;
+            // "type" is greedy dictation: "type hello and open notepad" may
+            // mean typing the whole tail, so type-first chains stay on the planner.
+            if (decisions.Count == 0 && decision.Intent == "type") return false;
             // Stateful or screen-wide built-ins stay single-command.
             if (decision.Intent is "stop" or "show_numbers" or "hide_numbers" or "clear_region" or "read_screen" or "click_here")
             {
@@ -436,6 +439,60 @@ public static class CommandRouter
         }
 
         return decisions.Count >= 2;
+    }
+
+    /// <summary>
+    /// Mixed sentence routing: returns the leading local commands and the
+    /// unmatched remainder for the planner. "open notepad and summarize this
+    /// page" -> ([open notepad], "summarize this page"). Returns false when
+    /// no leading local command matches or the phrase starts with "type".
+    /// </summary>
+    public static bool TrySplitPartialLocal(
+        string? input,
+        bool hasGeminiKey,
+        Func<string, bool>? hasPersonalCommand,
+        out List<RouteDecision> decisions,
+        out string remainder)
+    {
+        decisions = new List<RouteDecision>();
+        remainder = string.Empty;
+        var text = (input ?? string.Empty).Trim();
+        if (text.Length == 0) return false;
+
+        var rawParts = LocalSplitPattern.Split(text)
+            .Select(p => p.Trim())
+            .Where(p => p.Length > 0)
+            .ToArray();
+        if (rawParts.Length < 2) return false;
+
+        var cursor = 0;
+        for (var i = 0; i < rawParts.Length; i++)
+        {
+            var part = rawParts[i];
+            var start = text.IndexOf(part, cursor, StringComparison.Ordinal);
+            if (start < 0) start = cursor;
+            cursor = start + part.Length;
+
+            var decision = Route(part, hasGeminiKey, hasPersonalCommand);
+            if (decision.Kind != RouteKind.Local)
+            {
+                remainder = text.Substring(start).Trim();
+                break;
+            }
+            if (decisions.Count == 0 && decision.Intent == "type") return false;
+            if (decision.Intent is "stop" or "show_numbers" or "hide_numbers" or "clear_region" or "read_screen" or "click_here")
+            {
+                return false;
+            }
+            decisions.Add(decision);
+        }
+
+        if (decisions.Count == 0) return false;
+        if (remainder.Length == 0)
+        {
+            remainder = text.Substring(cursor).Trim();
+        }
+        return remainder.Length > 0;
     }
 
     public static bool IsScreenQuestion(string? text)

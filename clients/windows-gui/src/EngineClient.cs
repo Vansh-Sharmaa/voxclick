@@ -70,6 +70,8 @@ public sealed class EngineClient : IDisposable
     public event Action<EngineSessionCreated>? SessionCreated;
     public event Action<EngineBuddy>? Buddy;
     public event Action<JsonElement>? TaskUpdated;
+    /// <summary>A labelled step the brain just posted, for the live activity feed.</summary>
+    public event Action<JsonElement>? Step;
     public event Action<JsonElement>? Ink;
     /// <summary>The brain is about to act on a target (click ring placement).</summary>
     public event Action<JsonElement>? Safety;
@@ -444,6 +446,9 @@ public sealed class EngineClient : IDisposable
                     break;
                 case "task":
                     Raise(TaskUpdated, DataOf(root));
+                    break;
+                case "step":
+                    Raise(Step, DataOf(root));
                     break;
                 case "ink":
                     Raise(Ink, DataOf(root));

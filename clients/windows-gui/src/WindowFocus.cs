@@ -130,6 +130,9 @@ internal static class WindowFocus
             keybd_event(VkMenu, 0, 0, UIntPtr.Zero);
             SetForegroundWindow(hwnd);
             keybd_event(VkMenu, 0, KeyEventKeyUp, UIntPtr.Zero);
+            // Let the Alt key-up finish before any text is typed, or the
+            // first letter can be read as an Alt menu shortcut.
+            Thread.Sleep(40);
         }
 
         BringWindowToTop(hwnd);

@@ -11,6 +11,7 @@ from .. import draw
 from ..act.quartz import DryRunBackend
 from ..act.executor import Executor, ExecResult
 from ..brain.loop import STOPPED_BEFORE_SEND, Brain
+from ..brain.steps import StepFeed
 from ..clock import ActionTiming
 from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, describe_command, parse_line
 from ..elements import _clean_text
@@ -222,9 +223,19 @@ class WireSink(Executor):
         # Set when a scripted planner drives this sink: its lines never leave dry-run.
         self.scripted = scripted
         self.clipboard_said = False
+        # Labelled steps for the client's live activity feed.
+        self.steps = StepFeed()
         # The brain's stop check (SessionBrain sets it): asked again after the
         # last await before a line is posted.
         self.stopping = lambda: False
+
+    async def _emit_step(self, cmd):
+        """Publish one labelled step; never let a feed failure break a task."""
+        try:
+            step = self.steps.add(cmd, self.s.cmd_id)
+            await self.s.emit("step", **step.as_dict())
+        except Exception:
+            pass
 
     async def execute(self, cmd, frame):
         s = self.s
@@ -253,6 +264,8 @@ class WireSink(Executor):
         if s.local:
             s.sent_cmd_id = s.cmd_id  # runs here, in the brain: not withdrawn
             res = await super().execute(cmd, frame)
+            if res.error is None:
+                await self._emit_step(cmd)
             if cmd.verb == "scroll" and res.error is None:
                 s.last_scroll = (s.clock.now(), cmd.args["dx"], cmd.args["dy"])
             return res
@@ -295,6 +308,7 @@ class WireSink(Executor):
         reply = await s.request(s.cmd_id, "computer.commands", 30, cmds=[item])
         if not reply or reply.get("ok") is not True:
             return ExecResult(cmd, error=(reply or {}).get("error") or "no acknowledgement")
+        await self._emit_step(cmd)
         if cmd.verb in MUTATING:
             acked = s.clock.now()
             s.acted.append((acked, cmd.verb, cmd.raw))

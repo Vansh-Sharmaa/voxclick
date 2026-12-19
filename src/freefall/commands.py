@@ -34,6 +34,7 @@ not start with a verb are ignored (kept in `LineParser.prose`).
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass, field
 from typing import Any, Union
@@ -65,6 +66,8 @@ VERBS = {
     "open",
     "ink",
     "copy",
+    "plan",
+    "remind",
 } | INK_VERBS
 VERB_ALIASES = {
     "doubleclick": "double",
@@ -388,6 +391,24 @@ def parse_line(
         return 0 <= x < width and 0 <= y < height
 
     verb_word = m.group(1)
+    if verb == "remind":
+        rm = re.match(r'^("(?:[^"\\]|\\.)*"|\'[^\']*\')\s+(.+)$', rest, re.S)
+        if not rm:
+            return bad('remind needs a message and a time: remind "buy milk" at 18:00')
+        return Command("remind", {"text": _unquote(rm.group(1)), "when": rm.group(2).strip()}, raw, index)
+
+    if verb == "plan":
+        # A typed dependency graph: `plan [{"id": "a", "action": "open",
+        # "line": "open \"Brave\"", ...}, ...]`. The scheduler validates it;
+        # this parser only checks that the payload is a JSON array.
+        try:
+            steps = json.loads(rest)
+        except (ValueError, TypeError):
+            return bad("plan needs a JSON array of steps")
+        if not isinstance(steps, list):
+            return bad("plan needs a JSON array of steps")
+        return Command("plan", {"steps": steps}, raw, index)
+
     if verb == "ink":
         sub = re.match(r"([A-Za-z_]+)\b(.*)$", rest)
         sub_verb = draw.DRAW_ALIASES.get(sub.group(1).lower(), sub.group(1).lower()) if sub else ""

@@ -41,11 +41,15 @@ class LocalProvider:
     def lines(self, task: str, frame: Frame | None = None) -> list[str] | None:
         if not task:
             return None
-        intent = instant.match(task, platform=resolve_platform(None))
-        if intent is not None:
+        platform = resolve_platform(None)
+        intents = instant.match_chain(task, platform=platform)
+        if intents is None:
+            intent = instant.match(task, platform=platform)
+            intents = [intent] if intent is not None else None
+        if intents is not None:
             width, height = (frame.width, frame.height) if frame is not None else (1280, 720)
             try:
-                return instant.plan(intent, width, height, None)
+                return instant.plan_chain(intents, width, height, None)
             except instant.InstantError:
                 return None
         return local_mode.plan_local(task, None)

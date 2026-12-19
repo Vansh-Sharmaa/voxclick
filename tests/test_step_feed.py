@@ -1,0 +1,95 @@
+"""Live step feed: labelled events for the client's activity timeline."""
+
+import asyncio
+
+from freefall.brain.steps import MAX_STEPS, StepFeed, label_for
+from freefall.commands import parse_line
+from freefall.capture.ring import FrameRing
+from freefall.clock import SessionClock
+from freefall.types import Frame
+
+
+def cmd(line):
+    parsed = parse_line(line)
+    assert parsed is not None and hasattr(parsed, "verb"), line
+    return parsed
+
+
+def test_labels_are_short_and_human_readable():
+    assert label_for(cmd('open "Gmail"')) == "Open Gmail"
+    assert label_for(cmd('say "Done"')) == "Say Done"
+    assert label_for(cmd('type "hello there"')) == "Type hello there"
+    assert label_for(cmd("press ctrl+l")) == "Press ctrl+l"
+    assert label_for(cmd("click 10 20")) == "Click"
+    assert label_for(cmd("click 10 20 right")) == "Right-click"
+    assert label_for(cmd("scroll 10 20 0 100")) == "Scroll down"
+    assert label_for(cmd("wait 1500")) == "Wait 1.5s"
+    assert label_for(cmd("copy 1 2 30 40")) == "Copy to clipboard"
+
+
+def test_long_text_is_truncated():
+    label = label_for(cmd('say "' + "word " * 40 + '"'))
+    assert len(label) <= 60
+    assert label.endswith("…")
+
+
+def test_feed_is_bounded_and_numbered():
+    feed = StepFeed(max_steps=3)
+    for i in range(5):
+        event = feed.add(cmd(f"click {i} {i}"), cmd_id=i)
+        assert event.index == i + 1
+    snap = feed.snapshot()
+    assert len(snap) == 3
+    assert [s["index"] for s in snap] == [3, 4, 5]
+    assert snap[-1]["label"] == "Click"
+    assert snap[-1]["cmd_id"] == 4
+    feed.clear()
+    assert feed.snapshot() == []
+    assert feed.add(cmd("click 1 1")).index == 1
+
+
+class FeedSession:
+    """The parts of Session that WireSink.execute uses, plus emit."""
+
+    def __init__(self):
+        self.clock = SessionClock()
+        self.ring = FrameRing()
+        self.frame = Frame(b"\xff\xd8jpeg", 1280, 831, self.clock.now(), display=0)
+        self.ring.push(self.frame)
+        self.mode, self.local, self.cmd_id = "background", False, "c_1"
+        self.cfg = type("Cfg", (), {"risk_threshold": 1.0, "risk_fast_path": False})()
+        self.scripted_ok = lambda mode: True
+        self.emit_events = []
+        self.acted = []
+        self.action_times = []
+        self.sent_cmd_id = None
+        self.last_scroll = None
+
+    def validate_mode(self, mode):
+        pass
+
+    async def label(self, value):
+        pass
+
+    async def emit(self, kind, **data):
+        self.emit_events.append((kind, data))
+
+    async def request(self, key, kind, timeout, **data):
+        return {"ok": True, "at": self.clock.now()}
+
+
+def test_wire_sink_emits_a_labelled_step_after_ack():
+    from freefall.server.dispatch import WireSink
+
+    session = FeedSession()
+    sink = WireSink(session)
+    command = cmd('open "Notepad"')
+    result = asyncio.run(sink.execute(command, session.frame))
+
+    assert result.error is None
+    steps = [data for kind, data in session.emit_events if kind == "step"]
+    assert len(steps) == 1
+    assert steps[0]["label"] == "Open Notepad"
+    assert steps[0]["verb"] == "open"
+    assert steps[0]["line"] == 'open "Notepad"'
+    assert steps[0]["index"] == 1

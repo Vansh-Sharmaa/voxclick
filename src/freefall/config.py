@@ -84,6 +84,8 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         "risk_fast_path",
         "confirmations",
         "approval_mode",
+        # Opting into typed plans changes what the planner is asked to emit.
+        "plans",
         "pointer",
         "dexter_url",
         "dexter_allow_cleartext",
@@ -93,6 +95,9 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         "provider",
         "stt",
         "stt_early",
+        # A cloned repo must not silently add or remove a wake phrase: that
+        # decides when the agent listens at all.
+        "wake_word",
         # Live mode streams screen frames and the microphone to live_provider,
         # and sends screen crops to the grounder.
         "live_provider",
@@ -237,10 +242,22 @@ class Config:
     # Spoken language as an ISO 639-1 code ("es", "fr", "pt-BR" -> "pt"); ""
     # = detect. Sent to the transcription call and named in the planner prompt.
     stt_language: str = ""
+    # Optional wake phrase (comma-separated aliases), e.g. "hey voxclick, hey vox".
+    # Empty: no gate — the client's own hands-free listener may handle it. When
+    # set, a transcript that does not begin with the phrase never starts a task.
+    wake_word: str = ""
     # Reply and command language (ISO 639-1, "" = same as stt_language, else
     # the task's own language). Replies and instant commands follow it while
     # command lines stay English.
     language: str = ""
+    # Spoken-reply style. "" = the planner's own terse say lines.
+    # "conversation" = short, plain, assistant-like say lines that speak
+    # cleanly (no markdown, lists or code) and give a brief acknowledgment
+    # before multi-step work. Safe for a working-directory config to set.
+    voice_profile: str = ""
+    # Typed dependency graphs from the planner (Phase B). Off by default;
+    # a working-directory config may not switch it on.
+    plans: bool = False
     partial_every_s: float = 1.0
     # Start transcribing in the pause before push to talk is released (or the
     # VAD closes an utterance), so the transcript is ready sooner
@@ -520,6 +537,13 @@ def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None
             "(check FREEFALL_APPROVAL_MODE or the config file)"
         )
     cfg.approval_mode = approval
+    profile = str(cfg.voice_profile or "").strip().lower()
+    if profile not in ("", "conversation"):
+        raise ConfigError(
+            f"voice_profile must be empty or 'conversation', not {cfg.voice_profile!r} "
+            "(check FREEFALL_VOICE_PROFILE or the config file)"
+        )
+    cfg.voice_profile = profile
     return cfg
 
 

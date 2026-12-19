@@ -33,6 +33,7 @@ import re
 from dataclasses import dataclass
 
 from .act.keys import parse_combo
+from .brain import numbers
 from .platforms import resolve_platform
 from .commands import MAX_TYPE_CHARS, quote
 from .commands import MAX_OPEN_CHARS as MAX_LINK_CHARS
@@ -50,6 +51,16 @@ MAX_PAGES = 10
 _TASKY = re.compile(
     r"\b(and|then|in|into|on|onto|to|with|for|from|at|about|after|before|until|so|that|which|if)\b|[,;:!?]", re.I
 )
+# A connector only splits a chain when the words after it start a fresh
+# instant command. "type hello and world" is one command: "world" is not a
+# verb, so the whole phrase stays on the model path.
+_CLAUSE_VERB = re.compile(
+    r"^(?:open|scroll|type|press|click|double|right|focus|point|go|next|previous|prev|page|zoom|"
+    r"find|back|forward|reload|refresh|undo|again|another|one\s+more|label|clear|say|remind|"
+    r"play|search|move|hold|release|inspect|copy|do|calculate|compute|work\s+out)\b",
+    re.I,
+)
+_QUOTE_PAIRS = {'"': '"', "'": "'", "“": "”", "‘": "’", "«": "»"}
 _ARTICLE = re.compile(r"^(a|an|the|my|some|this|that|new)\b", re.I)
 _OPEN_NAME = re.compile(r"^[\w .'&+~/-]+$")
 _POLITE = re.compile(
@@ -162,6 +173,60 @@ _REPEAT = re.compile(
     r"|((?:a\s+)?(?:little|tiny|bit|wee)(?:\s+bit)?\s+more))$",
     re.I,
 )
+
+# Reminders: "remind me in five minutes to stretch", "remind me to stretch at
+# 6 pm", "set a reminder in 2 hours". The time phrase is validated by
+# schedules.parse_schedule after spoken numbers are turned into digits.
+_REMIND_PREFIX = r"(?:remind\s+me|set\s+(?:a\s+)?reminder)"
+_REMIND_TO_FIRST = re.compile(
+    _REMIND_PREFIX + r"\s+to\s+(.+?)\s+"
+    r"(in\s+.+|at\s+.+|tomorrow\s+at\s+.+|today\s+at\s+.+|every\s+(?:day|week)\s+at\s+.+)$",
+    re.I,
+)
+_REMIND_WHEN_FIRST = re.compile(
+    _REMIND_PREFIX + r"\s+(in\s+.+?|at\s+.+?|tomorrow\s+at\s+.+?|today\s+at\s+.+|every\s+(?:day|week)\s+at\s+.+?)"
+    r"(?:\s+to\s+(.+))?$",
+    re.I,
+)
+_REMIND_DEFAULT_TEXT = "Reminder"
+
+
+def _match_remind(s: str) -> Intent | None:
+    from .schedules import parse_schedule
+
+    text = ""
+    when = ""
+    m = _REMIND_TO_FIRST.fullmatch(s)
+    if m:
+        text, when = m.group(1).strip(), m.group(2).strip()
+    else:
+        m = _REMIND_WHEN_FIRST.fullmatch(s)
+        if not m:
+            return None
+        when = m.group(1).strip()
+        text = (m.group(2) or "").strip()
+    normalized = numbers.normalize_schedule_phrase(when)
+    if parse_schedule(normalized) is None:
+        return None
+    text = text.strip(" ,") or _REMIND_DEFAULT_TEXT
+    if len(text) > 160:
+        return None
+    return Intent("remind", text=text, when=normalized)
+
+
+def _match_calculate(s: str) -> Intent | None:
+    m = re.match(r"^(?:do|calculate|compute|work\s+out)\s+(.+)$", s, re.I)
+    cand = m.group(1) if m else None
+    if cand is None:
+        m = re.match(r"^(?:what(?:'s|\s+is)|whats)\s+(.+?)\s+on\s+(?:the\s+)?calculator$", s, re.I)
+        cand = m.group(1) if m else None
+    if not cand:
+        return None
+    parsed = numbers.parse_arithmetic(cand)
+    if parsed is None:
+        return None
+    expr, answer = parsed
+    return Intent("calculate", text=expr, answer=answer)
 
 # Localized instant phrases (language phase 1): exact full phrases mapped to
 # the English canonical command, and verb prefixes ("escribe hola" -> "type
@@ -344,6 +409,8 @@ class Intent:
     count: int = 1
     scale: float = 1.0  # repeat: 1 = again, 0.5 = a little more
     pages: float = 0.0  # scroll: signed pages (down > 0); plan() turns it into pixels of the frame
+    when: str = ""  # remind: normalized time phrase for schedules.parse_schedule
+    answer: str = ""  # calculate: formatted result shown by the calculator
 
 
 def _quoted(s: str) -> str | None:
@@ -413,6 +480,13 @@ def match(
         return None
     verb = verb_match.group(1).lower()
     rest = (verb_match.group(2) or "").strip()
+
+    if verb in ("remind", "set"):
+        if remind := _match_remind(s):
+            return remind
+    if verb in ("do", "calculate", "compute", "work", "what", "what's", "whats"):
+        if calc := _match_calculate(s):
+            return calc
 
     if verb == "type" and rest:
         q = _quoted(rest)
@@ -534,6 +608,179 @@ def match(
     return None
 
 
+def _connector_positions(text: str) -> list[tuple[int, int]]:
+    """Byte spans of top-level ``and`` / ``then`` / ``,`` / ``;``.
+
+    Connectors inside quotes are ignored, so ``type "wait and see"`` is one
+    clause. An apostrophe inside a word (``don't``) is not a quote.
+    """
+    spans: list[tuple[int, int]] = []
+    quote = ""
+    i = 0
+    while i < len(text):
+        ch = text[i]
+        if quote:
+            if ch == quote:
+                quote = ""
+            i += 1
+            continue
+        if ch in _QUOTE_PAIRS and not (ch == "'" and i > 0 and text[i - 1].isalnum()):
+            quote = _QUOTE_PAIRS[ch]
+            i += 1
+            continue
+        if ch in ",;":
+            spans.append((i, i + 1))
+            i += 1
+            continue
+        m = re.match(r"\b(?:and|then)\b", text[i:], re.I)
+        if m:
+            spans.append((i, i + m.end()))
+            i += m.end()
+            continue
+        i += 1
+    return spans
+
+
+def split_clauses(text: str) -> list[str] | None:
+    """Split a chained command into independent clauses, or None if it is not
+    a chain. Every clause after the first must begin with an instant verb;
+    otherwise the whole phrase is left for the planner.
+    """
+    if not isinstance(text, str) or "\n" in text.strip():
+        return None
+    spans = _connector_positions(text)
+    if not spans:
+        return None
+    clauses: list[str] = []
+    start = 0
+    for begin, end in spans:
+        left = text[start:begin].strip()
+        right = text[end:].strip()
+        right = re.sub(r"^(?:and\s+)?then\s+", "", right, flags=re.I).strip()
+        if not right or not _CLAUSE_VERB.match(right):
+            return None
+        if not left:
+            # "..., then open X": the comma already ended the clause; the
+            # connector that follows it is just a continuation.
+            start = end
+            continue
+        clauses.append(left)
+        start = end
+    tail = re.sub(r"^then\s+", "", text[start:].strip(), flags=re.I).strip()
+    if not tail:
+        return None
+    clauses.append(tail)
+    if len(clauses) < 2 or any(not c for c in clauses):
+        return None
+    return clauses
+
+
+def _chain_pieces(text: str) -> list[tuple[str, int]] | None:
+    """(clause, absolute start offset) split on top-level connectors."""
+    if not isinstance(text, str) or "\n" in text.strip():
+        return None
+    spans = _connector_positions(text)
+    if not spans:
+        return None
+    pieces: list[tuple[str, int]] = []
+    start = 0
+    for begin, end in spans:
+        left_start = start
+        while left_start < begin and text[left_start].isspace():
+            left_start += 1
+        left = text[left_start:begin].strip()
+        if left:
+            pieces.append((left, left_start))
+        start = end
+    tail_start = start
+    while tail_start < len(text) and (text[tail_start].isspace() or text[tail_start] in ",;"):
+        tail_start += 1
+    m = re.match(r"(?:and\s+)?then\s+", text[tail_start:], re.I)
+    if m:
+        tail_start += m.end()
+    tail = text[tail_start:].strip()
+    if tail:
+        pieces.append((tail, tail_start))
+    return pieces if len(pieces) >= 2 else None
+
+
+def match_chain(
+    text: str,
+    *,
+    last_scroll: tuple[float, int, int] | None = None,
+    now: float | None = None,
+    platform: str | None = None,
+    app: str | None = None,
+) -> list[Intent] | None:
+    """Every clause of a chained command, matched with zero model calls.
+
+    Returns None (use :func:`match`, :func:`match_chain_partial` or the
+    planner) unless the whole phrase is two or more instant commands. A chain
+    that starts with "type" stays on the planner path: the dictation payload
+    is greedy, so "type hello and open Brave" may mean typing the whole tail.
+    """
+    clauses = split_clauses(text)
+    if clauses is None:
+        return None
+    intents: list[Intent] = []
+    for clause in clauses:
+        intent = match(clause, last_scroll=last_scroll, now=now, platform=platform, app=app)
+        if intent is None:
+            return None
+        intents.append(intent)
+    if len(intents) < 2 or intents[0].kind == "type":
+        return None
+    return intents
+
+
+def match_chain_partial(
+    text: str,
+    *,
+    last_scroll: tuple[float, int, int] | None = None,
+    now: float | None = None,
+    platform: str | None = None,
+    app: str | None = None,
+) -> tuple[list[Intent], str] | None:
+    """Leading instant clauses plus the rest for the planner.
+
+    "open Brave and summarize my screen" -> ([Intent("open", "Brave")],
+    "summarize my screen"). Returns None when no leading clause matches or
+    the chain starts with a greedy "type" clause.
+    """
+    pieces = _chain_pieces(text)
+    if pieces is None:
+        return None
+    intents: list[Intent] = []
+    remainder = ""
+    for clause, offset in pieces:
+        intent = match(clause, last_scroll=last_scroll, now=now, platform=platform, app=app)
+        if intent is None:
+            remainder = text[offset:].strip()
+            break
+        if not intents and intent.kind == "type":
+            return None
+        intents.append(intent)
+    if not intents:
+        return None
+    return intents, remainder
+
+
+def plan_chain(intents: list[Intent], width: int, height: int, pointer: tuple[int, int] | None = None) -> list[str]:
+    """Command lines for all intents in a chain, in spoken order."""
+    lines: list[str] = []
+    calc_open = False
+    for intent in intents:
+        piece = plan(intent, width, height, pointer)
+        if intent.kind == "calculate":
+            if calc_open:
+                piece = [line for line in piece if not line.startswith('open "Calculator"')]
+            calc_open = True
+        elif intent.kind == "open" and intent.text.strip().lower().rstrip(".") in {"calculator", "calc", "the calculator"}:
+            calc_open = True
+        lines.extend(piece)
+    return lines
+
+
 def _scaled(v: int, k: float) -> int:
     """`v` times `k`, at least one 40 px line, same direction."""
     if not v:
@@ -566,6 +813,15 @@ def plan(intent: Intent, width: int, height: int, pointer: tuple[int, int] | Non
         return ["press " + "+".join(intent.keys)]
     if k == "type":
         return ["type " + quote(intent.text)]
+    if k == "calculate":
+        if not intent.text:
+            raise InstantError("nothing to calculate")
+        lines = ['open "Calculator"', "type " + quote(intent.text + "=")]
+        if intent.answer:
+            lines.append("say " + quote(intent.answer))
+        return lines
+    if k == "remind":
+        raise InstantError("reminders are scheduled by the session, not as instant lines")
     if k == "open":
         if error := link_error(intent.text):
             raise InstantError(error)

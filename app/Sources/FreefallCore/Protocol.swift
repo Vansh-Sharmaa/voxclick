@@ -38,6 +38,8 @@ public enum EventType {
     public static let confirmRequest = "confirm.request"
     public static let inkDraw = "ink.draw"
     public static let say = "say"
+    /// One labelled step in the live activity feed.
+    public static let step = "step"
     public static let taskUpdated = "task.updated"
     public static let clockReport = "clock.report"
     public static let error = "error"
@@ -593,6 +595,14 @@ public struct InkDraw: Codable, Equatable, Sendable {
 }
 
 public struct SayEvent: Codable, Equatable, Sendable { public var text: String }
+
+public struct StepEvent: Codable, Equatable, Sendable {
+    public var index: Int
+    public var label: String
+    public var verb: String
+    public var line: String
+    public var cmd_id: String?
+}
 
 public struct RoutineStep: Codable, Equatable, Sendable {
     public var action: String

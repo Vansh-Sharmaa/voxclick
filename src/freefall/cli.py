@@ -44,6 +44,8 @@ def _config_from_args(args) -> Config:
         "stt": getattr(args, "stt", None),
         "stt_language": getattr(args, "stt_language", None),
         "language": getattr(args, "language", None),
+        "voice_profile": getattr(args, "voice_profile", None),
+        "plans": getattr(args, "plans", None),
         "runs_dir": getattr(args, "runs_dir", None),
         "pointer": getattr(args, "pointer", None),
         "approval_mode": getattr(args, "approval", None),
@@ -795,6 +797,7 @@ async def _run_async(args, cfg: Config) -> int:
     from .act.backend import make_input_backend
     from .act.executor import Executor
     from .brain import Brain, BrainConfig, Printer, timing_table
+    from .brain.lang import LanguageLock
     from .capture.backends import make_backend
     from .capture.capturer import Capturer
     from .capture.displays import cursor_position, pick_display
@@ -880,6 +883,11 @@ async def _run_async(args, cfg: Config) -> int:
         fast_path=cfg.risk_fast_path,
     )
     tasks = TaskStore(Path(cfg.data_dir) / "tasks.sqlite", session=tele.session_id)
+    from .schedules import ScheduleStore
+    from .tasks.recovery import RunJournal
+
+    schedules = ScheduleStore(Path(cfg.data_dir) / "schedules.json")
+    journal = RunJournal(Path(cfg.runs_dir) / "recovery.jsonl")
     from .act.ax import element_chain
 
     brain = Brain(
@@ -903,6 +911,11 @@ async def _run_async(args, cfg: Config) -> int:
             app_response_timeout_s=cfg.app_response_timeout_s,
             coordinate_space=cfg.coordinate_space,
             language=cfg.language or cfg.stt_language,
+            voice_profile=cfg.voice_profile,
+            language_lock=LanguageLock.from_config(cfg),
+            plans=cfg.plans,
+            schedules=schedules,
+            journal=journal,
             dry_run=not live,
             show_events=not args.quiet,
         ),
@@ -1058,6 +1071,7 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
     (possibly a partial, before the user finished speaking)."""
     from .audio import VoicePipeline, make_stt, mic_chunks, wav_chunks
     from .audio.stt import missing_key
+    from .brain.lang import LanguageLock
     from .audio.voice import TranscriptionFailed, VoiceDecisionFailed
     from .audio.early import early_enabled
 
@@ -1092,6 +1106,8 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
         on_intent=on_intent,
         on_final=on_final,
         early=early_enabled(cfg),
+        wake_word=getattr(cfg, "wake_word", ""),
+        language_lock=LanguageLock.from_config(cfg),
     )
     source = wav_chunks(args.voice_file, realtime=True) if args.voice_file else mic_chunks()
     out(f"voice: {'file ' + args.voice_file if args.voice_file else 'microphone'} -> VAD -> {stt.name}")
@@ -1408,6 +1424,17 @@ def build_parser() -> argparse.ArgumentParser:
         help="reply and command language (ISO 639-1, e.g. hi, es, zh, fr): replies and instant commands "
         "follow it; default: same as --stt-language, else the task's own language",
     )
+    r.add_argument(
+        "--voice-profile",
+        choices=["conversation"],
+        help="spoken-reply style: conversation writes short, plain say lines that speak cleanly",
+    )
+    r.add_argument(
+        "--plans",
+        action="store_true",
+        default=None,
+        help="let the planner emit typed dependency graphs for compound requests (Phase B)",
+    )
     mode = r.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true", default=True, help="print commands, inject nothing (default)")
     mode.add_argument("--live", action="store_true", help="inject real input")
@@ -1491,6 +1518,17 @@ def build_parser() -> argparse.ArgumentParser:
     serve.add_argument("--stt-language", metavar="CODE", help=STT_LANGUAGE_HELP)
     serve.add_argument(
         "--language", metavar="CODE", help="reply and command language (ISO 639-1); default: same as --stt-language"
+    )
+    serve.add_argument(
+        "--voice-profile",
+        choices=["conversation"],
+        help="spoken-reply style: conversation writes short, plain say lines that speak cleanly",
+    )
+    serve.add_argument(
+        "--plans",
+        action="store_true",
+        default=None,
+        help="let the planner emit typed dependency graphs for compound requests (Phase B)",
     )
     serve.add_argument("--runs-dir", help="write a JSONL timing log per app session here (local only)")
     serve.add_argument("--pointer", help="pointer lane for `point` lines: dexter or dexter:ws://host:port/ws")
@@ -1579,6 +1617,27 @@ def build_parser() -> argparse.ArgumentParser:
     nr.add_argument("app")
     nsub.add_parser("clear", help="forget all notes for all apps")
     notes.set_defaults(func=cmd_notes)
+
+    remind = sub.add_parser("remind", help="reminders: list, add, remove")
+    remind.add_argument("--config", help="TOML config path")
+    remind.add_argument("--json", action="store_true", help="one JSON object (Freefall.app reads it)")
+    rsub = remind.add_subparsers(dest="remind_cmd")
+    rsub.add_parser("list", help="show active reminders (the default)")
+    ra = rsub.add_parser("add", help='add a reminder: freefall remind add "buy milk" "at 18:00"')
+    ra.add_argument("text")
+    ra.add_argument("when")
+    rr = rsub.add_parser("remove", help="remove a reminder by id")
+    rr.add_argument("id", type=int)
+    remind.set_defaults(func=cmd_remind)
+
+    recover = sub.add_parser("recover", help="restart recovery: inspect or replay safe plan steps")
+    recover.add_argument("--config", help="TOML config path")
+    recover.add_argument("--live", action="store_true", help="inject the resumed lines (default: dry run)")
+    rsub2 = recover.add_subparsers(dest="recover_cmd")
+    rsub2.add_parser("list", help="show recorded runs and what can be resumed (the default)")
+    rr2 = rsub2.add_parser("run", help="replay the safe steps of a run")
+    rr2.add_argument("run_id")
+    recover.set_defaults(func=cmd_recover)
     return p
 
 
@@ -1597,6 +1656,100 @@ def _running_apps() -> list[tuple[str, str]]:
         if shown and url is not None:
             out.append((str(url.lastPathComponent()), str(shown)))
     return out
+
+
+def cmd_recover(args) -> int:
+    from .tasks.recovery import RunJournal
+
+    cfg = _config_from_args(args)
+    journal = RunJournal(Path(cfg.runs_dir) / "recovery.jsonl")
+    action = getattr(args, "recover_cmd", None) or "list"
+    if action == "list":
+        ids = journal.run_ids()
+        if not ids:
+            print("no recorded runs")
+            return 0
+        for run_id in ids:
+            print(journal.recover(run_id).summary())
+        return 0
+
+    report = journal.recover(args.run_id)
+    for record in report.abandoned:
+        print(f"not replaying side-effecting step {record.step_id}: {record.line}")
+    if not report.resume:
+        print("no safe steps to resume")
+        return 1
+
+    from .act.executor import Executor
+    from .act.quartz import DryRunBackend
+    from .brain import Brain, BrainConfig
+    from .capture.ring import FrameRing
+    from .clock import SessionClock
+    from .decide.fake import FakeDecider
+    from .providers.fake import FakeProvider
+    from .safety.gate import SafetyGate
+    from .safety.killswitch import KillSwitch
+    from .tasks import TaskStore
+    from .types import Frame
+
+    clock = SessionClock()
+    ring = FrameRing(cfg.ring_size)
+    ring.push(Frame(b"\xff\xd8jpeg", 1280, 720, clock.now()))
+    killswitch = KillSwitch()
+    decider = FakeDecider({"risk": 0, "step_done": 0.9})
+    backend = DryRunBackend()
+    executor = Executor(backend, clock, killswitch, live=bool(getattr(args, "live", False)))
+    brain = Brain(
+        provider=FakeProvider(script=""),
+        decider=decider,
+        ring=ring,
+        executor=executor,
+        gate=SafetyGate(decider, live=bool(getattr(args, "live", False))),
+        clock=clock,
+        killswitch=killswitch,
+        tasks=TaskStore(),
+        config=BrainConfig(dry_run=not getattr(args, "live", False), max_seconds=cfg.max_seconds),
+        printer=lambda msg: print(msg),
+    )
+    for record in report.resume:
+        journal.mark_resumed(args.run_id, record.step_id, record.action, record.line)
+    result = asyncio.run(brain.run_lines(report.lines, title=f"recover {args.run_id}"))
+    print(f"recovery: {result.status} — {result.summary or f'{result.commands} command(s)'}")
+    return 0 if result.status in ("done", "ok") else 1
+
+
+def cmd_remind(args) -> int:
+    from .schedules import ScheduleStore, format_when
+
+    cfg = _config_from_args(args)
+    store = ScheduleStore(Path(cfg.data_dir) / "schedules.json")
+    action = getattr(args, "remind_cmd", None) or "list"
+    try:
+        if action == "add":
+            reminder = store.add_phrase(args.text, args.when)
+            line = f"#{reminder.id}: {reminder.text} at {format_when(reminder.due_at)}"
+            if reminder.repeat:
+                line += f" ({reminder.repeat})"
+            print(line)
+        elif action == "remove":
+            if not store.remove(args.id):
+                print(f"no reminder #{args.id}", file=sys.stderr)
+                return 1
+            print(f"removed reminder #{args.id}")
+        else:
+            items = store.list()
+            if not items:
+                print("no reminders yet: freefall remind add \"buy milk\" \"at 18:00\"")
+            for item in items:
+                line = f"#{item.id}: {item.text} at {format_when(item.due_at)}"
+                if item.repeat:
+                    line += f" ({item.repeat})"
+                print(line)
+            print(f"(stored in {store.path})")
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    return 0
 
 
 def cmd_notes(args) -> int:

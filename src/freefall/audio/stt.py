@@ -384,6 +384,29 @@ class FakeSTT:
         return " ".join(words[:n])
 
 
+async def transcribe_pinned(stt: STT, pcm: bytes, rate: int, language: str) -> str | None:
+    """Re-read audio with the language pinned, or None when this STT cannot pin.
+
+    Cloud backends expose ``language``; the on-device models expose
+    ``language_hint``. The attribute is restored afterwards so one STT object
+    can serve mixed-language sessions.
+    """
+    code = normalize_language(language)
+    if not code:
+        return None
+    if hasattr(stt, "language"):
+        old, name = getattr(stt, "language"), "language"
+    elif hasattr(stt, "language_hint"):
+        old, name = getattr(stt, "language_hint"), "language_hint"
+    else:
+        return None
+    setattr(stt, name, code)
+    try:
+        return await stt.transcribe(pcm, rate)
+    finally:
+        setattr(stt, name, old)
+
+
 def voice_stays_local(config: Config) -> bool:
     """True when speech-to-text is the loopback Whisper server or a speech
     model the brain runs itself ("Voice stays on this Mac"). Live mode, which

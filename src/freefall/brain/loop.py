@@ -14,7 +14,7 @@ import re
 import sys
 import time
 from dataclasses import dataclass, field, replace
-from typing import Callable, TextIO, Protocol
+from typing import Any, Callable, TextIO, Protocol
 
 from ..act.events import HeldState, OSEvent
 from ..act.executor import ExecResult
@@ -44,7 +44,10 @@ from ..providers.base import Message, Provider
 from ..redact import error_text
 from ..safety.gate import AX_FOCUS_FAILED, FOCUS_KEYS, MODIFIER_KEYS, SafetyGate, Verdict, leaves_field_at
 from ..safety.killswitch import KillSwitch
+from ..schedules import format_when
 from ..tasks import TaskStore
+from ..tasks.recovery import DONE, FAILED, SKIPPED, RunJournal
+from ..tasks.scheduler import AgentContext, PlanError, Scheduler, build_plan
 from ..telemetry import Telemetry
 from ..types import Frame
 from ..platforms import resolve_platform
@@ -111,6 +114,12 @@ class BrainConfig:
     # The user's spoken language (ISO 639-1, "" = not set): a hint in the
     # planner prompt. Command words stay English whatever it is.
     language: str = ""
+    # Spoken-reply style: "conversation" adds a prompt hint for short, plain
+    # say lines that speak cleanly; "" keeps the default terse style.
+    voice_profile: str = ""
+    # Optional language lock (brain.lang.LanguageLock): detects a reply written
+    # in a look-alike script and tells the planner to correct on the next turn.
+    language_lock: Any = None
     # Guide mode: the teaching prompt, and every line outside GUIDE_VERBS is
     # refused here before the safety gate or the client sees it. A turn that
     # does not ask to inspect ends the run: the user acts next.
@@ -132,6 +141,15 @@ class BrainConfig:
     # refused here with feedback, and the rest of that turn is skipped: its
     # typing would land in the target app instead.
     background: bool = False
+    # Typed dependency graphs from the planner (Phase B). Off by default:
+    # the ordinary line grammar is unchanged until the user opts in.
+    plans: bool = False
+    # Reminder store (schedules.ScheduleStore). When set, the planner can
+    # emit `remind "text" at 6` lines and the brain records them.
+    schedules: Any = None
+    # Run journal (tasks.recovery.RunJournal). Plan steps are recorded so a
+    # restart can resume safe steps without replaying side effects.
+    journal: Any = None
 
 
 # Shortcuts the system handles, not the app in front, per platform. Key names
@@ -878,6 +896,23 @@ class Brain:
         finally:
             self.gate.confirm = confirm
 
+    def _check_reply_language(self, text: str) -> None:
+        """Detect a reply in a look-alike script and tell the planner next turn.
+
+        The line is still shown to the user (never silently dropped); the
+        feedback asks the model to keep the same language as the request.
+        """
+        lock = self.cfg.language_lock
+        if lock is None or not getattr(lock, "enabled", False) or not text:
+            return
+        if lock.reply_ok(text, self.task):
+            return
+        name = getattr(self.cfg, "language", "") or "the user's language"
+        self.feedback.append(
+            f"Reply language: the user asked in {name} but you wrote in a different script. "
+            f"Write say and answer lines in {name} from now on."
+        )
+
     async def _dispatch(
         self,
         cmd: Command,
@@ -888,6 +923,12 @@ class Brain:
     ) -> None:
         """Gate and run one line. `plan` is the `_plan(cmd)` the caller made
         for `assessment`; a fast line checked again gets the same keywords."""
+        if cmd.verb == "plan":
+            await self._run_plan(cmd, frame, timing)
+            return
+        if cmd.verb == "remind":
+            self._remind(cmd, timing)
+            return
         if self._stopping():
             self._not_run(cmd)
             self.confirmed.append(f"{cmd.as_written} (skipped: interrupted)")
@@ -941,9 +982,11 @@ class Brain:
         elif cmd.verb == "say":
             self.print(f'say: "{cmd.args["text"]}"')
             self.said.append(cmd.args["text"])
+            self._check_reply_language(cmd.args["text"])
         elif cmd.verb in ("answer", "el_answer"):
             self.print(f"answer: {len(cmd.args['text'])} chars")
             self.said.append(cmd.args["text"])
+            self._check_reply_language(cmd.args["text"])
         elif cmd.verb == "inspect":
             self._inspect(cmd, frame)
         elif cmd.verb == "done":
@@ -1295,6 +1338,9 @@ class Brain:
             app_client=self.cfg.app_client,
             draw=self.cfg.draw,
             draw_visible=self.cfg.draw_visible,
+            voice_profile=self.cfg.voice_profile,
+            plans=self.cfg.plans,
+            reminders=self.cfg.schedules is not None,
         )
         messages = [Message("system", prompt), Message("user", context)]
         self.print(
@@ -1732,6 +1778,120 @@ class Brain:
         return p
 
     # -------------------------------------------------------------------- run
+    def _remind(self, cmd: Command, timing: ActionTiming) -> None:
+        """Record a reminder from the planner; the session ticks it later."""
+        store = self.cfg.schedules
+        if store is None:
+            self.feedback.append("Reminders are not available in this session.")
+            self.confirmed.append(f"{cmd.as_written} (unavailable)")
+            self._finish_timing(timing)
+            return
+        wall = self.clock.wall(self.clock.now())
+        try:
+            reminder = store.add_phrase(cmd.args["text"], cmd.args["when"], wall)
+        except ValueError as exc:
+            self.feedback.append(f"remind: {exc}")
+            self.confirmed.append(f"{cmd.as_written} (error: {exc})")
+            timing.extra["error"] = str(exc)
+            self._finish_timing(timing)
+            return
+        when = format_when(reminder.due_at, wall)
+        self.confirmed.append(f"{cmd.as_written} (saved: {when})")
+        self.print(f"  reminder #{reminder.id}: {reminder.text} at {when}")
+        self._log("reminder_added", id=reminder.id, due_at=reminder.due_at, repeat=reminder.repeat)
+        self._finish_timing(timing)
+
+    async def _run_plan(self, cmd: Command, frame: Frame, timing: ActionTiming) -> None:
+        """Run a typed dependency graph through the scheduler.
+
+        Every step expands to an ordinary command line and is dispatched
+        through the same gate, modes and client acknowledgements as a planner
+        line. Nothing here bypasses the safety gate.
+        """
+        try:
+            steps = build_plan(cmd.args.get("steps") or [])
+        except PlanError as exc:
+            self.feedback.append(f"plan refused: {exc}")
+            self.confirmed.append(f"{cmd.as_written} (error: {exc})")
+            timing.extra["error"] = str(exc)
+            self._finish_timing(timing)
+            return
+
+        cancel = asyncio.Event()
+        if self._stopping():
+            cancel.set()
+        counter = 0
+        journal = self.cfg.journal
+        run_id = journal.new_run() if journal is not None else ""
+        journalled: set[str] = set()
+
+        async def execute(step, context):
+            nonlocal counter
+            if self._stopping():
+                cancel.set()
+                raise asyncio.CancelledError()
+            line = step.line
+            if not line:
+                raise PlanError(f"step {step.id}: no command line")
+            table = self.elements.for_frame(frame.width, frame.height) if self.elements else None
+            sub = parse_line(line, width=frame.width, height=frame.height, elements=table)
+            if not isinstance(sub, Command):
+                reason = sub.reason if isinstance(sub, Rejected) else "invalid line"
+                raise PlanError(f"step {step.id}: {reason}")
+            if sub.verb == "plan":
+                raise PlanError(f"step {step.id}: nested plans are not allowed")
+            if journal is not None and step.id not in journalled:
+                journalled.add(step.id)
+                journal.start(run_id, step.id, step.action, line)
+            counter += 1
+            t = self.clock.now()
+            sub_timing = ActionTiming(1, counter, sub.raw, frame.t, t, t, t, t)
+            status, error = DONE, ""
+            try:
+                await self._dispatch(sub, sub_timing, frame)
+                if cancel.is_set():
+                    raise asyncio.CancelledError()
+                if sub_timing.extra.get("error") or sub_timing.extra.get("verdict") == "deny":
+                    error = sub_timing.extra.get("error") or "denied"
+                    status = FAILED
+                    raise PlanError(f"step {step.id}: {error}")
+            except BaseException:
+                if journal is not None and status == DONE:
+                    status = FAILED
+                    error = "interrupted"
+                raise
+            finally:
+                if journal is not None:
+                    journal.finish(run_id, step.id, status, error, action=step.action, line=line)
+            return sub.as_written
+
+        scheduler = Scheduler(concurrency=4, retries=1, timeout_s=self.cfg.max_seconds)
+        report = await scheduler.run(steps, execute, cancel=cancel, context=AgentContext(task=self.task))
+        skipped = [r for r in report.results.values() if r.skipped]
+        failed = [r for r in report.results.values() if not r.ok and not r.skipped]
+        summary = f"{len(steps)} step(s): {len(report.results) - len(skipped) - len(failed)} ok"
+        if skipped:
+            summary += f", {len(skipped)} skipped"
+        if failed:
+            summary += f", {len(failed)} failed"
+        if report.cancelled:
+            summary += ", stopped"
+        self.confirmed.append(summary)
+        if failed:
+            self.feedback.append(f"plan: {failed[0].error}")
+        self._log(
+            "plan",
+            steps=len(steps),
+            ok=report.ok,
+            results=len(report.results),
+            skipped=len(skipped),
+            failed=len(failed),
+        )
+        timing.extra["plan"] = report.as_dict()
+        if self._stopping():
+            timing.extra["skipped"] = True
+        self._finish_timing(timing)
+
     async def run_lines(self, lines: list[str], *, title: str = "Workflow") -> RunResult:
         """Run a fixed list of command lines (a saved workflow, a scripted
         sequence) through the same gate, executor and modes as planner lines.

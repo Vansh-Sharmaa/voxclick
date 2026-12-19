@@ -128,6 +128,7 @@ public sealed class AppState : INotifyPropertyChanged
     private bool _onboarded = false;
     private string _approvalMode = "smart";
     private string _replyLanguage = "";
+    private bool _voiceProfile = false;
     private DateTime _lastUpdateCheckUtc = DateTime.MinValue;
     private double[]? _pendingRegion;
     private string? _pendingReferenceImage;
@@ -171,6 +172,7 @@ public sealed class AppState : INotifyPropertyChanged
     private bool _storyMemoryEnabled = true;
     private readonly PersonalCommandStore _personalCommands;
     private readonly ObservableCollection<TaskRecord> _tasks = new();
+    private readonly ObservableCollection<StepRecord> _steps = new();
     private readonly object _conversationGate = new();
     private readonly List<ConversationTurn> _conversation = new();
     
@@ -710,6 +712,23 @@ public sealed class AppState : INotifyPropertyChanged
         }
     }
 
+    /// <summary>
+    /// Conversation voice: ask the brain for short, plain, speakable say lines.
+    /// Passed to the brain as --voice-profile conversation (read at brain start).
+    /// </summary>
+    public bool VoiceProfile
+    {
+        get => _voiceProfile;
+        set
+        {
+            if (SetProperty(ref _voiceProfile, value))
+            {
+                _settingsManager.Set("voiceProfile", value);
+                BrainSettingsChanged();
+            }
+        }
+    }
+
     /// <summary>One-shot region in frame pixels for the next request sent to the brain.</summary>
     public double[]? PendingRegion => _pendingRegion;
 
@@ -925,14 +944,25 @@ public sealed class AppState : INotifyPropertyChanged
 
     public string ProviderSpec => BrainLaunch.ProviderSpec(Provider, Model);
 
-    /// <summary>--stt / --stt-language for the brain; read once at brain start.</summary>
-    public string[] VoiceArguments => BrainLaunch.SpeechArguments(VoiceLocal, VoiceEngine, VoiceLanguage);
+    /// <summary>--stt / --stt-language / --voice-profile for the brain; read once at brain start.</summary>
+    public string[] VoiceArguments
+    {
+        get
+        {
+            var args = new List<string>(BrainLaunch.SpeechArguments(VoiceLocal, VoiceEngine, VoiceLanguage));
+            args.AddRange(BrainLaunch.VoiceProfileArguments(VoiceProfile));
+            return args.ToArray();
+        }
+    }
 
     public string[] BrainArguments => new[] { "serve" }; // Simplified
 
     public string EffectiveMode => ForcedMode ? "dry-run" : Mode.ToString().ToLower();
 
     public ObservableCollection<TaskRecord> Tasks => _tasks;
+
+    /// <summary>Live, labelled steps from the brain, newest first.</summary>
+    public ObservableCollection<StepRecord> Steps => _steps;
 
     public MemoryStore Memory => _memory;
 
@@ -2698,6 +2728,25 @@ public sealed class AppState : INotifyPropertyChanged
             return;
         }
 
+        if (WindowLayout.TryParseOpenGrid(trimmed, out var gridPlacements))
+        {
+            TrackLocal(trimmed, "open and arrange windows", () => RunOpenGridAsync(gridPlacements));
+            return;
+        }
+
+        if (WindowLayout.TryParseOpenPlacements(trimmed, out var openPlacements))
+        {
+            TrackLocal(trimmed, "open and arrange windows", () => RunOpenGridAsync(openPlacements));
+            return;
+        }
+
+        if (WindowLayout.TryParsePlacementCommand(trimmed, out var placeVerb, out var placeTarget, out var placeSlot) &&
+            placeVerb == "open")
+        {
+            TrackLocal(trimmed, $"open {placeTarget} at {placeSlot}", () => RunOpenAtSlotAsync(placeTarget, placeSlot, trimmed));
+            return;
+        }
+
         if (AndroidBridge.TryHandle(
                 trimmed,
                 _settingsManager.Get("PhoneBridgeUrl", ""),
@@ -2717,6 +2766,28 @@ public sealed class AppState : INotifyPropertyChanged
             CommandRouter.TrySplitLocal(trimmed, hasGeminiKey, t => _personalCommands.TryMatch(t, out _), out var localParts))
         {
             TrackLocal(trimmed, DescribeDecisions(localParts), () => RunLocalSequenceAsync(localParts));
+            return;
+        }
+
+        // Mixed sentence: run the leading local commands now, send only the
+        // remainder to the brain ("open notepad and summarize this page").
+        if (decision.Kind != RouteKind.Local &&
+            CommandRouter.TrySplitPartialLocal(trimmed, hasGeminiKey, t => _personalCommands.TryMatch(t, out _),
+                out var partialParts, out var remainderText))
+        {
+            var mixedAction = DescribeDecisions(partialParts) + " then " + remainderText;
+            TrackLocal(trimmed, mixedAction, async () =>
+            {
+                await RunLocalSequenceAsync(partialParts);
+                if (!_engine.SendInputText(remainderText, null, null))
+                {
+                    _pendingInputs.Enqueue((remainderText, null, null));
+                    if (_engine.Status is ConnectionStatus.Off or ConnectionStatus.Unreachable)
+                    {
+                        Connect();
+                    }
+                }
+            });
             return;
         }
 
@@ -4670,6 +4741,98 @@ public sealed class AppState : INotifyPropertyChanged
         await RunModelFallbackAsync(originalCommand, token);
     }
 
+    private async Task RunOpenAtSlotAsync(string target, WindowSlot slot, string originalCommand)
+    {
+        var before = WindowLayout.ForegroundWindow();
+        var area = WindowLayout.WorkAreaFor(before);
+        await TryOpenAppAsync(target, originalCommand);
+        var deadline = Environment.TickCount64 + 2500;
+        var hwnd = IntPtr.Zero;
+        while (Environment.TickCount64 < deadline)
+        {
+            var fg = WindowLayout.ForegroundWindow();
+            if (fg != IntPtr.Zero && fg != before && !WindowLayout.IsVoxClickWindow(fg))
+            {
+                hwnd = fg;
+                break;
+            }
+            await Task.Delay(120);
+        }
+        if (hwnd == IntPtr.Zero) hwnd = WindowLayout.FindWindowByTitle(target);
+        if (hwnd != IntPtr.Zero) WindowLayout.Place(hwnd, slot, area);
+    }
+
+    private async Task RunOpenGridAsync(List<(string Target, WindowSlot Slot)> placements)
+    {
+        foreach (var item in placements)
+        {
+            await TryOpenAppAsync(item.Target, "open " + item.Target);
+        }
+        var pending = new List<(string Target, WindowSlot Slot)>(placements);
+        var deadline = Environment.TickCount64 + 5000;
+        while (pending.Count > 0 && Environment.TickCount64 < deadline)
+        {
+            for (int i = pending.Count - 1; i >= 0; i--)
+            {
+                var hwnd = WindowLayout.FindWindowByTitle(pending[i].Target);
+                if (hwnd == IntPtr.Zero) continue;
+                WindowLayout.Place(hwnd, pending[i].Slot);
+                pending.RemoveAt(i);
+            }
+            if (pending.Count > 0) await Task.Delay(150);
+        }
+    }
+
+    /// <summary>
+    /// Follow-up listening window: after a spoken question in hands-free mode,
+    /// reopen the mic without the wake phrase once speech finishes. The
+    /// session closes itself after ~5 s of silence.
+    /// </summary>
+    private void MaybeFollowUp(string text)
+    {
+        if (_shutdown || !HandsFree || !VoiceOn || string.IsNullOrWhiteSpace(text)) return;
+        if (!LooksLikeQuestion(text)) return;
+        _ = Task.Run(async () =>
+        {
+            var deadline = Environment.TickCount64 + 20000;
+            await Task.Delay(250).ConfigureAwait(false);
+            while (IsSpeaking && Environment.TickCount64 < deadline)
+            {
+                await Task.Delay(120).ConfigureAwait(false);
+            }
+            await Task.Delay(150).ConfigureAwait(false);
+            if (_shutdown || !HandsFree) return;
+            _dispatcher.TryEnqueue(() =>
+            {
+                if (_shutdown || !HandsFree) return;
+                try
+                {
+                    var app = Microsoft.UI.Xaml.Application.Current as App;
+                    var win = app?.GetOrCreateWindow(
+                        "commandBox",
+                        () => new Freefall.Windows.UI.CommandBoxWindow(this)) as Freefall.Windows.UI.CommandBoxWindow;
+                    if (win != null && !win.IsRecording) win.StartLocalVoice(fromFollowUp: true);
+                }
+                catch (Exception ex)
+                {
+                    StartupLog.Write("follow-up listen", ex);
+                }
+            });
+        });
+    }
+
+    private static bool LooksLikeQuestion(string text)
+    {
+        var t = (text ?? string.Empty).Trim();
+        if (t.Length == 0) return false;
+        if (t.EndsWith("?", StringComparison.Ordinal)) return true;
+        var low = t.ToLowerInvariant();
+        return low.StartsWith("do you want") || low.StartsWith("would you like") ||
+               low.StartsWith("should i") || low.StartsWith("shall i") ||
+               low.StartsWith("which ") || low.Contains("please confirm") ||
+               low.Contains("can you confirm");
+    }
+
     public void StopSession()
     {
         CancelDynamicAiAction();
@@ -4766,6 +4929,8 @@ public sealed class AppState : INotifyPropertyChanged
             return;
         }
 
+        MaybeFollowUp(text);
+
         if (UseKokoroVoice)
         {
             // In Live mode Kokoro answers only when it owns speech for that live turn.
@@ -4793,7 +4958,10 @@ public sealed class AppState : INotifyPropertyChanged
         }
 
         _speech ??= new SystemSpeech { Voice = FindVoice(VoiceName), Rate = VoiceRate };
-        _speech.Speak(text);
+        // Kokoro cleans inside SplitSentences; the Windows voice must not
+        // read markdown, links or bullets aloud. This also covers Kokoro's
+        // offline fallback, which routes through here with the raw line.
+        _speech.Speak(SpeechText.Clean(text));
     }
 
     private async Task<bool> EnsureVoiceAsync()
@@ -5100,6 +5268,7 @@ public sealed class AppState : INotifyPropertyChanged
         };
 
         _engine.TaskUpdated += ApplyTask;
+        _engine.Step += ApplyStep;
         _engine.Ink += ApplyInk;
         _engine.Safety += ApplySafetyTarget;
         _engine.Say += text =>
@@ -5115,6 +5284,11 @@ public sealed class AppState : INotifyPropertyChanged
             BrainNote = $"{error.Code}: {error.Message}";
             Label = BuddyState.Error;
             RaiseNotice("VoxClick error", error.Message);
+            if (VoiceOn)
+            {
+                var line = SpeechText.Clean(error.Message).Replace((char)13, ' ').Replace((char)10, ' ').Trim();
+                if (line.Length > 0) Speak(line);
+            }
         };
 
         _engine.AudioOut += pcm => _voice?.Play(pcm);
@@ -5261,6 +5435,25 @@ public sealed class AppState : INotifyPropertyChanged
 
         _lastState = snapshot;
         _engine.SendState(snapshot.Held, snapshot.FrontmostApp, new[] { snapshot.X, snapshot.Y }, snapshot.AxFocus, snapshot.DriveConsent);
+    }
+
+    private void ApplyStep(JsonElement data)
+    {
+        var step = StepRecord.FromWire(data);
+        if (step is null)
+        {
+            return;
+        }
+
+        _dispatcher.TryEnqueue(() =>
+        {
+            _steps.Insert(0, step);
+            while (_steps.Count > 40)
+            {
+                _steps.RemoveAt(_steps.Count - 1);
+            }
+            OnPropertyChanged(nameof(Steps));
+        });
     }
 
     private void ApplyTask(JsonElement data)
@@ -5625,6 +5818,7 @@ public sealed class AppState : INotifyPropertyChanged
         Onboarded = _settingsManager.GetBool("onboarded", false);
         ApprovalMode = _settingsManager.Get("approvalMode", "smart");
         ReplyLanguage = _settingsManager.Get("replyLanguage", "");
+        VoiceProfile = _settingsManager.GetBool("voiceProfile", false);
         if (DateTime.TryParse(
                 _settingsManager.Get("lastUpdateCheckUtc", ""),
                 null,
@@ -5792,6 +5986,36 @@ public class StepRecord
     public double? Check { get; set; }
     public double? WaitedMs { get; set; }
     public double TotalMs => new[] { See, Send, Think, Act, App, Check }.Where(x => x.HasValue).Sum(x => x.Value);
+
+    /// <summary>The brain's step wire event becomes a timeline row.</summary>
+    public static StepRecord? FromWire(JsonElement data)
+    {
+        if (data.ValueKind != JsonValueKind.Object
+            || !data.TryGetProperty("label", out var label)
+            || label.ValueKind != JsonValueKind.String)
+        {
+            return null;
+        }
+
+        var text = label.GetString();
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return null;
+        }
+
+        string Str(string key) => data.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.String
+            ? value.GetString() ?? ""
+            : "";
+        var index = data.TryGetProperty("index", out var i) && i.TryGetInt32(out var n) ? n : 0;
+        return new StepRecord
+        {
+            Id = index.ToString(),
+            Text = text!,
+            Line = Str("line"),
+            Status = "done",
+            Via = Str("verb"),
+        };
+    }
 }
 
 public class CompanionSettings
