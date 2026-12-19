@@ -312,3 +312,43 @@ def test_missed_task_schedule_is_reported_and_not_run_late(tmp_path):
     assert any("Missed scheduled task: Morning mail" in text for text in says)
     saved = ScheduleStore(tmp_path / "data" / "schedules.json").list()
     assert saved == []  # one-shot claimed done, never run late
+
+def test_cli_remind_v2_add_task_list_edit_and_remove(tmp_path, capsys):
+    from freefall.cli import main
+
+    cfg = tmp_path / "config.toml"
+    cfg.write_text(f"data_dir = '{tmp_path / 'data'}'\n", encoding="utf-8")
+
+    def cli(*argv):
+        code = main(["remind", "--config", str(cfg), *argv])
+        out = capsys.readouterr()
+        return code, out.out, out.err
+
+    code, out, _ = cli(
+        "add", "--task", "Morning mail", "every weekday at 8",
+        "--instruction", "summarize my last 5 emails", "--json",
+    )
+    assert code == 0
+    added = json.loads(out)["reminder"]
+    assert added["kind"] == "task"
+    assert added["instruction"] == "summarize my last 5 emails"
+    assert added["repeat"] == "weekdays"
+    rid = added["id"]
+
+    code, out, _ = cli("list", "--json")
+    listed = json.loads(out)["reminders"]
+    assert [r["id"] for r in listed] == [rid]
+    assert listed[0]["kind"] == "task"
+
+    code, out, _ = cli("edit", str(rid), "--text", "Evening mail", "--when", "every day at 19", "--json")
+    assert code == 0
+    edited = json.loads(out)["reminder"]
+    assert edited["text"] == "Evening mail"
+    assert edited["repeat"] == "daily"
+    assert edited["kind"] == "task"
+
+    code, out, _ = cli("remove", str(rid), "--json")
+    assert code == 0 and json.loads(out)["removed"] == rid
+    code, out, _ = cli("list", "--json")
+    assert code == 0 and json.loads(out)["reminders"] == []
+

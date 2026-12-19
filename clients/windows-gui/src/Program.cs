@@ -118,6 +118,7 @@ internal sealed class Program
                     StartupLog.Write(step);
                     appState = host.Services.GetRequiredService<AppState>();
                     appState.Initialize(parsedArgs);
+                    appState.InlineConfirmEnabled = !skip.Contains("ui");
 
                     step = "tray";
                     StartupLog.Write(step);
@@ -126,8 +127,11 @@ internal sealed class Program
                         var trayManager = host.Services.GetRequiredService<SystemTrayManager>();
                         trayManager.Initialize(appState);
                         appState.Notice += trayManager.ShowBalloon;
-                        appState.ConfirmRequested += (id, summary, countdown) =>
-                            ConfirmWindow.Show(appState, id, summary, countdown);
+                        if (!appState.InlineConfirmEnabled)
+                        {
+                            appState.ConfirmRequested += (id, summary, countdown) =>
+                                ConfirmWindow.Show(appState, id, summary, countdown);
+                        }
                     }
 
                     step = "overlay";

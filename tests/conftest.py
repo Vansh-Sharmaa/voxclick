@@ -89,6 +89,24 @@ GATE_TESTS = ("tests/test_gate_", "tests/test_hold_", "tests/test_safety_tasks_c
 
 
 @pytest.fixture(autouse=True)
+def _isolate_default_data_dir(tmp_path, monkeypatch):
+    """A test that builds a default Config must not touch the real ~/.freefall."""
+    from dataclasses import fields
+
+    from freefall.config import Config
+
+    original = Config.__init__
+    position = [f.name for f in fields(Config)].index("data_dir")
+
+    def init(self, *args, **kwargs):
+        if "data_dir" not in kwargs and len(args) <= position:
+            kwargs["data_dir"] = str(tmp_path / "data")
+        original(self, *args, **kwargs)
+
+    monkeypatch.setattr(Config, "__init__", init)
+
+
+@pytest.fixture(autouse=True)
 def _tests_do_not_depend_on_the_host(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch):
     import brain_host
 

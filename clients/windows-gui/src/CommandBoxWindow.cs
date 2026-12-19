@@ -40,6 +40,11 @@ public sealed partial class CommandBoxWindow : Window
     private TextBlock _buddyText = null!;
     private StackPanel _recentTasks = null!;
     private StackPanel _liveSteps = null!;
+    private StackPanel _inlineHost = null!;
+    private TextBlock? _confirmCountdown;
+    private Microsoft.UI.Dispatching.DispatcherQueueTimer? _confirmTimer;
+    private string? _confirmTimerId;
+    private double _confirmRemaining;
     private StackPanel _contextHost = null!;
     private TextBlock _modeHint = null!;
     private TextBlock _activityHint = null!;
@@ -51,6 +56,7 @@ public sealed partial class CommandBoxWindow : Window
     public CommandBoxWindow(AppState state)
     {
         _state = state;
+        _state.InlineConfirmEnabled = true;
         InitializeComponent();
         SetupWindow();
         BindEvents();
@@ -300,6 +306,7 @@ public sealed partial class CommandBoxWindow : Window
             {
                 new RowDefinition { Height = GridLength.Auto },
                 new RowDefinition { Height = GridLength.Auto },
+                new RowDefinition { Height = GridLength.Auto },
                 new RowDefinition { Height = new GridLength(1, GridUnitType.Star) },
             },
         };
@@ -316,13 +323,26 @@ public sealed partial class CommandBoxWindow : Window
         var activityHint = UiKit.Text("Recent and running", UiTextStyle.Caption);
         activityHint.VerticalAlignment = VerticalAlignment.Center;
         _activityHint = activityHint;
-        Grid.SetColumn(activityHint, 1);
-        timelineHeader.Children.Add(activityHint);
+        var headerActions = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 6,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        headerActions.Children.Add(activityHint);
+        var historyButton = UiKit.IconButton(AppIconKind.History, "Run history", OpenHistory, 28);
+        headerActions.Children.Add(historyButton);
+        Grid.SetColumn(headerActions, 1);
+        timelineHeader.Children.Add(headerActions);
         Grid.SetRow(timelineHeader, 0);
         timelineGrid.Children.Add(timelineHeader);
 
+        _inlineHost = new StackPanel { Spacing = 8 };
+        Grid.SetRow(_inlineHost, 1);
+        timelineGrid.Children.Add(_inlineHost);
+
         _liveSteps = new StackPanel { Spacing = 4 };
-        Grid.SetRow(_liveSteps, 1);
+        Grid.SetRow(_liveSteps, 2);
         timelineGrid.Children.Add(_liveSteps);
 
         _recentTasks = new StackPanel { Spacing = 8 };
@@ -332,7 +352,7 @@ public sealed partial class CommandBoxWindow : Window
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
         };
-        Grid.SetRow(scrollViewer, 2);
+        Grid.SetRow(scrollViewer, 3);
         timelineGrid.Children.Add(scrollViewer);
 
         Grid.SetRow(timelineGrid, 2);
@@ -557,7 +577,7 @@ public sealed partial class CommandBoxWindow : Window
     {
         _state.PropertyChanged += (s, e) =>
         {
-            if (e.PropertyName is nameof(AppState.Status) or nameof(AppState.Label) or nameof(AppState.LabelText) or nameof(AppState.Listening) or nameof(AppState.Live) or nameof(AppState.Tasks) or nameof(AppState.Steps) or nameof(AppState.ContextNote) or nameof(AppState.ApprovalMode))
+            if (e.PropertyName is nameof(AppState.Status) or nameof(AppState.Label) or nameof(AppState.LabelText) or nameof(AppState.Listening) or nameof(AppState.Live) or nameof(AppState.Tasks) or nameof(AppState.Steps) or nameof(AppState.CurrentConfirm) or nameof(AppState.CurrentRecovery) or nameof(AppState.ContextNote) or nameof(AppState.ApprovalMode))
             {
                 _ = Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread().TryEnqueue(UpdateUI);
             }
@@ -588,6 +608,7 @@ public sealed partial class CommandBoxWindow : Window
         UpdateApprovalUi();
         UpdateConnectionUi();
         UpdateMicButtonUi();
+        UpdateInlineUi();
         UpdateStepsUi();
         UpdateTasksUi();
     }
@@ -682,37 +703,337 @@ public sealed partial class CommandBoxWindow : Window
     private void UpdateStepsUi()
     {
         _liveSteps.Children.Clear();
-        if (_state.Steps.Count == 0)
+        var visible = _state.Steps.Take(8).ToList();
+        if (visible.Count == 0)
         {
             return;
         }
 
-        foreach (var step in _state.Steps.Take(4))
+        var hasLanes = visible.Any(s => s.Parallel || !string.IsNullOrWhiteSpace(s.Lane));
+        if (!hasLanes)
         {
-            var index = UiKit.Text(step.Id, UiTextStyle.Caption);
-            index.Foreground = UiKit.Brush("AppAccentBrush");
-            var label = UiKit.Text(step.Text, UiTextStyle.Caption);
-            label.TextTrimming = TextTrimming.CharacterEllipsis;
-            _liveSteps.Children.Add(new StackPanel
+            foreach (var step in visible)
+            {
+                _liveSteps.Children.Add(BuildStepRow(step));
+            }
+            return;
+        }
+
+        var lanes = new List<(string Lane, List<StepRecord> Steps)>();
+        foreach (var step in visible)
+        {
+            var lane = string.IsNullOrWhiteSpace(step.Lane)
+                ? (string.IsNullOrWhiteSpace(step.Worker) ? "agent" : step.Worker)
+                : step.Lane;
+            var bucket = lanes.FirstOrDefault(l => l.Lane == lane);
+            if (bucket.Steps == null)
+            {
+                bucket = (lane, new List<StepRecord>());
+                lanes.Add(bucket);
+            }
+            bucket.Steps.Add(step);
+        }
+
+        foreach (var (lane, steps) in lanes)
+        {
+            var running = steps.Count(s => s.Status == "running");
+            var laneRow = new StackPanel
             {
                 Orientation = Orientation.Horizontal,
-                Spacing = 8,
-                Children = { index, label },
-            });
+                Spacing = 6,
+                Margin = new Thickness(2, 2, 0, 0),
+                Children =
+                {
+                    UiKit.Text($"Lane · {lane}", UiTextStyle.Caption),
+                    UiKit.Text(running > 0 ? $"{running} running" : "idle", UiTextStyle.Caption),
+                },
+            };
+            _liveSteps.Children.Add(laneRow);
+            foreach (var step in steps)
+            {
+                _liveSteps.Children.Add(BuildStepRow(step));
+            }
         }
+    }
+
+    private FrameworkElement BuildStepRow(StepRecord step)
+    {
+        var visual = StepVisuals.For(step.AppName, step.Via, step.Worker);
+        var badge = new Border
+        {
+            Width = 26,
+            Height = 26,
+            CornerRadius = new CornerRadius(7),
+            Background = UiKit.Brush("AppSurfaceRaisedBrush"),
+            BorderBrush = UiKit.Brush("AppBorderSubtleBrush"),
+            BorderThickness = new Thickness(1),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = AppIcons.Create(visual.Icon, 14, StepVisuals.BrushFor(visual.AccentHex)),
+        };
+
+        var title = UiKit.Text(step.Text, step.Status == "running" ? UiTextStyle.BodyStrong : UiTextStyle.Body);
+        title.TextTrimming = TextTrimming.CharacterEllipsis;
+        var details = new List<string>();
+        if (!string.IsNullOrWhiteSpace(step.AppName)) details.Add(StepVisuals.AppLabel(step.AppName));
+        if (!string.IsNullOrWhiteSpace(step.Worker)) details.Add(step.Worker);
+        if (step.Parallel && !string.IsNullOrWhiteSpace(step.Lane)) details.Add(step.Lane);
+        if (!string.IsNullOrWhiteSpace(step.Error)) details.Add(step.Error);
+        var textStack = new StackPanel
+        {
+            Spacing = 1,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children = { title },
+        };
+        if (details.Count > 0)
+        {
+            var detail = UiKit.Text(string.Join(" · ", details), UiTextStyle.Caption);
+            detail.TextTrimming = TextTrimming.CharacterEllipsis;
+            textStack.Children.Add(detail);
+        }
+
+        FrameworkElement stateGlyph;
+        if (step.Status == "running")
+        {
+            stateGlyph = new ProgressRing
+            {
+                IsActive = true,
+                Width = 16,
+                Height = 16,
+                Foreground = UiKit.Brush("AppAccentBrush"),
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+        }
+        else if (step.Status == "failed")
+        {
+            stateGlyph = AppIcons.Create(AppIconKind.Alert, 15, StepVisuals.BrushFor("#EF4444"));
+        }
+        else
+        {
+            stateGlyph = AppIcons.Create(AppIconKind.Check, 15, StepVisuals.BrushFor("#10B981"));
+        }
+
+        var timing = StepVisuals.Duration(step.DurationMs ?? (step.TotalMs > 0 ? step.TotalMs : null));
+        var timingText = UiKit.Text(timing, UiTextStyle.Caption);
+        timingText.VerticalAlignment = VerticalAlignment.Center;
+
+        var row = new Grid
+        {
+            ColumnSpacing = 8,
+            ColumnDefinitions =
+            {
+                new ColumnDefinition { Width = GridLength.Auto },
+                new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) },
+                new ColumnDefinition { Width = GridLength.Auto },
+                new ColumnDefinition { Width = GridLength.Auto },
+            },
+        };
+        Grid.SetColumn(badge, 0);
+        Grid.SetColumn(textStack, 1);
+        Grid.SetColumn(stateGlyph, 2);
+        Grid.SetColumn(timingText, 3);
+        row.Children.Add(badge);
+        row.Children.Add(textStack);
+        row.Children.Add(stateGlyph);
+        row.Children.Add(timingText);
+        if (!string.IsNullOrWhiteSpace(step.Line))
+        {
+            ToolTipService.SetToolTip(row, step.Line);
+        }
+        return row;
+    }
+
+    private void UpdateInlineUi()
+    {
+        _inlineHost.Children.Clear();
+
+        var recovery = _state.CurrentRecovery;
+        if (recovery != null)
+        {
+            _inlineHost.Children.Add(BuildRecoveryCard(recovery));
+        }
+
+        var confirm = _state.CurrentConfirm;
+        if (confirm == null)
+        {
+            StopConfirmTimer();
+            return;
+        }
+
+        if (_confirmTimerId != confirm.Id)
+        {
+            StopConfirmTimer();
+            _confirmTimerId = confirm.Id;
+            _confirmRemaining = confirm.Countdown;
+            var timer = DispatcherQueue.GetForCurrentThread()?.CreateTimer();
+            if (timer != null)
+            {
+                timer.Interval = TimeSpan.FromSeconds(1);
+                timer.Tick += (_, _) =>
+                {
+                    if (_state.CurrentConfirm?.Id != _confirmTimerId)
+                    {
+                        StopConfirmTimer();
+                        return;
+                    }
+                    _confirmRemaining -= 1;
+                    if (_confirmRemaining <= 0)
+                    {
+                        var id = _confirmTimerId;
+                        StopConfirmTimer();
+                        if (id != null) _state.AnswerConfirm(id, false);
+                        UpdateUI();
+                        return;
+                    }
+                    UpdateConfirmCountdown();
+                };
+                _confirmTimer = timer;
+                timer.Start();
+            }
+        }
+
+        _inlineHost.Children.Add(BuildConfirmCard(confirm));
+        UpdateConfirmCountdown();
+    }
+
+    private void StopConfirmTimer()
+    {
+        if (_confirmTimer != null)
+        {
+            _confirmTimer.Stop();
+            _confirmTimer = null;
+        }
+        _confirmTimerId = null;
+        _confirmCountdown = null;
+    }
+
+    private void UpdateConfirmCountdown()
+    {
+        if (_confirmCountdown == null) return;
+        _confirmCountdown.Text = _confirmRemaining > 0
+            ? $"{Math.Ceiling(_confirmRemaining):F0}s"
+            : "No answer cancels it.";
+    }
+
+    private FrameworkElement BuildConfirmCard(ConfirmPrompt prompt)
+    {
+        var title = UiKit.Text("Permission needed", UiTextStyle.BodyStrong);
+        _confirmCountdown = UiKit.Text("", UiTextStyle.Caption);
+        _confirmCountdown.VerticalAlignment = VerticalAlignment.Center;
+        var header = new Grid
+        {
+            ColumnDefinitions =
+            {
+                new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) },
+                new ColumnDefinition { Width = GridLength.Auto },
+            },
+        };
+        Grid.SetColumn(title, 0);
+        Grid.SetColumn(_confirmCountdown, 1);
+        header.Children.Add(title);
+        header.Children.Add(_confirmCountdown);
+
+        var summary = UiKit.Text(prompt.Summary, UiTextStyle.Body, wrap: true);
+        var no = SettingsUi.SmallButton("No", () =>
+        {
+            _state.AnswerConfirm(prompt.Id, false);
+            UpdateUI();
+        });
+        var yes = SettingsUi.SmallButton("Yes", () =>
+        {
+            _state.AnswerConfirm(prompt.Id, true);
+            UpdateUI();
+        }, AppIconKind.Check, primary: true);
+        var buttons = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            Spacing = 8,
+            Children = { no, yes },
+        };
+
+        var stack = new StackPanel { Spacing = 8 };
+        stack.Children.Add(header);
+        stack.Children.Add(summary);
+        stack.Children.Add(buttons);
+        return new Border
+        {
+            Background = UiKit.Brush("AppSurfaceRaisedBrush"),
+            BorderBrush = UiKit.Brush("AppAccentBrush"),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(UiTokens.RadiusMedium),
+            Padding = new Thickness(12, 10, 12, 10),
+            Child = stack,
+        };
+    }
+
+    private FrameworkElement BuildRecoveryCard(RecoveryCardRecord card)
+    {
+        var title = UiKit.Text(
+            card.AutoResumed ? "Restarted task resumed" : "Previous task recovered",
+            UiTextStyle.BodyStrong);
+        var dismiss = SettingsUi.SmallButton("Dismiss", () =>
+        {
+            _state.DismissRecovery();
+            UpdateUI();
+        });
+        var header = new Grid
+        {
+            ColumnDefinitions =
+            {
+                new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) },
+                new ColumnDefinition { Width = GridLength.Auto },
+            },
+        };
+        Grid.SetColumn(title, 0);
+        Grid.SetColumn(dismiss, 1);
+        header.Children.Add(title);
+        header.Children.Add(dismiss);
+
+        var stack = new StackPanel { Spacing = 6 };
+        stack.Children.Add(header);
+        if (!string.IsNullOrWhiteSpace(card.Summary))
+        {
+            stack.Children.Add(UiKit.Text(card.Summary, UiTextStyle.Body, wrap: true));
+        }
+        if (card.Resume.Count > 0)
+        {
+            stack.Children.Add(UiKit.Text(
+                "Resumed safely: " + string.Join(", ", card.Resume.Select(s => s.Action + " " + s.StepId)),
+                UiTextStyle.Caption,
+                wrap: true));
+        }
+        if (card.Abandoned.Count > 0)
+        {
+            stack.Children.Add(UiKit.Text(
+                "Not replayed (side effects): " + string.Join(", ", card.Abandoned.Select(s => s.Action + " " + s.StepId)),
+                UiTextStyle.Caption,
+                wrap: true));
+        }
+        return new Border
+        {
+            Background = UiKit.Brush("AppSurfaceRaisedBrush"),
+            BorderBrush = UiKit.Brush("AppBorderStrongBrush"),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(UiTokens.RadiusMedium),
+            Padding = new Thickness(12, 10, 12, 10),
+            Child = stack,
+        };
     }
 
     private void UpdateTasksUi()
     {
         _recentTasks.Children.Clear();
+        var running = _state.Tasks.Count(IsTaskRunning);
+        var runningSteps = _state.Steps.Count(s => s.Status == "running");
+        var parallel = _state.Steps.Any(s => s.Parallel && s.Status == "running");
+        _activityHint.Text = runningSteps > 0
+            ? (parallel ? $"{runningSteps} running in parallel" : $"{runningSteps} running")
+            : (running > 0 ? $"{running} running" : "Recent and running");
         if (_state.Tasks.Count == 0)
         {
             _recentTasks.Children.Add(BuildEmptyState());
             return;
         }
-
-        var running = _state.Tasks.Count(IsTaskRunning);
-        _activityHint.Text = running > 0 ? $"{running} running" : "Recent and running";
 
         var ordered = _state.Tasks
             .OrderByDescending(IsTaskRunning)
@@ -908,6 +1229,12 @@ public sealed partial class CommandBoxWindow : Window
         var app = Microsoft.UI.Xaml.Application.Current as App;
         app?.ParkWindow("commandBox");
         app?.GetOrCreateWindow("settings", () => new SettingsWindow(_state));
+    }
+
+    private void OpenHistory()
+    {
+        var app = Microsoft.UI.Xaml.Application.Current as App;
+        app?.GetOrCreateWindow("runHistory", () => new RunHistoryWindow(_state));
     }
 
     private void InputBox_KeyDown(object sender, KeyRoutedEventArgs e)

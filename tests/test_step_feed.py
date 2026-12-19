@@ -93,3 +93,41 @@ def test_wire_sink_emits_a_labelled_step_after_ack():
     assert steps[0]["verb"] == "open"
     assert steps[0]["line"] == 'open "Notepad"'
     assert steps[0]["index"] == 1
+
+def test_plan_step_emits_running_then_finished_lifecycle():
+    from freefall.brain.steps import STEP_CONTEXT
+    from freefall.server.dispatch import WireSink
+
+    session = FeedSession()
+    sink = WireSink(session)
+    command = cmd('open "Gmail"')
+
+    async def run():
+        event = await sink.begin_plan_step(
+            command, step_id="a", worker="operator", lane="operator",
+            parallel=True, run_id="r1", app="Gmail",
+        )
+        token = STEP_CONTEXT.set({"run_id": "r1", "step_id": "a"})
+        try:
+            result = await sink.execute(command, session.frame)
+        finally:
+            STEP_CONTEXT.reset(token)
+        await sink.finish_plan_step(
+            event, cmd_id=session.cmd_id, status="done", duration_ms=12.5,
+        )
+        return result
+
+    result = asyncio.run(run())
+    assert result.error is None
+    steps = [data for kind, data in session.emit_events if kind == "step"]
+    assert [s["status"] for s in steps] == ["running", "done"]
+    assert steps[0]["index"] == steps[1]["index"]
+    assert steps[0]["step_id"] == "a"
+    assert steps[0]["worker"] == "operator"
+    assert steps[0]["lane"] == "operator"
+    assert steps[0]["parallel"] is True
+    assert steps[0]["run_id"] == "r1"
+    assert steps[0]["app"] == "Gmail"
+    assert steps[1]["cmd_id"] == session.cmd_id
+    assert steps[1]["duration_ms"] == 12.5
+

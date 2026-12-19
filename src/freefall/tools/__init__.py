@@ -264,9 +264,10 @@ def _match_one(text: str, default_location: str = "") -> ToolRequest | None:
     if m:
         return ToolRequest("read", query=m.group(1), source=s)
 
-    # Web search
+    # Web search: needs an explicit web qualifier; a bare "search for X" is
+    # an in-app search for the planner, not a web search.
     m = re.fullmatch(
-        r"(?:search(?:\s+the\s+web)?(?:\s+online)?\s+(?:for\s+)?|look\s+up\s+(?:online\s+)?|google\s+)(.+)",
+        r"(?:search\s+(?:the\s+(?:web|internet)|online)\s+(?:for\s+)?|look\s+up\s+online\s+|google\s+)(.+)",
         s,
         re.I,
     )

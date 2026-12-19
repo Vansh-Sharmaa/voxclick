@@ -169,6 +169,8 @@ public sealed class AppState : INotifyPropertyChanged
     // Memory and history
     private readonly MemoryStore _memory;
     private readonly StoryStore _story;
+    private readonly RunHistoryStore _runHistoryStore;
+    private readonly ObservableCollection<RunTrace> _runHistory = new();
     private CurrentTaskState? _currentTask;
     private readonly List<string> _preferences = new();
     private bool _storyMemoryEnabled = true;
@@ -204,6 +206,8 @@ public sealed class AppState : INotifyPropertyChanged
     private bool _connectEnabled;
     private bool _suppressReconnect;
     private bool _confirmShowing;
+    private ConfirmPrompt? _currentConfirm;
+    private RecoveryCardRecord? _currentRecovery;
     private bool _shutdown;
     private string? _labelText;
     private string? _stopNote;
@@ -241,6 +245,8 @@ public sealed class AppState : INotifyPropertyChanged
         _story = new StoryStore();
         _storyMemoryEnabled = _settingsManager.GetBool("storyMemory", true);
         LoadStory();
+        _runHistoryStore = new RunHistoryStore();
+        LoadRunHistory();
         _personalCommands = new PersonalCommandStore();
         _engine = new EngineClient(dispatcher, ResolveEngineEndpointAsync);
         _speedFlags = SpeedFlags.FromEnvironment(settingsManager);
@@ -1051,6 +1057,18 @@ public sealed class AppState : INotifyPropertyChanged
 
     /// <summary>Live, labelled steps from the brain, newest first.</summary>
     public ObservableCollection<StepRecord> Steps => _steps;
+
+    /// <summary>Persisted recent runs and their step traces, newest first.</summary>
+    public ObservableCollection<RunTrace> RunHistory => _runHistory;
+
+    /// <summary>The approval request waiting for an inline Yes/No, if any.</summary>
+    public ConfirmPrompt? CurrentConfirm => _currentConfirm;
+
+    /// <summary>The restart recovery card from the brain, if one was shown.</summary>
+    public RecoveryCardRecord? CurrentRecovery => _currentRecovery;
+
+    /// <summary>True when the command box renders approvals inline instead of a modal window.</summary>
+    public bool InlineConfirmEnabled { get; set; }
 
     public MemoryStore Memory => _memory;
 
@@ -5115,7 +5133,31 @@ public sealed class AppState : INotifyPropertyChanged
         }
 
         _confirmShowing = false;
+        _currentConfirm = null;
+        OnPropertyChanged(nameof(CurrentConfirm));
         ShowNextConfirm();
+    }
+
+    /// <summary>Answers the inline approval card, if it is the one shown.</summary>
+    public void AnswerCurrentConfirm(bool accept)
+    {
+        var current = _currentConfirm;
+        if (current == null) return;
+        AnswerConfirm(current.Id, accept);
+    }
+
+    public void DismissRecovery()
+    {
+        if (_currentRecovery == null) return;
+        _currentRecovery = null;
+        OnPropertyChanged(nameof(CurrentRecovery));
+    }
+
+    public void ClearRunHistory()
+    {
+        _runHistoryStore.Clear();
+        _runHistory.Clear();
+        OnPropertyChanged(nameof(RunHistory));
     }
 
     public void Shutdown()
@@ -5392,6 +5434,7 @@ public sealed class AppState : INotifyPropertyChanged
 
         _engine.TaskUpdated += ApplyTask;
         _engine.Step += ApplyStep;
+        _engine.Recovery += ApplyRecovery;
         _engine.Ink += ApplyInk;
         _engine.Safety += ApplySafetyTarget;
         _engine.Say += text =>
@@ -5418,7 +5461,7 @@ public sealed class AppState : INotifyPropertyChanged
 
         _engine.Live += ApplyLive;
         _engine.Label += text => LabelText = text;
-        _engine.Clock += data => Debug.WriteLine($"[engine] clock {data}");
+        _engine.Clock += ApplyClock;
 
         _engine.Stopped += ApplyStopped;
 
@@ -5570,13 +5613,168 @@ public sealed class AppState : INotifyPropertyChanged
 
         _dispatcher.TryEnqueue(() =>
         {
-            _steps.Insert(0, step);
-            while (_steps.Count > 40)
+            var existing = _steps.FirstOrDefault(s => s.Key == step.Key);
+            if (existing != null)
             {
-                _steps.RemoveAt(_steps.Count - 1);
+                MergeStep(existing, step);
             }
+            else
+            {
+                _steps.Insert(0, step);
+                while (_steps.Count > 40)
+                {
+                    _steps.RemoveAt(_steps.Count - 1);
+                }
+            }
+
+            var current = existing ?? step;
+            AttachStepToTask(current);
+            RecordRunTrace(current);
             OnPropertyChanged(nameof(Steps));
         });
+    }
+
+    private static void MergeStep(StepRecord target, StepRecord source)
+    {
+        target.Id = source.Id;
+        target.Text = source.Text;
+        target.Line = source.Line;
+        target.Status = source.Status;
+        target.Ok = source.Ok;
+        target.Via = source.Via;
+        target.CmdId = source.CmdId;
+        target.StepId = source.StepId;
+        target.RunId = source.RunId;
+        target.Worker = source.Worker;
+        target.AppName = source.AppName;
+        target.Lane = source.Lane;
+        target.Parallel = source.Parallel;
+        if (source.DurationMs.HasValue) target.DurationMs = source.DurationMs;
+        target.Error = source.Error;
+    }
+
+    private void ApplyRecovery(JsonElement data)
+    {
+        var card = RecoveryCardRecord.FromWire(data);
+        if (card == null) return;
+        _dispatcher.TryEnqueue(() =>
+        {
+            _currentRecovery = card;
+            OnPropertyChanged(nameof(CurrentRecovery));
+        });
+    }
+
+    private void ApplyClock(JsonElement data)
+    {
+        if (data.ValueKind != JsonValueKind.Object) return;
+        var cmdId = data.TryGetProperty("cmd_id", out var cmdEl)
+            ? (cmdEl.ValueKind == JsonValueKind.String ? cmdEl.GetString() : cmdEl.ToString())
+            : null;
+        if (string.IsNullOrEmpty(cmdId)) return;
+
+        _dispatcher.TryEnqueue(() =>
+        {
+            var step = _steps.FirstOrDefault(s => s.CmdId == cmdId);
+            if (step == null) return;
+            if (step.ApplyClock(data)) OnPropertyChanged(nameof(Steps));
+        });
+    }
+
+    private void AttachStepToTask(StepRecord step)
+    {
+        var task = _tasks.FirstOrDefault(IsTaskRunning) ?? _tasks.FirstOrDefault();
+        if (task == null) return;
+        var existing = task.Steps.FirstOrDefault(s => s.Key == step.Key);
+        if (existing != null)
+        {
+            MergeStep(existing, step);
+        }
+        else
+        {
+            task.Steps.Insert(0, RunHistoryStore.SanitizeStep(step));
+            if (task.Steps.Count > 40) task.Steps.RemoveAt(task.Steps.Count - 1);
+        }
+    }
+
+    private static bool IsTaskRunning(TaskRecord task) =>
+        task.State is "active" or "running" or "queued";
+
+    private void LoadRunHistory()
+    {
+        foreach (var run in _runHistoryStore.Load().Runs)
+        {
+            _runHistory.Add(run);
+        }
+    }
+
+    private void RecordRunTrace(StepRecord step)
+    {
+        if (string.IsNullOrWhiteSpace(step.RunId)) return;
+        var trace = _runHistory.FirstOrDefault(r => r.RunId == step.RunId);
+        if (trace == null)
+        {
+            var task = _tasks.FirstOrDefault(IsTaskRunning);
+            trace = new RunTrace
+            {
+                RunId = step.RunId,
+                Task = task?.Title ?? "",
+                Mode = ProtocolMode(),
+                Started = DateTime.Now,
+                State = "running",
+            };
+            _runHistory.Insert(0, trace);
+            while (_runHistory.Count > RunHistoryStore.MaxRuns)
+            {
+                _runHistory.RemoveAt(_runHistory.Count - 1);
+            }
+        }
+
+        var existing = trace.Steps.FirstOrDefault(s => s.Key == step.Key);
+        if (existing != null)
+        {
+            MergeStep(existing, step);
+        }
+        else
+        {
+            trace.Steps.Insert(0, RunHistoryStore.SanitizeStep(step));
+        }
+
+        if (step.Status == "failed") trace.State = "failed";
+        else if (step.Status == "running") trace.State = "running";
+        else if (trace.State != "failed") trace.State = "done";
+        var taskTitle = _tasks.FirstOrDefault(t => t.Steps.Any(s => s.RunId == step.RunId))?.Title;
+        if (!string.IsNullOrWhiteSpace(taskTitle)) trace.Task = taskTitle;
+        trace.Summary = $"{trace.Steps.Count} step(s) · {trace.Steps.Count(s => s.Status == "failed")} failed";
+        if (trace.State != "running") trace.Ended ??= DateTime.Now;
+        _runHistoryStore.Upsert(trace);
+        OnPropertyChanged(nameof(RunHistory));
+    }
+
+    private void SaveTaskTrace(TaskRecord record)
+    {
+        var trace = new RunTrace
+        {
+            RunId = record.Id,
+            Task = record.Title,
+            Mode = record.Mode,
+            State = record.State,
+            Started = record.Started,
+            Ended = record.Ended ?? DateTime.Now,
+            Summary = $"{record.Steps.Count} step(s) · {record.Steps.Count(s => s.Status == "failed")} failed",
+            Steps = record.Steps.Select(RunHistoryStore.SanitizeStep).ToList(),
+        };
+        var existing = _runHistory.FirstOrDefault(r => r.RunId == record.Id);
+        if (existing != null)
+        {
+            _runHistory.Remove(existing);
+        }
+        _runHistory.Insert(0, trace);
+        while (_runHistory.Count > RunHistoryStore.MaxRuns)
+        {
+            _runHistory.RemoveAt(_runHistory.Count - 1);
+        }
+        _runHistoryStore.Upsert(trace);
+        OnPropertyChanged(nameof(RunHistory));
     }
 
     private void ApplyTask(JsonElement data)
@@ -5609,6 +5807,7 @@ public sealed class AppState : INotifyPropertyChanged
         if (state is "done" or "stopped")
         {
             record.Ended ??= DateTime.Now;
+            SaveTaskTrace(record);
         }
 
         // Memory keeps the user's own tasks only.
@@ -5838,10 +6037,12 @@ public sealed class AppState : INotifyPropertyChanged
         if (_pendingConfirms.Count == 0)
         {
             _confirmShowing = false;
+            _currentConfirm = null;
+            OnPropertyChanged(nameof(CurrentConfirm));
             return;
         }
 
-        if (ConfirmRequested == null)
+        if (ConfirmRequested == null && !InlineConfirmEnabled)
         {
             // Nothing can ask the user, and a request is never accepted unseen.
             while (_pendingConfirms.Count > 0)
@@ -5849,13 +6050,16 @@ public sealed class AppState : INotifyPropertyChanged
                 var pending = _pendingConfirms.Dequeue();
                 _engine.SendConfirmReply(pending.Id, accept: false);
             }
-
+            _currentConfirm = null;
+            OnPropertyChanged(nameof(CurrentConfirm));
             return;
         }
 
         var next = _pendingConfirms.Peek();
         _confirmShowing = true;
-        ConfirmRequested(next.Id, next.Summary, next.Countdown);
+        _currentConfirm = new ConfirmPrompt(next.Id, next.Summary, next.Countdown);
+        OnPropertyChanged(nameof(CurrentConfirm));
+        ConfirmRequested?.Invoke(next.Id, next.Summary, next.Countdown);
     }
 
     private void RaiseNotice(string title, string message) => Notice?.Invoke(title, message);
@@ -6101,11 +6305,21 @@ public class TaskRecord
 public class StepRecord
 {
     public string Id { get; set; } = "";
+    public string CmdId { get; set; } = "";
+    public string StepId { get; set; } = "";
+    public string RunId { get; set; } = "";
     public string Line { get; set; } = "";
     public string Text { get; set; } = "";
-    public string Status { get; set; } = ""; // done, active, waiting, todo, failed
+    public string Status { get; set; } = ""; // running, done, active, waiting, todo, failed
     public bool Ok { get; set; } = true;
     public string Via { get; set; } = "";
+    public string Worker { get; set; } = "";
+    public string AppName { get; set; } = "";
+    public string Lane { get; set; } = "";
+    public bool Parallel { get; set; }
+    public double? DurationMs { get; set; }
+    public string Error { get; set; } = "";
+    public DateTime StartedAt { get; set; } = DateTime.Now;
     public double? See { get; set; }
     public double? Send { get; set; }
     public double? Think { get; set; }
@@ -6114,6 +6328,34 @@ public class StepRecord
     public double? Check { get; set; }
     public double? WaitedMs { get; set; }
     public double TotalMs => new[] { See, Send, Think, Act, App, Check }.Where(x => x.HasValue).Sum(x => x.Value);
+
+    [JsonIgnore]
+    public string Key => !string.IsNullOrEmpty(StepId)
+        ? (string.IsNullOrEmpty(RunId) ? StepId : RunId + ":" + StepId)
+        : Id;
+
+    /// <summary>Applies a clock.report payload (milliseconds) to the step timings.</summary>
+    public bool ApplyClock(JsonElement data)
+    {
+        if (data.ValueKind != JsonValueKind.Object) return false;
+        double? Sec(string name) => data.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number
+            ? v.GetDouble() / 1000.0
+            : null;
+        var changed = false;
+        var see = Sec("obs");
+        if (see.HasValue) { See = see; changed = true; }
+        var send = Sec("net");
+        if (send.HasValue) { Send = send; changed = true; }
+        var think = Sec("inf");
+        if (think.HasValue) { Think = think; changed = true; }
+        var act = Sec("disp");
+        if (act.HasValue) { Act = act; changed = true; }
+        var app = Sec("app");
+        if (app.HasValue) { App = app; changed = true; }
+        var check = Sec("fb");
+        if (check.HasValue) { Check = check; changed = true; }
+        return changed;
+    }
 
     /// <summary>The brain's step wire event becomes a timeline row.</summary>
     public static StepRecord? FromWire(JsonElement data)
@@ -6134,15 +6376,112 @@ public class StepRecord
         string Str(string key) => data.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.String
             ? value.GetString() ?? ""
             : "";
+        string Scalar(string key)
+        {
+            if (!data.TryGetProperty(key, out var value)) return "";
+            return value.ValueKind switch
+            {
+                JsonValueKind.String => value.GetString() ?? "",
+                JsonValueKind.Number => value.ToString(),
+                _ => "",
+            };
+        }
+        double? Num(string key) => data.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.Number
+            ? value.GetDouble()
+            : null;
         var index = data.TryGetProperty("index", out var i) && i.TryGetInt32(out var n) ? n : 0;
+        var status = Str("status");
+        if (string.IsNullOrWhiteSpace(status)) status = "done";
         return new StepRecord
         {
             Id = index.ToString(),
+            CmdId = Scalar("cmd_id"),
+            StepId = Str("step_id"),
+            RunId = Str("run_id"),
             Text = text!,
             Line = Str("line"),
-            Status = "done",
+            Status = status,
+            Ok = status != "failed",
             Via = Str("verb"),
+            Worker = Str("worker"),
+            AppName = Str("app"),
+            Lane = Str("lane"),
+            Parallel = data.TryGetProperty("parallel", out var p) && p.ValueKind == JsonValueKind.True,
+            DurationMs = Num("duration_ms"),
+            Error = Str("error"),
         };
+    }
+}
+
+public sealed class ConfirmPrompt
+{
+    public string Id { get; set; } = "";
+    public string Summary { get; set; } = "";
+    public double Countdown { get; set; }
+
+    public ConfirmPrompt(string id, string summary, double countdown)
+    {
+        Id = id;
+        Summary = summary;
+        Countdown = countdown;
+    }
+}
+
+public sealed class RecoveryStepItem
+{
+    public string StepId { get; set; } = "";
+    public string Action { get; set; } = "";
+    public string Line { get; set; } = "";
+    public bool Safe { get; set; }
+}
+
+public sealed class RecoveryCardRecord
+{
+    public string RunId { get; set; } = "";
+    public string Summary { get; set; } = "";
+    public bool AutoResumed { get; set; }
+    public List<RecoveryStepItem> Resume { get; set; } = new();
+    public List<RecoveryStepItem> Abandoned { get; set; } = new();
+    public int Completed { get; set; }
+
+    public static RecoveryCardRecord? FromWire(JsonElement data)
+    {
+        if (data.ValueKind != JsonValueKind.Object) return null;
+        string Str(string key) => data.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.String
+            ? v.GetString() ?? ""
+            : "";
+        var card = new RecoveryCardRecord
+        {
+            RunId = Str("run_id"),
+            Summary = Str("summary"),
+            AutoResumed = data.TryGetProperty("auto_resumed", out var a) && a.ValueKind == JsonValueKind.True,
+            Completed = data.TryGetProperty("completed", out var c) && c.ValueKind == JsonValueKind.Number
+                && c.TryGetInt32(out var n) ? n : 0,
+        };
+        if (card.RunId.Length == 0 && card.Summary.Length == 0) return null;
+        List<RecoveryStepItem> Parse(string key)
+        {
+            var items = new List<RecoveryStepItem>();
+            if (!data.TryGetProperty(key, out var arr) || arr.ValueKind != JsonValueKind.Array) return items;
+            foreach (var el in arr.EnumerateArray())
+            {
+                if (el.ValueKind != JsonValueKind.Object) continue;
+                string S(string k) => el.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.String
+                    ? v.GetString() ?? ""
+                    : "";
+                items.Add(new RecoveryStepItem
+                {
+                    StepId = S("step_id"),
+                    Action = S("action"),
+                    Line = S("line"),
+                    Safe = el.TryGetProperty("safe", out var s) && s.ValueKind == JsonValueKind.True,
+                });
+            }
+            return items;
+        }
+        card.Resume = Parse("resume");
+        card.Abandoned = Parse("abandoned");
+        return card;
     }
 }
 

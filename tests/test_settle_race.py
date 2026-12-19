@@ -65,6 +65,9 @@ def run_click(monkeypatch, before_ack, after_ack):
 
     async def go():
         async with client("background", platform="macos") as (ws, s):
+            # Each run must reach the planner: a shortcut learned by the
+            # previous run would replay locally and skip the settle.
+            s.shortcuts.clear()
             s.cfg.provider = "openrouter:test/planner"
             s.cfg.app_response_timeout_s = TIMEOUT
             await send(ws, "input.text.append", text="click the button")
