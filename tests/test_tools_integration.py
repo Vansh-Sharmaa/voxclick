@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import tempfile
 from contextlib import suppress
+from pathlib import Path
 
 import httpx
 
@@ -106,11 +108,15 @@ def test_plan_mail_worker_requires_approval_before_sending():
         "worker": "mail",
         "instruction": "send email to boss@work.example subject Report body The deck is ready",
     }
+    from freefall.memory import MemoryStore
+
+    memory = MemoryStore(Path(tempfile.mkdtemp()) / "memory.db")
+    memory.upsert_entity(type="person", canonical_name="Boss", identifiers={"email": "boss@work.example"})
 
     def deny(_summary):
         return False
 
-    brain, _ = make_brain("plan " + json.dumps([step]) + '\ndone "ok"\n', belt=belt, approve=deny)
+    brain, _ = make_brain("plan " + json.dumps([step]) + '\ndone "ok"\n', belt=belt, approve=deny, memory=memory)
     result = asyncio.run(brain.run("email boss the deck"))
     assert result.status != "error" or brain.feedback
     assert any("not approved" in f for f in brain.feedback)
@@ -122,7 +128,7 @@ def test_plan_mail_worker_requires_approval_before_sending():
         seen.append(summary)
         return True
 
-    brain, _ = make_brain("plan " + json.dumps([step]) + '\ndone "ok"\n', belt=belt, approve=ok)
+    brain, _ = make_brain("plan " + json.dumps([step]) + '\ndone "ok"\n', belt=belt, approve=ok, memory=memory)
     asyncio.run(brain.run("email boss the deck"))
     assert seen and "boss@work.example" in seen[0] and "Report" in seen[0]
     assert sent == [(["boss@work.example"], "Report", "The deck is ready")]
@@ -227,6 +233,8 @@ def test_session_send_email_requires_confirmation_and_sends_only_when_approved(t
     )
     s = make_session(tmp_path, belt)
     req = ToolRequest("send_email", query="send email to dr@clinic.example subject Appointment body Please confirm 9am")
+    # The target allow-list lets a send reach only a typed address or a contact.
+    s._note_user_turn("send the appointment note to dr@clinic.example")
 
     async def deny():
         async def no(_what):

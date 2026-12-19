@@ -63,7 +63,10 @@ KEY_CODES: dict[str, int] = {
     "return": 36,
     "tab": 48,
     "space": 49,
+    # macOS calls the Backspace key "delete" (51). Windows names it
+    # "backspace" (act/keys.py normalize_key), so keep a code for both names.
     "delete": 51,
+    "backspace": 51,
     "escape": 53,
     "forwarddelete": 117,
     "home": 115,

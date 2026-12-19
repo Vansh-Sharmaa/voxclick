@@ -44,6 +44,7 @@ from ..providers.base import Message, Provider
 from ..redact import error_text
 from ..safety.gate import AX_FOCUS_FAILED, FOCUS_KEYS, MODIFIER_KEYS, SafetyGate, Verdict, leaves_field_at
 from ..safety.killswitch import KillSwitch
+from ..safety.targets import authorize_send, user_typed_targets
 from ..schedules import format_when
 from ..tasks import TaskStore
 from ..tasks.recovery import DONE, FAILED, SKIPPED, RunJournal
@@ -58,6 +59,7 @@ from ..tasks.scheduler import (
     build_plan,
 )
 from ..tools import ToolBelt, ToolRequest, ToolUnavailable, match_requests, parse_send_instruction
+from ..browser import BrowserSession
 from ..telemetry import Telemetry
 from ..types import Frame
 from ..platforms import resolve_platform
@@ -163,8 +165,15 @@ class BrainConfig:
     journal: Any = None
     # Assistant toolbelt (tools.ToolBelt): web research, mail, calendar.
     toolbelt: Any = None
+    # Browser worker (browser.BrowserSession factory): open-ended web tasks.
+    # None: a `browser` plan step says the worker is off.
+    browser: Any = None
+    browser_settings: Any = None  # browser.BrowserSettings for the session above
     # Async/sync approval callback for side-effecting tool calls such as send_email.
     approve: Any = None
+    # memory.MemoryStore used by the target allow-list: a send may only go to a
+    # known contact or an address the user typed (safety.targets).
+    memory: Any = None
 
 
 # Shortcuts the system handles, not the app in front, per platform. Key names
@@ -1854,9 +1863,47 @@ class Brain:
         self._log("reminder_added", id=reminder.id, due_at=reminder.due_at, repeat=reminder.repeat)
         self._finish_timing(timing)
 
+    async def _browser_step(self, step: Step, context: AgentContext, text: str) -> str:
+        """Run one bounded browser loop toward this step's instruction."""
+        factory = self.cfg.browser
+        if factory is None:
+            raise PlanError(
+                f"step {step.id}: the browser worker is off (set browser = 'launch' or 'cdp' in the config)"
+            )
+        if not text:
+            raise PlanError(f"step {step.id}: a browser step needs an instruction")
+        # Earlier steps' results give the loop its starting point (a search
+        # URL, a site to visit) without the page being able to redirect it.
+        context_text = "; ".join(
+            f"{k}: {v}" for k, v in (context.inputs_for(step) or context.results).items() if v and k != step.id
+        )
+        budget = float(getattr(self.cfg, "max_seconds", 90.0) or 90.0)
+        try:
+            async with asyncio.timeout(budget):
+                page, closer = await factory()
+                try:
+                    session = BrowserSession(page, settings=self.cfg.browser_settings, approve=self.cfg.approve)
+                    result = await session.run(text, self.provider, context=context_text)
+                finally:
+                    await closer()
+        except ToolUnavailable as exc:
+            raise PlanError(f"step {step.id}: {exc}") from exc
+        self._log(
+            "browser",
+            step=step.id,
+            ok=result.ok,
+            steps=len(result.steps),
+            url=result.url[:200],
+            mode=result.mode,
+        )
+        return result.render()
+
     async def _tool_step(self, step: Step, context: AgentContext) -> str:
-        """Run a research/mail/calendar worker through the toolbelt."""
+        """Run a research/mail/calendar/browser worker."""
         belt = self.cfg.toolbelt
+        if step.worker == "browser":
+            text = context.render(step.instruction, step) if step.instruction else context.render(step.line, step) if step.line else ""
+            return await self._browser_step(step, context, text.strip())
         if not isinstance(belt, ToolBelt):
             raise PlanError(f"step {step.id}: tools are not available in this session")
         text = context.render(step.instruction, step) if step.instruction else context.render(step.line, step) if step.line else ""
@@ -1889,6 +1936,12 @@ class Brain:
                     if not parsed:
                         raise ToolUnavailable(
                             "to send email write: send email to name@example.com subject ... body ..."
+                        )
+                    blocked = authorize_send(self.cfg.memory, parsed["to"], user_typed_targets(self.task))
+                    if blocked:
+                        raise ToolUnavailable(
+                            f"refusing to send to {', '.join(blocked)}: not a known contact and not an "
+                            "address you typed. Add the contact to memory first."
                         )
                     summary = (
                         f"send email to {', '.join(parsed['to'])} with subject "
@@ -1993,7 +2046,11 @@ class Brain:
             if self._stopping():
                 cancel.set()
                 raise asyncio.CancelledError()
-            if step.worker in TOOL_WORKERS:
+            # A `browser` step with a literal line keeps the ordinary line
+            # path (plans written before the worker existed); one without a
+            # line is an instruction the browser loop works toward.
+            browser_step = step.worker == "browser" and not step.line and self.cfg.browser is not None
+            if step.worker in TOOL_WORKERS or browser_step:
                 rendered = (
                     context.render(step.instruction, step)
                     if step.instruction
@@ -2020,6 +2077,10 @@ class Brain:
                     await finish_step(ui_event, started, status=status, error=error)
             line = context.render(step.line, step) if step.line else ""
             instruction = context.render(step.instruction, step) if step.instruction else ""
+            if step.worker == "browser" and not line and self.cfg.browser is None:
+                raise PlanError(
+                    f"step {step.id}: the browser worker is off (set browser = 'launch' or 'cdp' in the config)"
+                )
             if not line:
                 if step.worker == "reporter" or step.role == "reporter" or step.action in ("say", "report", "synthesize"):
                     text = instruction or synthesis_text(step)

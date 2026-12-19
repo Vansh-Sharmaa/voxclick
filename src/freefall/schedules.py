@@ -160,6 +160,15 @@ def parse_schedule(when: str, now: float | None = None) -> tuple[float, str] | N
     relative = re.match(r"^in\s+(\d+(?:\.\d+)?)\s*([a-z]+)$", phrase)
     if relative and relative.group(2) in _UNITS:
         return now + float(relative.group(1)) * _UNITS[relative.group(2)], ""
+    # "in 2 days at 9:30" (what "parso at 9:30" becomes): the day offset, then the clock.
+    relative_at = re.match(r"^in\s+(\d+(?:\.\d+)?)\s*([a-z]+)\s+at\s+(.+)$", phrase)
+    if relative_at and relative_at.group(2) in _UNITS:
+        base = datetime.fromtimestamp(now + float(relative_at.group(1)) * _UNITS[relative_at.group(2)])
+        clock = _parse_clock("at " + relative_at.group(3))
+        if clock is None:
+            return None
+        due = base.replace(hour=clock[0], minute=clock[1], second=0, microsecond=0)
+        return due.timestamp(), ""
 
     offset = 0
     if phrase.startswith("tomorrow "):

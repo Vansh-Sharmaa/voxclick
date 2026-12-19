@@ -480,7 +480,16 @@ class SafetyGate:
         self.approval_mode = mode if mode in ("smart", "every", "never") else "smart"
         self.held: set[str] = set()
         pc = self.platform != "macos"
-        self.confirm_combos = CONFIRM_COMBOS + WINDOWS_CONFIRM_COMBOS if pc else CONFIRM_COMBOS
+        if pc:
+            # On Windows a brain names the Backspace key "backspace" (and the
+            # Delete key "forwarddelete"), so the macOS delete rules (cmd+
+            # backspace moves to Trash) must also match the Windows name.
+            mac_backspace = [
+                {("backspace" if k == "delete" else k) for k in c} for c in CONFIRM_COMBOS
+            ]
+            self.confirm_combos = CONFIRM_COMBOS + mac_backspace + WINDOWS_CONFIRM_COMBOS
+        else:
+            self.confirm_combos = CONFIRM_COMBOS
         self.close_combos = CLOSE_COMBOS + WINDOWS_CLOSE_COMBOS if pc else CLOSE_COMBOS
         self.send_combos = WINDOWS_SEND_COMBOS if pc else SEND_COMBOS
         self.safe_combos = WINDOWS_SAFE_COMBOS if pc else SAFE_COMBOS

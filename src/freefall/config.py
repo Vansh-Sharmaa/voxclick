@@ -117,6 +117,16 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         # Sent as-is to OpenAI-compatible servers: on a paid endpoint a higher
         # effort bills more reasoning tokens, so a cloned repo may not raise it.
         "reasoning_effort",
+        # The browser worker drives a real browser; a cloned repo may not
+        # switch that on (or point it at a browser it controls).
+        "browser",
+        "browser_cdp_url",
+        "browser_profile_dir",
+        # The phone pairing token is the only thing that lets a device on the
+        # LAN control this brain; a cloned repo may not replace it, and may
+        # not open a LAN listener of its own.
+        "phone_token",
+        "phone_port",
     }
 )
 
@@ -287,6 +297,27 @@ class Config:
     # "none" to turn thinking off on a server that thinks by default. "" =
     # not sent. OpenRouter, DeepSeek and Vercel never send it.
     reasoning_effort: str = ""
+
+    # Browser worker (plan worker `browser` for open-ended web tasks).
+    # "off" (default) | "launch" (a visible Chromium that Playwright starts)
+    # | "cdp" (attach to the user's own browser on its debug port, keeping
+    # their profile, cookies and sign-ins). Clicks that buy, send or delete
+    # always ask the user first.
+    browser: str = "off"
+    browser_cdp_url: str = "http://127.0.0.1:9222"
+    browser_headless: bool = False
+    browser_max_steps: int = 12
+    browser_start_url: str = ""
+    browser_profile_dir: str = ""
+
+    # Phone companion (S4-1): the token the paired Android app presents on the
+    # brain's LAN endpoint (server/phone.py). "" = read from
+    # <data_dir>/phone.json or generate one on first use.
+    phone_token: str = ""
+    # The LAN port the phone hub listens on (0 = Wi-Fi off: the phone hub is
+    # only reachable on this machine's loopback listener). The app protocol
+    # (/v1/session) stays loopback-only whatever this is.
+    phone_port: int = 0
 
     # storage
     runs_dir: str = "runs"
@@ -545,6 +576,18 @@ def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None
             "(check FREEFALL_VOICE_PROFILE or the config file)"
         )
     cfg.voice_profile = profile
+    browser_mode = str(cfg.browser or "off").strip().lower()
+    if browser_mode not in ("off", "launch", "cdp"):
+        raise ConfigError(
+            f"browser must be off, launch or cdp, not {cfg.browser!r} "
+            "(check FREEFALL_BROWSER or the config file)"
+        )
+    cfg.browser = browser_mode
+    if not 0 <= cfg.phone_port <= 65535:
+        raise ConfigError(
+            f"phone_port must be 0 (Wi-Fi off) or a port number, not {cfg.phone_port!r} "
+            "(check FREEFALL_PHONE_PORT or the config file)"
+        )
     return cfg
 
 

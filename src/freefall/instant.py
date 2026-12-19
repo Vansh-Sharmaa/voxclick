@@ -206,6 +206,8 @@ def _match_remind(s: str) -> Intent | None:
 
     text = ""
     when = ""
+    # "parso" and "kal" must be words the schedule grammar knows before matching.
+    s = numbers.normalize_days(s)
     m = _REMIND_TO_FIRST.fullmatch(s)
     if m:
         text, when = m.group(1).strip(), m.group(2).strip()
@@ -215,10 +217,11 @@ def _match_remind(s: str) -> Intent | None:
             return None
         when = m.group(1).strip()
         text = (m.group(2) or "").strip()
-    normalized = numbers.normalize_schedule_phrase(when)
+    normalized = numbers.normalize_when(when)
     if parse_schedule(normalized) is None:
         return None
-    text = text.strip(" ,") or _REMIND_DEFAULT_TEXT
+    # "pay dedh lakh rupees" reads back as ₹1,50,000 in the reminder.
+    text = numbers.money_to_digits(text.strip(" ,")) or _REMIND_DEFAULT_TEXT
     if len(text) > 160:
         return None
     return Intent("remind", text=text, when=normalized)
@@ -235,10 +238,10 @@ def match_scheduled_task(text: str) -> Intent | None:
 
     if not isinstance(text, str):
         return None
-    s = " ".join(text.strip().split())
+    s = numbers.normalize_days(" ".join(text.strip().split()))
     if not s or len(s) > 600:
         return None
-    normalized = numbers.normalize_schedule_phrase(s)
+    normalized = numbers.normalize_when(s)
     m = _SCHEDULED_TASK.fullmatch(normalized)
     if not m:
         return None
