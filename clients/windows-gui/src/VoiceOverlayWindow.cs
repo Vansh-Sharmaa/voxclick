@@ -685,6 +685,35 @@ public sealed class VoiceOverlayWindow : Window
     }
 
     /// <summary>Legacy text-wave entry point; prefer ShowListening/SetLevel.</summary>
+    private bool _orbMode;
+
+    /// <summary>
+    /// Optional compact glowing orb mode (Jarvis-style circle instead of wide bar).
+    /// </summary>
+    public void SetOrbMode(bool enabled)
+    {
+        _orbMode = enabled;
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (_orbMode)
+            {
+                _capsule.CornerRadius = new CornerRadius(999);
+                _capsule.MinWidth = 48;
+                _capsule.MaxWidth = 48;
+                _capsule.Padding = new Thickness(8);
+                _bodyScroller.Visibility = Visibility.Collapsed;
+            }
+            else
+            {
+                _capsule.CornerRadius = new CornerRadius(22);
+                _capsule.MinWidth = HudPresentation.CapsuleMinWidthDip;
+                _capsule.MaxWidth = HudPresentation.CapsuleMaxWidthDip;
+                _capsule.Padding = new Thickness(14, 10, 16, 10);
+                _bodyScroller.Visibility = Visibility.Visible;
+            }
+        });
+    }
+
     public void SetWave(string text)
     {
         if (string.IsNullOrWhiteSpace(text))
