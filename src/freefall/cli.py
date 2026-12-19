@@ -52,6 +52,7 @@ def _config_from_args(args) -> Config:
         "runs_dir": getattr(args, "runs_dir", None),
         "pointer": getattr(args, "pointer", None),
         "approval_mode": getattr(args, "approval", None),
+        "phone_port": getattr(args, "phone_port", None),
     }
     cfg = load_config(getattr(args, "config", None), overrides)
     from .audio.stt import normalize_language
@@ -1479,6 +1480,13 @@ def build_parser() -> argparse.ArgumentParser:
     rp.add_argument("run", nargs="?", default="runs", help="run file or runs/ directory (latest)")
     rp.set_defaults(func=cmd_replay)
 
+    tr = sub.add_parser("turns", help="recent turns: what was asked, the route, tools, timing and any error")
+    tr.add_argument("-n", "--limit", type=int, default=20, help="how many turns to show (default 20)")
+    tr.add_argument("--json", action="store_true", help="machine-readable output")
+    tr.add_argument("--failed", action="store_true", help="only turns that ended in an error")
+    tr.add_argument("--config", help="TOML config path")
+    tr.set_defaults(func=cmd_turns)
+
     b = sub.add_parser("bench", help="measure capture and provider latency, or Live mode vs the planner (bench live)")
     common(b)
     b.add_argument("target", nargs="?", default="capture", choices=["capture", "live"])
@@ -1544,6 +1552,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     serve.add_argument("--runs-dir", help="write a JSONL timing log per app session here (local only)")
     serve.add_argument("--pointer", help="pointer lane for `point` lines: dexter or dexter:ws://host:port/ws")
+    serve.add_argument(
+        "--phone-port",
+        type=int,
+        default=None,
+        help="LAN port for the phone companion (0 = Wi-Fi off; the app session stays loopback-only)",
+    )
     serve.add_argument(
         "--approval", choices=["smart", "every", "never"], help="approval preset (default from config: smart)"
     )
@@ -1694,6 +1708,28 @@ def build_parser() -> argparse.ArgumentParser:
     for leaf in msub.choices.values():
         leaf.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="machine-readable output")
     mem.set_defaults(func=cmd_memory)
+
+    ph = sub.add_parser("phone", help="Android companion pairing: show the QR/URL or rotate the token")
+    ph.add_argument("--config", help="TOML config path")
+    ph.add_argument("--json", action="store_true", help="machine-readable output")
+    ph.add_argument("--host", default="127.0.0.1", help="brain bind address (default 127.0.0.1)")
+    ph.add_argument("--port", type=int, default=8765, help="brain port (default 8765)")
+    ph.add_argument(
+        "--lan-port",
+        type=int,
+        default=None,
+        help="LAN port the phone hub listens on (default: config phone_port; 0 = Wi-Fi off)",
+    )
+    psub = ph.add_subparsers(dest="phone_cmd")
+    psub.add_parser("pair", help="show the pairing URL (and QR matrix when qrcode is installed)")
+    psub.add_parser("rotate", help="forget the paired phone and issue a new token")
+    ph.set_defaults(func=cmd_phone)
+
+    ev = sub.add_parser("evals", help="run the fixed-corpus evals and print pass rates per suite")
+    ev.add_argument("names", nargs="*", help="which evals (default: all: intent chain routing numbers language memory safety)")
+    ev.add_argument("--json", action="store_true", help="machine-readable output")
+    ev.add_argument("--floor", action="store_true", help="exit 1 when any eval is below its floor (CI gate)")
+    ev.set_defaults(func=cmd_evals)
     return p
 
 
@@ -2261,6 +2297,123 @@ def cmd_memory(args) -> int:
         return 0
     finally:
         store.close()
+
+
+def cmd_phone(args) -> int:
+    """Pairing for the Android companion (server/phone.py)."""
+    from .server.phone import PhoneHub
+
+    cfg = _config_from_args(args)
+    lan_port = getattr(args, "lan_port", None)
+    if lan_port is None:
+        lan_port = getattr(cfg, "phone_port", 0) or 0
+    hub = PhoneHub(cfg.data_dir, token=getattr(cfg, "phone_token", ""), host=args.host, port=args.port, lan_port=lan_port)
+    action = getattr(args, "phone_cmd", None) or "pair"
+    if action == "rotate":
+        hub.rotate_token()
+        if args.json:
+            print(json.dumps({"ok": True, "rotated": True}, indent=1))
+        else:
+            print("paired phone forgotten: the next pairing shows a new token")
+        return 0
+    payload = hub.pair_payload()
+    if args.json:
+        print(json.dumps({"ok": True, **payload}, indent=1))
+        return 0
+    print("Open the VoxClick Android app, choose Pair, and scan this URL (or type it):")
+    print(f"  {payload['url']}")
+    if not payload.get("reachable"):
+        print("  Wi-Fi is off: start the brain with --phone-port 8766 (or set phone_port) so the phone can reach it")
+    if payload.get("qr") is None:
+        print("  (install the optional qrcode package to print a QR in the terminal)")
+    else:
+        print("  QR data is in --json; the Windows app draws the code in Settings > Phone")
+    return 0
+
+
+def cmd_evals(args) -> int:
+    """Fixed-corpus evals: pass rate per suite (S4-4)."""
+    from . import evals
+
+    names = list(args.names or [])
+    unknown = [n for n in names if n not in evals.EVALS]
+    if unknown:
+        print(f"error: unknown eval {unknown[0]!r} (choose from {', '.join(evals.EVALS)})", file=sys.stderr)
+        return 2
+    results = evals.run(names or None)
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    "results": [
+                        {
+                            "name": r.name,
+                            "passed": r.passed,
+                            "total": r.total,
+                            "rate": round(r.rate, 4),
+                            "floor": evals.FLOORS.get(r.name, 0.0),
+                            "failures": r.failures,
+                        }
+                        for r in results
+                    ],
+                    "ok": evals.passes(results),
+                },
+                indent=1,
+            )
+        )
+    else:
+        print(evals.format_report(results))
+    if args.floor and not evals.passes(results):
+        return 1
+    return 0
+
+
+def cmd_turns(args) -> int:
+    """The per-turn log: the fastest answer to "why didn't that work?"."""
+    from .turns import TurnLog
+
+    cfg = _config_from_args(args)
+    log = TurnLog(cfg.data_dir)
+    turns = log.recent(max(1, args.limit * 4))
+    # A start and an end record share a task, so a turn ends when the file
+    # says so: drop start records whose end is present, and keep a start
+    # without an end (the task died or the brain restarted).
+    ends = {row.get("task_id") for row in turns if row.get("phase") == "end"}
+    shown = []
+    for row in turns:
+        if row.get("phase") == "start":
+            ended = row.get("task_id") in ends
+            if ended:
+                continue
+        if args.failed and row.get("status") not in (None, "error", "timeout"):
+            continue
+        shown.append(row)
+    shown = shown[-max(1, args.limit) :]
+    if args.json:
+        print(json.dumps({"turns": shown}, indent=1))
+        return 0
+    if not shown:
+        print("no turns recorded yet")
+        return 0
+    for row in shown:
+        heard = (row.get("heard") or "")[:90]
+        route = row.get("route") or "?"
+        status = row.get("status") or ("started" if row.get("phase") == "start" else "")
+        tools = ",".join(row.get("tools") or [])
+        ms = row.get("ms")
+        head = f"#{row.get('task_id')} [{status or '?'}] {heard}"
+        print(head)
+        bits = [f"route={route}"]
+        if tools:
+            bits.append(f"tools={tools}")
+        if ms:
+            bits.append(f"{ms / 1000.0:.2f}s")
+        if row.get("error"):
+            bits.append(f"error={row['error']}")
+        print("   " + "  ".join(bits))
+        if row.get("reply"):
+            print(f"   reply: {row['reply'][:120]}")
+    return 0
 
 
 def cmd_shortcuts(args) -> int:

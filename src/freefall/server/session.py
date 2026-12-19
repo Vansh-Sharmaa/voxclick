@@ -38,14 +38,17 @@ from ..commands import MAX_TYPE_CHARS, Command, parse_line, quote
 from ..decide import Question, get_decider
 from ..providers import get_provider
 from ..redact import error_text, redact
+from ..safety.targets import authorize_send, user_typed_targets
 from ..schedules import ScheduleStore, format_when
 from ..shortcuts import ShortcutStore
 from ..tasks import TaskStore
 from ..tasks.recovery import DONE, FAILED, RunJournal
 from ..tasks.routines import Recording
 from ..tools import ToolBelt, ToolRequest, ToolUnavailable, match_requests, parse_send_instruction
+from ..turns import Turn, TurnLog
+from ..browser import BrowserSettings, open_page, prompt_hint as browser_hint
 from ..elements import ElementStore
-from ..types import Frame
+from ..types import Frame, Message
 from .dispatch import DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, scripted
 from . import routines
 
@@ -389,6 +392,7 @@ class Session:
         self.recovery_tasks: set[asyncio.Task] = set()
         self.recovery_checked = False
         self.toolbelt = ToolBelt.from_env()
+        self.browser_settings = BrowserSettings.from_config(cfg) if hasattr(cfg, "browser") else BrowserSettings()
         self.memory_store = MemoryStore(Path(cfg.data_dir) / "memory.db")
         self.memory_turns: list[str] = []
         self.memory_extractor = None  # optional callable(transcript) -> dict used at session end
@@ -437,7 +441,10 @@ class Session:
         # Transcribes push to talk in the pause before the keys are released
         # (audio/early.py); one per recording, handed to listen() at the end.
         # It only transcribes: nothing is planned or run before the release.
+        self.compound_owner = None  # the multi-request runner handing the turn to each part
         self.early = None
+        self.early_hints: list[str] = []  # vocabulary prompt of the recording being transcribed
+        self.last_hints: list[str] = []  # what the recognizer was told on the last utterance
         self.warming = None  # the chosen provider getting ready (warm_provider)
         self.display = 0
         self.live = None
@@ -502,6 +509,8 @@ class Session:
         self.last_scroll = None  # (brain clock, dx, dy) of the last scroll that ran: "again"
         self.request_pointer = None  # {x, y} global points sent with the current request
         self.telemetry = None  # also set by the bench for planner runs
+        self.turn_log = TurnLog(cfg.data_dir) if getattr(cfg, "data_dir", "") else None
+        self._open_turns = {}
         if getattr(cfg, "log_sessions", False):
             from ..telemetry import Telemetry
 
@@ -596,6 +605,41 @@ class Session:
                 self.reminder_task = asyncio.create_task(self._reminder_loop())
             except RuntimeError:  # off-loop construction
                 pass
+
+    def turn_begin(self, t, route: str, tools=()):
+        """Open a turn record for `t`: the request line and its route, written
+        before anything runs so a crash still leaves a trace."""
+        if self.turn_log is None:
+            return None
+        turn = Turn(
+            heard=getattr(t, "title", ""),
+            route=route,
+            mode=self.mode,
+            session=self.id,
+            task_id=t.id,
+            tools=list(tools),
+        )
+        try:
+            self.turn_log.start(turn)
+        except Exception:
+            return None
+        self._open_turns[t.id] = turn
+        return turn
+
+    def turn_end(self, t, status: str, reply: str = "", error: str = "") -> None:
+        turn = self._open_turns.pop(t.id, None)
+        if turn is None or self.turn_log is None:
+            return
+        try:
+            self.turn_log.finish(
+                turn,
+                status=status,
+                reply=reply,
+                ms=(time.time() - turn.started_at) * 1000.0,
+                error=error,
+            )
+        except Exception:
+            pass
 
     async def emit(self, kind, **data):
         self._start_reminders()
@@ -858,7 +902,8 @@ class Session:
             try:
                 if not early_enabled(self.cfg):
                     return
-                self.early = EarlyTranscriber(make_stt(self.cfg.stt, self.cfg), 24000)
+                self.early_hints = list(self.last_hints)
+                self.early = EarlyTranscriber(self._recognizer(self.early_hints), 24000)
             except Exception:
                 return  # a bad setting or STT: transcribe at release as before
         self.early.feed(payload, self.audio)
@@ -876,6 +921,34 @@ class Session:
         except Exception:
             return []
 
+    def _contact_hints(self, text: str) -> list[str]:
+        """Contact names to spell for the next utterance when this one asks to
+        contact someone (brain/names.py). Never fails a request."""
+        if not text or self.memory_store is None:
+            return []
+        try:
+            from ..brain.names import hint_terms
+
+            return hint_terms(self.memory_store, text)
+        except Exception:
+            return []
+
+    def _recognizer(self, hints: list[str]):
+        """A recognizer told the contact names this turn may say (names.py).
+
+        The prompt is best effort: a model without a vocabulary field simply
+        is not told, and the phonetic repair in listen() still runs.
+        """
+        stt = make_stt(self.cfg.stt, self.cfg)
+        if hints and hasattr(stt, "vocabulary"):
+            from ..dictation import vocabulary_prompt
+
+            try:
+                stt.vocabulary = vocabulary_prompt(list(hints))
+            except Exception:
+                pass
+        return stt
+
     async def listen(self, pcm, early=None):
         try:
             failure = None
@@ -886,23 +959,46 @@ class Session:
                 text = await early.take()
                 if text is not None and self.telemetry:
                     self.telemetry.event("stt_early", wait_ms=round(early.stats.wait_ms, 1))
+            # Contact names are spelled for the recognizer only when the last
+            # request asked to contact someone (brain/names.py).
+            hints = list(self.early_hints if early is not None else self.last_hints)
             if text is None:
                 # Silence is never transcribed (nor sent to a cloud speech service).
-                text = await make_stt(self.cfg.stt, self.cfg).transcribe(pcm, 24000) if heard_speech(pcm, 24000) else ""
+                text = (
+                    await self._recognizer(hints).transcribe(pcm, 24000)
+                    if heard_speech(pcm, 24000)
+                    else ""
+                )
             # Speech-to-text writes noise as tags ("[BLANK_AUDIO]", "(coughing)") and
             # can hallucinate on noise or echo its own prompt back. None of that is a
             # request, so nothing is planned for it.
-            checked = sanitize_transcript(text, pcm=pcm, rate=24000, hints=self._stt_hints())
+            checked = sanitize_transcript(
+                text, pcm=pcm, rate=24000, hints=[*self._stt_hints(), *hints]
+            )
             text = checked.text
+            # Phonetic names: "send it to and kit" -> "send it to Ankit", only
+            # when the sentence asks to contact someone (brain/names.py).
+            if text and self.memory_store is not None:
+                try:
+                    from ..brain.names import correct_transcript
+
+                    text = correct_transcript(self.memory_store, text)[0]
+                except Exception:
+                    pass
+            # A request to contact someone spells the names for the reply to
+            # that request; anything else clears them.
+            self.last_hints = self._contact_hints(text)
             # Language lock: if the recognizer drifted into a script the user
             # does not speak, read the same audio again with the language pinned.
             lock = LanguageLock.from_config(self.cfg)
             if text and lock.needs_reread(text):
                 pinned = await transcribe_pinned(
-                    make_stt(self.cfg.stt, self.cfg), pcm, 24000, lock.pin
+                    self._recognizer(hints), pcm, 24000, lock.pin
                 )
                 if pinned:
-                    again = sanitize_transcript(pinned, pcm=pcm, rate=24000, hints=self._stt_hints())
+                    again = sanitize_transcript(
+                        pinned, pcm=pcm, rate=24000, hints=[*self._stt_hints(), *hints]
+                    )
                     if again.text:
                         text = again.text
             if not text:
@@ -1261,7 +1357,10 @@ class Session:
                 schedules=self.schedules,
                 journal=self.recovery,
                 toolbelt=self.toolbelt,
+                browser=self._open_browser if getattr(cfg, "browser", "off") != "off" else None,
+                browser_settings=self.browser_settings,
                 approve=self.request_tool_approval,
+                memory=self.memory_store,
                 guide=guide,
                 platform=self.platform,
                 app_client=not self.local,
@@ -1289,6 +1388,10 @@ class Session:
             b.private_hints.append(hint)  # in the prompt, never in the run log
         if planning and not guide and self.toolbelt is not None:
             hint = self.toolbelt.prompt_hint()
+            b.hints.append(hint)
+            b.private_hints.append(hint)
+        if planning and not guide and getattr(b.cfg, "browser", None) is not None:
+            hint = browser_hint(self.browser_settings)
             b.hints.append(hint)
             b.private_hints.append(hint)
         if planning and not guide and self.memory_store is not None:
@@ -1365,7 +1468,9 @@ class Session:
         return self.stopping or self.acting or (self.job is not None and not self.job.done())
 
     def idle(self):
-        if self.turn_busy():
+        # The multi-request runner starts its parts one at a time; it is the
+        # turn, so it may hand the turn to each part (brain/multi.py).
+        if self.turn_busy() and self.compound_owner is not asyncio.current_task():
             raise ValueError("busy, stop the active task first")
 
     def require_key(self, spec):
@@ -1442,9 +1547,115 @@ class Session:
             if lines is not None:
                 return self.start_local(text, lines, mode, decider, user=user)
             return await self.local_unavailable(text, user=user)
+        # Multi-request rewriting (brain/multi.py): only a sentence that looks
+        # compound reaches here, so the one cheap model call covers the gap
+        # between "everything instant" and the planner. Its parts re-enter
+        # start(), keeping the gate and approvals for each one.
+        if routine is None and key is None:
+            parts = await self._compound_parts(text, mode, provider)
+            if parts:
+                return await self.start_compound(text, parts, mode=mode, decider=decider, user=user)
         return self._start_planner(
             text, mode=mode, provider=provider, decider=decider, key=key, routine=routine, user=user
         )
+
+    async def _compound_parts(self, text: str, mode=None, provider=None) -> list[str] | None:
+        """One cheapest-model call that rewrites a compound sentence as one
+        request per line (brain/multi.py), or None to plan it whole.
+
+        The splitter is a pre-router: every part re-enters start() and runs
+        through the normal route, safety gate and approval prompt.
+        """
+        if provider is not None or self.turn_busy():
+            return None
+        try:
+            from ..brain import multi
+
+            if not multi.looks_compound(text):
+                return None
+            if scripted(self.cfg.provider) and not self.scripted_ok(mode or self.mode):
+                return None
+            b = self.brain(model=NoModel())
+            pieces: list[str] = []
+            emitted = False
+            async for chunk in b.cfg.provider.stream(
+                [
+                    Message("system", multi.split_prompt(text)),
+                    Message("user", text.strip()),
+                ],
+                max_tokens=200,
+            ):
+                if not emitted:
+                    emitted = True
+                    await self.label("Splitting")
+                pieces.append(chunk)
+            parts = multi.parse_split("".join(pieces))
+        except Exception:
+            return None  # the planner gets the sentence whole, as before
+        if len(parts) < 2:
+            return None
+        return parts
+
+    async def start_compound(self, text, parts: list[str], mode=None, decider=None, user=False):
+        """Run rewritten parts one after another through start().
+
+        Each part takes the turn on its own (its own task, its own route), so
+        the safety gate and approvals see a request at a time; a screen action
+        never races the change an earlier part makes.
+        """
+        t = self.tasks.add(text, activate=True)
+        if user:
+            self.user_tasks.add(t.id)
+        if self.telemetry:
+            self.telemetry.event("task_start", task_id=t.id, mode=mode or self.mode, compound=len(parts))
+        self.turn_begin(t, "compound", tools=["split"])
+        self.stopped.discard(t.id)
+        self.current = t.id
+        job = asyncio.create_task(self.run_compound(t, text, parts, mode, decider, user))
+        self.jobs[t.id] = job
+        return self.describe(t)
+
+    async def run_compound(self, t, text, parts, mode=None, decider=None, user=False):
+        status, reply = "done", ""
+        ran: list[str] = []
+        previous_owner = self.compound_owner
+        self.compound_owner = asyncio.current_task()
+        try:
+            async with asyncio.timeout(self.cfg.max_seconds):
+                await self.publish_tasks()
+                for part in parts:
+                    if t.id in self.stopped:
+                        status = "stopped"
+                        break
+                    # start() itself refuses a second part while one runs; the
+                    # turn is only free between parts because this is not it.
+                    await self.start(part, mode=mode, decider=decider, user=user)
+                    ran.append(part)
+                    job = self.job
+                    if job is not None and not job.done():
+                        await asyncio.shield(job)
+                if ran:
+                    reply = f"Ran {len(ran)} request(s): " + "; ".join(p[:60] for p in ran)
+                    self.tasks.note(reply[:1000], t.id)
+        except asyncio.CancelledError:
+            await self._cancelled_job(t)
+            raise
+        except TimeoutError:
+            status = "timeout"
+            self.tasks.note("Task exceeded its time limit", t.id)
+            await self.emit("error", code="timeout", message="Task exceeded its time limit")
+        except Exception:
+            status = "error"
+            self.tasks.note("A rewritten request failed", t.id)
+        finally:
+            self.compound_owner = previous_owner
+            if self.telemetry:
+                self.telemetry.event("task_done", task_id=t.id, status=status, compound=len(ran))
+        self.turn_end(t, status, reply=reply[:300])
+        self.tasks.done(t.id)
+        self.current = None
+        await self.publish_tasks()
+        await self.label("Listening")
 
     def _note_user_turn(self, text: str) -> None:
         clean = " ".join(str(text or "").split())[:500]
@@ -1470,6 +1681,7 @@ class Session:
             self.user_tasks.add(t.id)
         if self.telemetry:
             self.telemetry.event("task_start", task_id=t.id, mode=self.mode, memory=intent[0])
+        self.turn_begin(t, "memory")
         self.stopped.discard(t.id)
         self.current = t.id
         self.job = asyncio.create_task(self.run_memory(t, intent))
@@ -1506,6 +1718,7 @@ class Session:
         finally:
             if self.telemetry:
                 self.telemetry.event("task_done", task_id=t.id, status=status, memory=intent[0])
+        self.turn_end(t, status, reply=(" ".join(self.tasks.notes(t.id, 1)) or "")[:300])
         self.tasks.done(t.id)
         self.current = None
         await self.publish_tasks()
@@ -1532,6 +1745,10 @@ class Session:
             )
         return await asyncio.to_thread(self.memory_store.consolidate_session, turns)
 
+    async def _open_browser(self):
+        """Open one page for a browser plan step: (page, closer)."""
+        return await open_page(self.browser_settings)
+
     def match_tool_requests(self, text):
         """Deterministic tool requests (research, mail, calendar, weather,
         YouTube, email send) for a sentence, or None."""
@@ -1556,6 +1773,7 @@ class Session:
             self.user_tasks.add(t.id)
         if self.telemetry:
             self.telemetry.event("task_start", task_id=t.id, mode=self.mode, tools="+".join(r.tool for r in requests))
+        self.turn_begin(t, "tools", tools=[r.tool for r in requests])
         self.stopped.discard(t.id)
         self.current = t.id
         self.job = asyncio.create_task(self.run_tools(t, requests, user=user))
@@ -1565,6 +1783,13 @@ class Session:
         parsed = parse_send_instruction(request.query)
         if not parsed:
             return "To send email I need an address and a message, like: send email to name@example.com subject ... body ..."
+        typed = self.memory_turns[-1] if self.memory_turns else ""
+        blocked = authorize_send(self.memory_store, parsed["to"], user_typed_targets(typed))
+        if blocked:
+            return (
+                f"Email not sent: {', '.join(blocked)} is not a known contact and not an address you typed. "
+                "Add the contact to memory first."
+            )
         summary = (
             f"send email to {', '.join(parsed['to'])} with subject "
             f"“{parsed['subject']}”: {parsed['body'][:160]}"
@@ -1613,6 +1838,7 @@ class Session:
         finally:
             if self.telemetry:
                 self.telemetry.event("task_done", task_id=t.id, status=status, tools=len(requests))
+        self.turn_end(t, status, reply=(" ".join(self.tasks.notes(t.id, 1)) or "")[:300])
         self.tasks.done(t.id)
         self.current = None
         await self.publish_tasks()
@@ -1670,6 +1896,7 @@ class Session:
         t = self.tasks.add(text, background=True)
         if self.telemetry:
             self.telemetry.event("task_start", task_id=t.id, mode=self.mode, background=True)
+        self.turn_begin(t, "background")
         if user:
             self.user_tasks.add(t.id)
         self.stopped.discard(t.id)
@@ -1727,6 +1954,7 @@ class Session:
         t = self.tasks.activate(key) if key else self.tasks.add(text, activate=True)
         if self.telemetry:
             self.telemetry.event("task_start", task_id=t.id, mode=self.mode)
+        self.turn_begin(t, "planner" if routine is None else "routine")
         if user:
             self.user_tasks.add(t.id)
         self.stopped.discard(t.id)
@@ -1761,6 +1989,7 @@ class Session:
     async def plan(self, b, t, routine=None, background=False):
         candidate = None
         announce = False
+        status, reply, error = "error", "", ""
         try:
             await self.publish_tasks()
             if not background:
@@ -1787,6 +2016,9 @@ class Session:
                 finally:
                     if not background:
                         self.planning = None
+            status = result.status
+            reply = " ".join(b.said[-2:])
+            error = result.error or ""
             if b.cfg.guide:
                 shown = "; ".join(b.confirmed)
                 self.guide_history.append((t.title[:300], shown[:600] or "(nothing)"))
@@ -1816,16 +2048,21 @@ class Session:
                 log(f"task {t.id} {result.status}: {message}")
                 await self.emit("error", code=result.status, message=message)
         except TimeoutError:
+            status = "timeout"
             message = "Task exceeded its time limit"
             self.stopped.add(t.id)
             self.tasks.note(message, t.id)
             log(f"task {t.id} timeout: {message}")
             await self.emit("error", code="timeout", message=message)
         except asyncio.CancelledError:
+            status = "stopped"
+            self.turn_end(t, "stopped", reply=reply, error="interrupted")
             await self._cancelled_job(t)
             raise
         except Exception as exc:
+            status = "error"
             await self.task_crashed(t, exc)
+        self.turn_end(t, status, reply=reply, error=error)
         self.tasks.done(t.id)
         self.jobs.pop(t.id, None)
         self.background_tasks.discard(t.id)
@@ -1891,6 +2128,7 @@ class Session:
             self.user_tasks.add(t.id)
         if self.telemetry:
             self.telemetry.event("task_start", task_id=t.id, mode=self.mode, workflow=name)
+        self.turn_begin(t, "workflow")
         self.stopped.discard(t.id)
         self.current = t.id
         self.job = asyncio.create_task(self.run_workflow(t, name, lines, decider))
@@ -1949,6 +2187,7 @@ class Session:
         finally:
             if self.telemetry:
                 self._log_instant(f"workflow:{name}", status, b.timings if b else ())
+        self.turn_end(t, status, reply=(" ".join(self.tasks.notes(t.id, 1)) or "")[:300])
         self.tasks.done(t.id)
         self.current = None
         await self.publish_tasks()
@@ -1983,6 +2222,7 @@ class Session:
             self.user_tasks.add(t.id)
         if self.telemetry:
             self.telemetry.event("task_start", task_id=t.id, mode=self.mode, local=True)
+        self.turn_begin(t, "local")
         self.stopped.discard(t.id)
         self.current = t.id
         self.job = asyncio.create_task(self.run_local(t, lines, decider))
@@ -2032,6 +2272,7 @@ class Session:
         finally:
             if self.telemetry:
                 self._log_instant("local", status, b.timings if b else ())
+        self.turn_end(t, status, reply=(" ".join(self.tasks.notes(t.id, 1)) or "")[:300])
         self.tasks.done(t.id)
         self.current = None
         await self.publish_tasks()
@@ -2075,6 +2316,7 @@ class Session:
                 "task_start", task_id=t.id, mode=self.mode,
                 instant="+".join(i.kind for i in intents),
             )
+        self.turn_begin(t, "instant", tools=[i.kind for i in intents])
         self.stopped.discard(t.id)
         self.current = t.id
         self.job = asyncio.create_task(
@@ -2192,6 +2434,7 @@ class Session:
         finally:
             if self.telemetry:
                 self._log_instant("+".join(i.kind for i in intents), status, b.timings if b else ())
+        self.turn_end(t, status, reply=(" ".join(self.tasks.notes(t.id, 1)) or "")[:300])
         self.tasks.done(t.id)
         self.current = None
         await self.publish_tasks()

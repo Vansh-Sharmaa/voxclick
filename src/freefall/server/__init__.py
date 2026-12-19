@@ -18,7 +18,9 @@ import tempfile
 from pathlib import Path
 
 from websockets.asyncio.server import serve as listen
+from websockets.datastructures import Headers
 from websockets.exceptions import ConnectionClosed, InvalidMessage, InvalidUpgrade
+from websockets.http11 import Response
 
 from .dispatch import DryRunOnly, MissingKey
 from .session import Session
@@ -42,11 +44,29 @@ def socket_path(port):
 
 
 class Hub:
-    def __init__(self, cfg):
+    def __init__(self, cfg, *, host="127.0.0.1", port=0):
         self.cfg = cfg
         self.sessions = set()
+        from .phone import PhoneHub
+
+        self.phone = PhoneHub(
+            getattr(cfg, "data_dir", "") or None,
+            token=getattr(cfg, "phone_token", ""),
+            host=host,
+            port=port,
+            lan_port=getattr(cfg, "phone_port", 0) or 0,
+        )
+        self.phone.session_getter = self._phone_session
+
+    def _phone_session(self):
+        if len(self.sessions) == 1:
+            return next(iter(self.sessions))
+        return None
 
     async def websocket(self, ws):
+        if ws.request.path.startswith("/phone/session"):
+            await self.phone.websocket(ws)
+            return
         if ws.request.path != "/v1/session":
             await ws.close(1008, "expected /v1/session")
             return
@@ -181,12 +201,89 @@ def ws_logger() -> logging.Logger:
 
 
 async def serve(host, port, cfg):
-    hub = Hub(cfg)
+    hub = Hub(cfg, host=host, port=port)
     path = socket_path(port)
-    async with listen(hub.websocket, host, port, max_size=8 << 20, origins=[None], logger=ws_logger()):
-        if sys.platform == "win32":
-            control = await _start_windows_control(hub, path)
-        else:
-            control = await asyncio.start_unix_server(hub.control, path)
-        async with control:
-            await asyncio.Future()
+    watchdog = _install_watchdog(cfg)
+    try:
+        async with listen(
+            hub.websocket,
+            host,
+            port,
+            max_size=8 << 20,
+            origins=[None],
+            logger=ws_logger(),
+            process_request=hub.phone.http,
+        ) as server:
+            if not port:
+                hub.phone.port = server.sockets[0].getsockname()[1]
+            async with _phone_lan_listener(hub, cfg):
+                if sys.platform == "win32":
+                    control = await _start_windows_control(hub, path)
+                else:
+                    control = await asyncio.start_unix_server(hub.control, path)
+                async with control:
+                    await asyncio.Future()
+    finally:
+        if watchdog is not None:
+            watchdog.stop()
+
+
+class _NullListener:
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
+
+
+def _phone_lan_listener(hub, cfg):
+    """A second listener on all interfaces that serves the phone routes only.
+
+    The app protocol (/v1/session) stays loopback-only: only `/phone/*` HTTP
+    and the `/phone/session` WebSocket answer on the LAN port, both token-gated.
+    Off unless phone_port (config or FREEFALL_PHONE_PORT) is set."""
+    lan_port = getattr(cfg, "phone_port", 0) or 0
+    if not lan_port:
+        return _NullListener()
+    phone = hub.phone
+
+    async def handler(ws):
+        # hub.phone.websocket closes anything but /phone/session with 1008.
+        await phone.websocket(ws)
+
+    def only_phone_routes(connection, request):
+        """The LAN listener has no app path at all: a non-phone request never
+        reaches a WebSocket handler, it gets a bare 404."""
+        if request.path.startswith("/phone/"):
+            return phone.http(connection, request)
+        upgrade = (request.headers.get("Upgrade") or "").lower()
+        if upgrade == "websocket":
+            return None  # the handler closes it with 1008 (not /phone/session)
+        return Response(404, "Not Found", Headers({"Content-Type": "text/plain"}), b"not found")
+
+    return listen(
+        handler,
+        "0.0.0.0",
+        lan_port,
+        max_size=1 << 20,
+        origins=[None],
+        logger=ws_logger(),
+        process_request=only_phone_routes,
+    )
+
+
+def _install_watchdog(cfg):
+    """A frozen loop would answer no voice, no stop and no write while the port
+    still accepts connections. Dump stacks and exit so a supervisor restarts
+    (src/freefall/watchdog.py). FREEFALL_WATCHDOG=0 turns it off."""
+    if os.environ.get("FREEFALL_WATCHDOG", "1") == "0":
+        return None
+    data_dir = getattr(cfg, "data_dir", "")
+    if not data_dir:
+        return None
+    try:
+        from ..watchdog import install
+
+        return install(asyncio.get_running_loop(), data_dir)
+    except Exception:
+        return None
