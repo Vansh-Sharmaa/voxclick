@@ -2698,6 +2698,16 @@ public sealed class AppState : INotifyPropertyChanged
             return;
         }
 
+        if (AndroidBridge.TryHandle(
+                trimmed,
+                _settingsManager.Get("PhoneBridgeUrl", ""),
+                _settingsManager.Get("PhoneBridgeToken", ""),
+                out var phoneStatus))
+        {
+            LabelText = phoneStatus;
+            return;
+        }
+
         var hasGeminiKey = HasUsableModel();
         var decision = CommandRouter.Route(trimmed, hasGeminiKey, t => _personalCommands.TryMatch(t, out _));
 
