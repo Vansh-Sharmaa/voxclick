@@ -2692,6 +2692,12 @@ public sealed class AppState : INotifyPropertyChanged
             return;
         }
 
+        if (WindowTiling.TryHandle(trimmed, out var tileStatus))
+        {
+            LabelText = tileStatus;
+            return;
+        }
+
         var hasGeminiKey = HasUsableModel();
         var decision = CommandRouter.Route(trimmed, hasGeminiKey, t => _personalCommands.TryMatch(t, out _));
 
