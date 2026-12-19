@@ -2,7 +2,7 @@
 PY := .venv/bin/python
 CLI := $(PY) -m freefall.cli
 
-.PHONY: app app-debug app-stable brain-only open brain doctor demo dmg dmg-check test test-python test-swift clean help
+.PHONY: app app-debug app-stable brain-only open brain doctor demo dmg dmg-check test test-python test-swift evals clean help
 
 help:
 	@echo "make app         Python brain + Freefall.app in one go (scripts/install.sh)"
@@ -17,6 +17,7 @@ help:
 	@echo "make bench-speed end of speech to feedback, first action and written answer, offline (scripts/bench_speed.py)"
 	@echo "make bench-report  BENCHMARKS.md from the raw runs in benchmarks/ (scripts/bench_report.py)"
 	@echo "make test        Python tests and Swift tests"
+	@echo "make evals       fixed-corpus evals (intent, chain, routing, numbers, language, memory, safety)"
 	@echo "make test-all    brain, macOS, Windows and Linux clients, protocol (clients/MONOREPO.md)"
 	@echo "make check-windows  type-check the real Windows backends from any OS (rustup target add x86_64-pc-windows-msvc)"
 	@echo "make check-linux type-check the Linux client for x86_64 Linux from any OS (rustup target)"
@@ -68,6 +69,9 @@ test-python: $(PY)
 
 test-swift:
 	app/scripts/test.sh
+
+evals: $(PY)
+	$(PY) -m freefall.cli evals --floor
 
 clean:
 	rm -rf .venv app/build app/.build build/dmg dist
