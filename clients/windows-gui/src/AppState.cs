@@ -392,6 +392,20 @@ public sealed class AppState : INotifyPropertyChanged
     public void OnVoiceTurnStarted()
     {
         try { _wakeListener?.Pause(); } catch { }
+        // Speculative context prep (Phase 3) & warm live session (Phase 5)
+        // in parallel while the user is still speaking.
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                WarmLiveRecognizer.Prewarm(CurrentGeminiKey());
+                var bounds = SelectedRegion
+                    ?? Microsoft.UI.Windowing.DisplayArea.Primary?.OuterBounds
+                    ?? new global::Windows.Graphics.RectInt32(0, 0, 1920, 1080);
+                CaptureJpeg(bounds, useCache: false);
+            }
+            catch { }
+        });
     }
 
     /// <summary>After a voice turn: resume wake listening or re-warm the hot path.</summary>
@@ -1492,6 +1506,7 @@ public sealed class AppState : INotifyPropertyChanged
                     var activeWindow = ActiveWindow.Describe();
                     var fpNow = ScreenFingerprint(bounds);
                     var tickNow = Environment.TickCount64;
+                    if (step == 0) trace.Mark("window+fp");
 
                     // Reuse the previous JPEG and UIA tree outright when the
                     // screen and foreground window did not change since the
@@ -1515,6 +1530,7 @@ public sealed class AppState : INotifyPropertyChanged
                     else
                     {
                         shot = await captureTask!;
+                        if (step == 0) trace.Mark("capture");
                         captured = shot;
                         lastCaptureFp = fpNow;
                         lastCaptureWindow = activeWindow;
@@ -1540,7 +1556,7 @@ public sealed class AppState : INotifyPropertyChanged
                         cachedFp = fpNow;
                         cachedAtTick = Environment.TickCount64;
                     }
-                    trace.Mark("capture+uia");
+                    if (step == 0) trace.Mark("uia");
                     lastWindow = activeWindow;
                     lastVisible = SummarizeVisibleElements(elements);
                     runTask.Window = lastWindow;
@@ -1907,12 +1923,14 @@ public sealed class AppState : INotifyPropertyChanged
                     }
                     else if (type == "say")
                     {
+                        trace.Mark("say-start");
                         var answer = !string.IsNullOrWhiteSpace(action.Text) ? action.Text! : action.Reply;
                         if (!string.IsNullOrWhiteSpace(answer))
                         {
                             runReplies.Add(answer);
                             _dispatcher.TryEnqueue(() =>
                             {
+                                trace.Mark("speak-ui");
                                 LabelText = answer;
                                 if (_overlay != null)
                                 {
@@ -1929,11 +1947,14 @@ public sealed class AppState : INotifyPropertyChanged
                         runActions.Add("SAY");
                         // Persist the exchange before the readable pause so a
                         // fast follow-up always sees what was just answered.
+                        trace.Mark("record");
                         RecordRunTurn();
+                        trace.Mark("recorded");
 
                         // Speech starts immediately on the UI thread; keep the
                         // pill readable briefly without holding the run open.
                         await Task.Delay(650, token);
+                        trace.Mark("say-pause");
                         break;
                     }
                     else if (type == "open")
@@ -2096,7 +2117,9 @@ public sealed class AppState : INotifyPropertyChanged
                     if (ReferenceEquals(_dynamicCts, cts)) _dynamicCts = null;
                 }
 
+                trace.Mark("cleanup");
                 await HideStatusPillIfOwnerAsync(statusPill, pillOwner);
+                trace.Mark("pill-hidden");
 
                 cts.Dispose();
             }
@@ -2517,36 +2540,107 @@ public sealed class AppState : INotifyPropertyChanged
     private static extern int ReleaseDC(IntPtr hWnd, IntPtr hDC);
 
     [System.Runtime.InteropServices.DllImport("gdi32.dll")]
-    private static extern uint GetPixel(IntPtr hdc, int x, int y);
+    private static extern IntPtr CreateCompatibleDC(IntPtr hdc);
+
+    [System.Runtime.InteropServices.DllImport("gdi32.dll")]
+    private static extern bool DeleteDC(IntPtr hdc);
+
+    [System.Runtime.InteropServices.DllImport("gdi32.dll")]
+    private static extern IntPtr SelectObject(IntPtr hdc, IntPtr hObject);
+
+    [System.Runtime.InteropServices.DllImport("gdi32.dll")]
+    private static extern bool DeleteObject(IntPtr hObject);
+
+    [System.Runtime.InteropServices.DllImport("gdi32.dll")]
+    private static extern bool StretchBlt(IntPtr hdcDest, int xDest, int yDest, int wDest, int hDest,
+        IntPtr hdcSrc, int xSrc, int ySrc, int wSrc, int hSrc, uint rop);
+
+    [System.Runtime.InteropServices.DllImport("gdi32.dll")]
+    private static extern int SetStretchBltMode(IntPtr hdc, int mode);
+
+    [System.Runtime.InteropServices.DllImport("gdi32.dll")]
+    private static extern bool GdiFlush();
+
+    [System.Runtime.InteropServices.DllImport("gdi32.dll")]
+    private static extern IntPtr CreateDIBSection(IntPtr hdc, ref BITMAPINFOHEADER pbmi, uint usage,
+        out IntPtr bits, IntPtr hSection, uint offset);
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct BITMAPINFOHEADER
+    {
+        public uint biSize;
+        public int biWidth;
+        public int biHeight;
+        public ushort biPlanes;
+        public ushort biBitCount;
+        public uint biCompression;
+        public uint biSizeImage;
+        public int biXPelsPerMeter;
+        public int biYPelsPerMeter;
+        public uint biClrUsed;
+        public uint biClrImportant;
+    }
 
     /// <summary>
-    /// Cheap screen fingerprint: samples a 32x18 grid of pixels through the
-    /// screen DC (~1–3 ms). Used to detect when an action changed the screen.
+    /// Cheap screen fingerprint: scales the screen into a 32x18 DIB with one
+    /// StretchBlt (~1–3 ms) and hashes the pixels. Used to detect when an
+    /// action changed the screen. (GetPixel per sample took ~4 s on this
+    /// machine, so it must never be used here.)
     /// </summary>
     private static long ScreenFingerprint(global::Windows.Graphics.RectInt32 bounds)
     {
+        const int cols = 32;
+        const int rows = 18;
+        const uint SrcCopy = 0x00CC0020;
         var hdc = GetDC(IntPtr.Zero);
         if (hdc == IntPtr.Zero) return 0;
+        var memDc = IntPtr.Zero;
+        var hBitmap = IntPtr.Zero;
         try
         {
-            long hash = 1469598103934665603L;
-            const int cols = 32;
-            const int rows = 18;
-            for (var r = 0; r < rows; r++)
+            memDc = CreateCompatibleDC(hdc);
+            if (memDc == IntPtr.Zero) return 0;
+            var bmi = new BITMAPINFOHEADER
             {
-                var y = bounds.Y + (int)((r + 0.5) * bounds.Height / rows);
-                for (var c = 0; c < cols; c++)
-                {
-                    var x = bounds.X + (int)((c + 0.5) * bounds.Width / cols);
-                    var px = GetPixel(hdc, x, y);
-                    hash ^= (px & 0xFFFFFF);
-                    hash *= 1099511628211L;
-                }
+                biSize = (uint)System.Runtime.InteropServices.Marshal.SizeOf<BITMAPINFOHEADER>(),
+                biWidth = cols,
+                biHeight = -rows,
+                biPlanes = 1,
+                biBitCount = 32,
+                biCompression = 0,
+            };
+            hBitmap = CreateDIBSection(hdc, ref bmi, 0, out var bits, IntPtr.Zero, 0);
+            if (hBitmap == IntPtr.Zero || bits == IntPtr.Zero) return 0;
+            var old = SelectObject(memDc, hBitmap);
+            SetStretchBltMode(memDc, 3); // COLORONCOLOR: fastest, good enough for change detection
+            var ok = StretchBlt(memDc, 0, 0, cols, rows, hdc,
+                bounds.X, bounds.Y, Math.Max(1, bounds.Width), Math.Max(1, bounds.Height), SrcCopy);
+            GdiFlush();
+            SelectObject(memDc, old);
+            if (!ok) return 0;
+
+            var pixels = new byte[cols * rows * 4];
+            System.Runtime.InteropServices.Marshal.Copy(bits, pixels, 0, pixels.Length);
+            long hash = 1469598103934665603L;
+            for (var i = 0; i < pixels.Length; i += 4)
+            {
+                hash ^= pixels[i];
+                hash *= 1099511628211L;
+                hash ^= pixels[i + 1];
+                hash *= 1099511628211L;
+                hash ^= pixels[i + 2];
+                hash *= 1099511628211L;
             }
             return hash;
         }
+        catch
+        {
+            return 0;
+        }
         finally
         {
+            if (hBitmap != IntPtr.Zero) DeleteObject(hBitmap);
+            if (memDc != IntPtr.Zero) DeleteDC(memDc);
             ReleaseDC(IntPtr.Zero, hdc);
         }
     }
@@ -3781,7 +3875,10 @@ public sealed class AppState : INotifyPropertyChanged
                 var looksLikeUrl = target.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
                                    target.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
                                    (target.Contains('.') && !target.Contains(' ') && target.Length > 3);
-                RegisterAppReady(beforeWindow, launchedName, looksLikeUrl ? 120 : 700, token);
+                // Event-driven: returns the moment the app takes the foreground.
+                // The cap is only a safety net for slow launches (a loaded
+                // machine can take over a second to show the first window).
+                RegisterAppReady(beforeWindow, launchedName, looksLikeUrl ? 120 : 2000, token);
                 return LocalOutcome.Done;
             }
             case "focus":
@@ -3812,7 +3909,7 @@ public sealed class AppState : INotifyPropertyChanged
                         pill?.ShowDone(wasFocused ? $"Focused {launchedName}" : $"Opened {launchedName}");
                     });
                     if (wasFocused) return LocalOutcome.Done;
-                    RegisterAppReady(beforeWindow, launchedName, 700, token);
+                    RegisterAppReady(beforeWindow, launchedName, 2000, token);
                     return LocalOutcome.Done;
                 }
                 _dispatcher.TryEnqueue(() =>
@@ -3965,19 +4062,21 @@ public sealed class AppState : INotifyPropertyChanged
     /// After launching an app, waits until the foreground window changes to it
     /// (title/process matches the launched app name) or until the cap elapses.
     /// </summary>
-    private static async Task WaitForAppReadyAsync(string beforeWindow, string launchedName, int maxMs, CancellationToken token)
+    private static async Task<bool> WaitForAppReadyAsync(string beforeWindow, string launchedName, int maxMs, CancellationToken token)
     {
         try
         {
-            await ForegroundWatcher.WaitAsync(beforeWindow, launchedName, null, maxMs, token).ConfigureAwait(false);
+            return await ForegroundWatcher.WaitAsync(beforeWindow, launchedName, null, maxMs, token).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
             // Caller cancelled (or session ended); readiness is best effort.
+            return false;
         }
         catch
         {
             // Best effort only.
+            return false;
         }
     }
 
@@ -3994,7 +4093,13 @@ public sealed class AppState : INotifyPropertyChanged
         var trace = LatencyTrace.Current;
         async Task MarkReadyAsync()
         {
-            await WaitForAppReadyAsync(beforeWindow, launchedName, maxMs, CancellationToken.None).ConfigureAwait(false);
+            if (await WaitForAppReadyAsync(beforeWindow, launchedName, maxMs, CancellationToken.None).ConfigureAwait(false))
+            {
+                // A freshly shown window reports foreground before its first
+                // input control can take keystrokes (WinUI apps especially).
+                // Give the app one short beat so a chained type/click lands.
+                try { await Task.Delay(150).ConfigureAwait(false); } catch { }
+            }
             try { trace?.Mark("window_ready"); } catch { }
         }
         var task = MarkReadyAsync();
@@ -4479,7 +4584,7 @@ public sealed class AppState : INotifyPropertyChanged
         if (launched)
         {
             LatencyTrace.MarkCurrent(focusedExisting ? "focus" : "spawn");
-            if (!focusedExisting) RegisterAppReady(beforeWindow, launchedName, 700, token);
+            if (!focusedExisting) RegisterAppReady(beforeWindow, launchedName, 2000, token);
             _dispatcher.TryEnqueue(() =>
             {
                 Label = BuddyState.Done;
@@ -4536,7 +4641,7 @@ public sealed class AppState : INotifyPropertyChanged
         if (launched)
         {
             LatencyTrace.MarkCurrent(focusedExisting ? "focus" : "spawn");
-            if (!focusedExisting) RegisterAppReady(beforeWindow, launchedName, 700, token);
+            if (!focusedExisting) RegisterAppReady(beforeWindow, launchedName, 2000, token);
             _dispatcher.TryEnqueue(() =>
             {
                 Label = BuddyState.Done;
