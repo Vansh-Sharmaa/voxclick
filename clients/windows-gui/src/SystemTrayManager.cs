@@ -482,6 +482,7 @@ public sealed class SystemTrayManager : IDisposable
         // Add menu items
         AppendMenu(menu, MF_STRING, 1001, "Open VoxClick");
         AppendMenu(menu, MF_SEPARATOR, 0, null);
+        AppendMenu(menu, MF_STRING, 1004, "Today...");
         AppendMenu(menu, MF_STRING, 1002, "Settings...");
         AppendMenu(menu, MF_SEPARATOR, 0, null);
         AppendMenu(menu, MF_STRING, 1003, "Quit VoxClick");
@@ -496,6 +497,9 @@ public sealed class SystemTrayManager : IDisposable
             case 1001:
                 ShowCommandBox();
                 break;
+            case 1004:
+                ShowToday();
+                break;
             case 1002:
                 ShowSettings();
                 break;
@@ -509,6 +513,12 @@ public sealed class SystemTrayManager : IDisposable
     {
         var app = App.Current as App;
         app?.GetOrCreateWindow("settings", () => new SettingsWindow(_state!));
+    }
+
+    private void ShowToday()
+    {
+        var app = App.Current as App;
+        app?.GetOrCreateWindow("today", () => new UI.TodayWindow(_state!));
     }
 
     private void Quit()

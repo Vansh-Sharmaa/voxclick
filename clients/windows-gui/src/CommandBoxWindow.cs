@@ -332,6 +332,8 @@ public sealed partial class CommandBoxWindow : Window
         headerActions.Children.Add(activityHint);
         var historyButton = UiKit.IconButton(AppIconKind.History, "Run history", OpenHistory, 28);
         headerActions.Children.Add(historyButton);
+        var todayButton = UiKit.IconButton(AppIconKind.Sun, "Today", OpenToday, 28);
+        headerActions.Children.Add(todayButton);
         Grid.SetColumn(headerActions, 1);
         timelineHeader.Children.Add(headerActions);
         Grid.SetRow(timelineHeader, 0);
@@ -1235,6 +1237,12 @@ public sealed partial class CommandBoxWindow : Window
     {
         var app = Microsoft.UI.Xaml.Application.Current as App;
         app?.GetOrCreateWindow("runHistory", () => new RunHistoryWindow(_state));
+    }
+
+    private void OpenToday()
+    {
+        var app = Microsoft.UI.Xaml.Application.Current as App;
+        app?.GetOrCreateWindow("today", () => new TodayWindow(_state));
     }
 
     private void InputBox_KeyDown(object sender, KeyRoutedEventArgs e)

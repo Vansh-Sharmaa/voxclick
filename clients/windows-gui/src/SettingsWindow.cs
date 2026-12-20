@@ -200,6 +200,7 @@ public sealed partial class SettingsWindow : Window
             ("Reminders", "RemindersSettings", AppIconKind.History),
             ("Memory", "MemorySettings", AppIconKind.Search),
             ("History", "HistorySettings", AppIconKind.History),
+            ("Quality", "QualitySettings", AppIconKind.Check),
         });
         AddGroup(stack, "System", new (string Label, string Tag, AppIconKind Icon)[]
         {
@@ -354,6 +355,7 @@ public sealed partial class SettingsWindow : Window
             "PermissionsSettings" => new PermissionsSettingsPage(_state),
             "PreferencesSettings" => new PreferencesSettingsPage(_state),
             "HistorySettings" => new HistorySettingsPage(_state),
+            "QualitySettings" => new QualitySettingsPage(_state),
             "AppNotesSettings" => new AppNotesSettingsPage(),
             "PhoneSettings" => new PhoneSettingsPage(_state),
             "RemindersSettings" => new RemindersSettingsPage(),
