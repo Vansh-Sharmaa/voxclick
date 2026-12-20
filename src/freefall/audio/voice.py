@@ -80,6 +80,15 @@ class VoicePipeline:
     partial_every_s: float = 1.0
     act_threshold: float = 0.7
     min_words_for_intent: int = 4
+    # Energy VAD thresholds (audio/vad.py); the pipeline passes them through.
+    vad_margin_db: float = 12.0
+    vad_min_db: float = -45.0
+    vad_start_ms: int = 90
+    vad_hangover_ms: int = 500
+    vad_noise_escape_ms: int = 750
+    vad_noise_escape_db: float = 10.0
+    vad_noise_steady_db: float = 6.0
+    vad_max_utterance_s: float = 20.0
     # Transcribe the final in the VAD's hangover pause (audio/early.py).
     early: bool = False
     events: list[VoiceEvent] = field(default_factory=list)
@@ -177,7 +186,17 @@ class VoicePipeline:
         try:
             async for pcm, rate in chunks:
                 if vad is None:
-                    vad = EnergyVAD(rate=rate)
+                    vad = EnergyVAD(
+                        rate=rate,
+                        margin_db=self.vad_margin_db,
+                        min_db=self.vad_min_db,
+                        start_ms=self.vad_start_ms,
+                        hangover_ms=self.vad_hangover_ms,
+                        noise_escape_ms=self.vad_noise_escape_ms,
+                        noise_escape_db=self.vad_noise_escape_db,
+                        noise_steady_db=self.vad_noise_steady_db,
+                        max_utterance_s=self.vad_max_utterance_s,
+                    )
                 # Copy the utterance so far only when we can submit it.
                 partial_due = (
                     accept_partials

@@ -250,6 +250,23 @@ class Config:
     # a working-directory config may not switch it on.
     plans: bool = True
     partial_every_s: float = 1.0
+    # Early intent: how sure the decision model must be that a partial
+    # transcript is addressed to us before acting, and how many words a
+    # partial needs before it is even judged (audio/voice.py).
+    voice_act_threshold: float = 0.7
+    voice_min_words: int = 4
+    # Energy VAD (audio/vad.py): speech opens at max(vad_min_db,
+    # noise + vad_margin_db); it closes after vad_hangover_ms of silence, or
+    # when steady noise below speech is detected, or at vad_max_utterance_s.
+    # The 500 ms hangover is measured: shorter cut off words after a pause.
+    vad_margin_db: float = 12.0
+    vad_min_db: float = -45.0
+    vad_start_ms: int = 90
+    vad_hangover_ms: int = 500
+    vad_noise_escape_ms: int = 750  # 0 turns noise escape off
+    vad_noise_escape_db: float = 10.0
+    vad_noise_steady_db: float = 6.0
+    vad_max_utterance_s: float = 20.0
     # Start transcribing in the pause before push to talk is released (or the
     # VAD closes an utterance), so the transcript is ready sooner
     # (audio/early.py). "auto": only when speech-to-text stays on this

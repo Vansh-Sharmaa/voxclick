@@ -39,6 +39,8 @@ from contextlib import AsyncExitStack, suppress
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+from . import pricing
+
 from .audio.sources import resample
 from .config import Config
 
@@ -78,8 +80,8 @@ class RunResult:
     frames_to_model: int = 0
     active_s: float = 0.0
     frames_per_min: float = 0.0
-    cost_usd: float = 0.0
-    cost_per_min: float = 0.0
+    cost_usd: float | None = 0.0  # None = no price in pricing.json for a model used
+    cost_per_min: float | None = 0.0
     model_calls: int = 0
     decisions: int = 0
     grounder_calls: int = 0
@@ -145,10 +147,13 @@ class CountingDecider:
         return await self.inner.decide(questions, **kw)
 
 
-def decision_cost(counter: dict) -> float:
+def decision_cost(counter: dict) -> float | None:
     # Decisions API: $0.10 per 1M input tokens, output free. ~300 text tokens
     # per call plus ~1,600 per 1280 px screenshot (OpenAI image tiling).
-    return (counter["calls"] * 300 + counter["images"] * 1600) * 0.10 / 1e6
+    unit = pricing.decisions_per_m_input()
+    if unit is None:
+        return None
+    return (counter["calls"] * 300 + counter["images"] * 1600) * unit / 1e6
 
 
 # ------------------------------------------------------------------ bench
@@ -398,10 +403,11 @@ class Bench:
                 r.grounder_calls = g.calls if g else 0
                 r.cost_usd = summ["cost_usd"]
                 if g and g.calls:
-                    from .live.base import PRICES
-
-                    gm = PRICES.get(g.spec.split(":", 1)[-1], PRICES["gemini-3.5-flash-lite"])
-                    r.cost_usd += (g.input_tokens * gm["in_image"] + g.output_tokens * gm["out_text"]) / 1e6
+                    gm = pricing.price(g.spec.split(":", 1)[-1])
+                    if gm is not None and r.cost_usd is not None:
+                        r.cost_usd += (g.input_tokens * gm["in_image"] + g.output_tokens * gm["out_text"]) / 1e6
+                    else:
+                        r.notes.append(f"grounder cost unknown for {g.spec}")
                 r.notes += [f"usage {summ['usage']}", f"resolver {summ['resolver']}"] + [
                     f"error {e}" for e in summ["errors"]
                 ]
@@ -414,9 +420,8 @@ class Bench:
                 if s.job:
                     await asyncio.wait({s.job}, timeout=1)
                 tele.close()
-                from .live.base import PRICES, STT_PER_MIN
 
-                pm = PRICES.get(planner.split(":", 1)[-1], PRICES["gemini-3.5-flash-lite"])
+                pm = pricing.price(planner.split(":", 1)[-1])
                 ev = read_run(tele.path)
                 turns = [e for e in ev if e["type"] == "turn_done"]
                 tin = sum(e.get("input_tokens") or 0 for e in turns)
@@ -424,17 +429,24 @@ class Bench:
                 r.model_calls = len(turns)
                 r.frames_to_model = len(turns) * self.cfg.frames_per_turn
                 stt_model = self.cfg.stt.split(":", 1)[-1]
-                r.cost_usd = (tin * pm["in_image"] + tout * pm["out_text"]) / 1e6 + len(pcm) / 2 / rate / 60 * (
-                    0.0 if self.cfg.stt.startswith("fake") else STT_PER_MIN.get(stt_model, 0.003)
-                )
+                stt_cost = 0.0 if self.cfg.stt.startswith("fake") else pricing.stt_per_min(stt_model)
+                if pm is None or stt_cost is None:
+                    r.cost_usd = None
+                    r.notes.append(f"cost unknown (planner {planner}, stt {stt_model} not in pricing.json)")
+                else:
+                    r.cost_usd = (tin * pm["in_image"] + tout * pm["out_text"]) / 1e6 + len(pcm) / 2 / rate / 60 * stt_cost
                 r.notes.append(f"planner tokens in={tin} out={tout} turns={len(turns)}")
                 if s.last_error:
                     r.notes.append(f"error {s.last_error}")
             r.decisions = counter["calls"]
             paid_decider = self.cfg.decider.split(":", 1)[0] in {"openai", "openai-decisions", "decisions"}
-            r.cost_usd = round(r.cost_usd + (decision_cost(counter) if paid_decider else 0.0), 5)
+            if paid_decider and r.cost_usd is not None:
+                dc = decision_cost(counter)
+                r.cost_usd = None if dc is None else round(r.cost_usd + dc, 5)
+            elif r.cost_usd is not None:
+                r.cost_usd = round(r.cost_usd, 5)
             r.frames_per_min = round(r.frames_to_model / mins, 1)
-            r.cost_per_min = round(r.cost_usd / mins, 4)
+            r.cost_per_min = None if r.cost_usd is None else round(r.cost_usd / mins, 4)
             if r.first_action is not None:
                 r.end_to_first_ms = round((r.first_action - r.speech_end) * 1000)
                 r.start_to_first_ms = round((r.first_action - r.speech_start) * 1000)
@@ -677,7 +689,7 @@ async def bench_live(args, cfg: Config) -> int:
                     f"{_col(r):<18} run {i:>2}: {'OK ' if r.ok else 'FAIL'} end->act {_fmt(r.end_to_first_ms)} ms, "
                     f"act->verified {_fmt(r.action_to_verified_ms)} ms, end->verified {_fmt(r.end_to_verified_ms)} ms, "
                     f"frame->decided {_fmt(r.frame_to_decided_ms)} ms, decided->posted {_fmt(r.decided_to_posted_ms)} ms, "
-                    f"frames/min {r.frames_per_min}, ${r.cost_usd:.4f}, guard held {r.guard_held} "
+                    f"frames/min {r.frames_per_min}, {('$' + format(r.cost_usd, '.4f')) if r.cost_usd is not None else 'cost unknown'}, guard held {r.guard_held} "
                     f"blocked {r.guard_blocked} | {'; '.join(r.actions)[:120]}"
                 )
                 for n in r.notes:

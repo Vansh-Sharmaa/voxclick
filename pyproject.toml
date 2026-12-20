@@ -106,7 +106,7 @@ where = ["src"]
 # tested_models.json + providers.json: the provider/model catalogs (providers.json
 # is the single source config.py and the clients read). update_keys.json: public
 # keys that sign the update manifest (design: src/freefall/update.py).
-freefall = ["tested_models.json", "providers.json", "update_keys.json"]
+freefall = ["tested_models.json", "providers.json", "pricing.json", "update_keys.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

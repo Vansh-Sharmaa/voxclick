@@ -86,7 +86,8 @@ def test_usage_cost():
         {"input_token_details": {"audio_tokens": 10, "image_tokens": 5}, "output_token_details": {"text_tokens": 3}}
     )
     assert (o.in_audio, o.in_image, o.out_text) == (10, 5, 3)
-    assert Usage().cost("unknown-model") == 0.0
+    # A model with no price in pricing.json is "unknown", never 0.0 (which reads as free).
+    assert Usage().cost("unknown-model") is None
 
 
 class StubGeminiSession:

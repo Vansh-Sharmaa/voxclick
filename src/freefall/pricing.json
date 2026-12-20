@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "about": "Vendor prices for cost estimates, in USD per 1M tokens. A model missing here is reported as UNKNOWN, never as free: a made-up zero reads as free. Update this file (a data change, not a code change) when a vendor changes prices; 'updated' records when they were last checked.",
+  "updated": "2026-12-14",
+  "source": "vendor pricing pages (research/08-pricing.md); paid tier",
+  "per_million_tokens": {
+    "gemini-4-live": { "in_text": 0.75, "in_audio": 3.0, "in_image": 1.0, "out_text": 4.5, "out_audio": 12.0 },
+    "gpt-realtime-2.1": { "in_text": 4.0, "in_audio": 32.0, "in_image": 5.0, "out_text": 24.0, "out_audio": 64.0 },
+    "gpt-realtime-2.1-mini": { "in_text": 0.6, "in_audio": 10.0, "in_image": 0.8, "out_text": 2.4, "out_audio": 20.0 },
+    "qwen3.8-omni-flash-realtime": { "in_text": 0.23, "in_audio": 0.93, "in_image": 0.23, "out_text": 0.7, "out_audio": 1.87 },
+    "gemini-3.5-flash-lite": { "in_text": 0.3, "in_audio": 0.3, "in_image": 0.3, "out_text": 2.5, "out_audio": 2.5 },
+    "gemini-3.1-flash-lite": { "in_text": 0.25, "in_audio": 0.5, "in_image": 0.25, "out_text": 1.5, "out_audio": 1.5 },
+    "gpt-6-luna": { "in_text": 0.1, "in_audio": 0.1, "in_image": 0.1, "out_text": 0.5, "out_audio": 0.5 }
+  },
+  "decisions_per_m_input_usd": 0.1,
+  "stt_per_min_usd": {
+    "gpt-4o-mini-transcribe": 0.003,
+    "gpt-4o-transcribe": 0.006
+  }
+}
