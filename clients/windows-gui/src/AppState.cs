@@ -484,7 +484,9 @@ public sealed class AppState : INotifyPropertyChanged
     public string Model
     {
         get => _model;
-        set { if (SetProperty(ref _model, value)) _settingsManager.Set("model", value); }
+        // The brain reads the model once at start, so a model change restarts
+        // it just like a key or provider change (suppressed during LoadSettings).
+        set { if (SetProperty(ref _model, value)) { _settingsManager.Set("model", value); BrainSettingsChanged(); } }
     }
 
     public bool DriveConsent
@@ -1212,9 +1214,12 @@ public sealed class AppState : INotifyPropertyChanged
 
     private void OnProviderChanged()
     {
-        // Update default model for provider
+        // Update default model for provider. The Model setter restarts the
+        // brain; when the default equals the current model it does not fire,
+        // so restart here in that case.
+        var before = _model;
         Model = BrainLaunch.DefaultModelForProvider(Provider);
-        BrainSettingsChanged();
+        if (_model == before) BrainSettingsChanged();
     }
 
     private void CaptureChanged()
@@ -6429,7 +6434,7 @@ public sealed class AppState : INotifyPropertyChanged
         // provider default, which would otherwise clobber a saved custom model
         // (e.g. a 9Router/OpenAI-compatible model id with no preset default).
         var savedProvider = _settingsManager.Get("provider", "OpenRouter");
-        var savedModel = _settingsManager.Get("model", "anthropic/claude-haiku-5.5");
+        var savedModel = _settingsManager.Get("model", BrainLaunch.DefaultModelForProvider("OpenRouter"));
         Provider = savedProvider;
         Model = savedModel;
         DriveConsent = _settingsManager.GetBool("driveConsent", false);

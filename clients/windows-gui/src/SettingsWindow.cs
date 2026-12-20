@@ -2338,12 +2338,24 @@ public sealed partial class ModelsSettingsPage : Page
         }
     }
 
-    private void SaveKey(string envVar, PasswordBox box, TextBlock status)
+    private async void SaveKey(string envVar, PasswordBox box, TextBlock status)
     {
         var key = box.Password.Trim();
         if (key.Length == 0)
         {
             status.Text = "Paste a key first.";
+            status.Foreground = UiKit.Brush("AppTextPrimaryBrush");
+            status.FontWeight = Microsoft.UI.Text.FontWeights.SemiBold;
+            return;
+        }
+
+        status.Text = $"Checking {envVar} with the provider...";
+        status.Foreground = UiKit.Brush("AppTextSecondaryBrush");
+        status.FontWeight = Microsoft.UI.Text.FontWeights.Normal;
+        var probe = await KeyProbe.TestAsync(envVar, key);
+        if (!probe.Save)
+        {
+            status.Text = $"Not saved: {probe.Message}";
             status.Foreground = UiKit.Brush("AppTextPrimaryBrush");
             status.FontWeight = Microsoft.UI.Text.FontWeights.SemiBold;
             return;
@@ -2358,7 +2370,7 @@ public sealed partial class ModelsSettingsPage : Page
         }
 
         box.Password = "";
-        status.Text = $"{envVar} saved. Restarting the brain to use it...";
+        status.Text = $"{envVar} {probe.Message} Restarting the brain to use it...";
         status.Foreground = UiKit.Brush("AppTextSecondaryBrush");
         status.FontWeight = Microsoft.UI.Text.FontWeights.Normal;
         App.Current.GetService<AppState>()?.ApplyKeyChange();
