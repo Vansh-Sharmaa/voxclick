@@ -6,6 +6,7 @@ import asyncio
 import json
 import tempfile
 from contextlib import suppress
+from datetime import datetime
 from pathlib import Path
 
 import httpx
@@ -25,6 +26,9 @@ from freefall.tools import ToolBelt, ToolRequest, ToolSettings
 from freefall.types import DisplayGeometry, Frame
 
 DISPLAY = DisplayGeometry(1, 0, 0, 1512, 982, 2.0)
+
+# Fixture events are dated 2026-12-19; pin the toolbelt clock so "today" stays that day.
+FIXED_NOW = lambda: datetime(2026, 12, 19, 8, 0).timestamp()  # noqa: E731
 
 
 def make_brain(script, belt=None, approve=None, **cfg):
@@ -85,6 +89,7 @@ def test_plan_calendar_worker_reads_events():
         ToolSettings(calendar_url="https://calendar.example/private.ics"),
         transport=httpx.MockTransport(lambda request: httpx.Response(200, text=ics)),
         allow_private_urls=True,
+        now_fn=FIXED_NOW,
     )
     steps = [
         {"id": "c", "action": "read", "worker": "calendar", "instruction": "today"},
@@ -189,6 +194,7 @@ def test_session_deterministic_compound_email_and_calendar_without_model(tmp_pat
         transport=httpx.MockTransport(lambda request: httpx.Response(200, text=ics)),
         email_reader=reader,
         allow_private_urls=True,
+        now_fn=FIXED_NOW,
     )
     s = make_session(tmp_path, belt)
 

@@ -1,11 +1,10 @@
 """scripts/ci/release_files.py: only installers, the cask, the SBOM and
-SHA256SUMS reach a release, and release.yml checks dist/ before uploading it."""
+SHA256SUMS reach a release."""
 
 from __future__ import annotations
 
 import hashlib
 import importlib.util
-import re
 from pathlib import Path
 
 import pytest
@@ -91,12 +90,7 @@ def test_binary_mode_lines_are_read(tmp_path):
     assert release_files.problems(dist) == []
 
 
-def test_release_yml_releases_dist_only_after_the_check():
-    job = (ROOT / ".github" / "workflows" / "release.yml").read_text().split("\n  release:\n", 1)[1]
-    assert not re.search(r"(?<![\w/.-])assets/", job.replace("assets/ folder", "")), (
-        "the release job must not use assets/"
-    )
-    check = job.index("python3 scripts/ci/release_files.py dist")
-    for use in ("subject-path: dist/*", 'gh release upload "$TAG" dist/*', 'gh release create "$TAG" dist/*'):
-        assert check < job.index(use), use
-    assert "path: dist" in job
+# NOTE: there is deliberately no release.yml test here. The workflow was removed
+# in cfe6dcf ("Remove unwanted repo meta files") along with ci.yml/codeql.yml;
+# when a release workflow returns, re-add a check that dist/ is validated by
+# scripts/ci/release_files.py before anything uploads it.

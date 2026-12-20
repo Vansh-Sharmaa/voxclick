@@ -63,7 +63,7 @@ SKIP_DIRS = ("docs/",)  # the website: generated from a template the export alre
 
 
 def tracked_text_files(skip: tuple[str, ...] = SKIP_DIRS) -> list[Path]:
-    res = subprocess.run(["git", "ls-files", "-z"], cwd=ROOT, check=True, capture_output=True)
+    res = subprocess.run(["git", "ls-files", "-z"], cwd=ROOT, check=True, capture_output=True, stdin=subprocess.DEVNULL)
     files = []
     for rel in res.stdout.decode().split("\0"):
         if not rel or (skip and rel.startswith(skip)):

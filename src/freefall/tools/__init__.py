@@ -16,19 +16,17 @@ import email
 import html as html_lib
 import imaplib
 import ipaddress
-import json
 import os
 import re
 import smtplib
 import socket
 import ssl
 import xml.etree.ElementTree as ET
-from dataclasses import dataclass, field
-from datetime import date, datetime, time as dtime, timedelta, timezone
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from email.header import decode_header, make_header
 from email.message import EmailMessage
 from email.utils import parsedate_to_datetime
-from pathlib import Path
 from typing import Any, Awaitable, Callable
 from urllib.parse import quote, urlsplit
 
@@ -567,12 +565,15 @@ class ToolBelt:
         email_reader: Callable[[int], Awaitable[list[dict[str, str]]] | list[dict[str, str]]] | None = None,
         email_sender: Callable[[list[str], str, str], Awaitable[dict[str, Any]] | dict[str, Any]] | None = None,
         allow_private_urls: bool = False,
+        now_fn: Callable[[], float] | None = None,
     ) -> None:
         self.settings = settings or ToolSettings()
         self.transport = transport
         self.email_reader = email_reader
         self.email_sender = email_sender
         self.allow_private_urls = allow_private_urls
+        # Injectable clock: tests pin "today" instead of relying on the wall date.
+        self._now_fn = now_fn or (lambda: datetime.now().timestamp())
 
     @classmethod
     def from_env(cls, **kwargs: Any) -> ToolBelt:
@@ -831,6 +832,7 @@ class ToolBelt:
         if not ok:
             raise ToolUnavailable(message)
         period = (period or "today").lower().replace(" ", "-")
+        now = now if now is not None else self._now_fn()
         days = {"today": 1, "tomorrow": 2, "this-week": 7, "next-week": 14}.get(period, 7)
         try:
             async with self._client(15) as client:
@@ -844,14 +846,16 @@ class ToolBelt:
         except httpx.HTTPError as exc:
             raise ToolUnavailable(f"The calendar feed is unreachable ({type(exc).__name__}).") from exc
         if period == "today":
-            base = datetime.fromtimestamp(now if now is not None else datetime.now().timestamp()).date()
+            base = datetime.fromtimestamp(now).date()
             events = [e for e in events if datetime.fromtimestamp(e["start"]).date() == base]
         elif period == "tomorrow":
-            base = datetime.fromtimestamp(now if now is not None else datetime.now().timestamp()).date() + timedelta(days=1)
+            base = datetime.fromtimestamp(now).date() + timedelta(days=1)
             events = [e for e in events if datetime.fromtimestamp(e["start"]).date() == base]
         return {"period": period, "events": events, "source": "calendar"}
 
-    async def run(self, tool: str, query: str = "", *, count: int = 0, period: str = "today") -> dict[str, Any]:
+    async def run(
+        self, tool: str, query: str = "", *, count: int = 0, period: str = "today", now: float | None = None
+    ) -> dict[str, Any]:
         if tool == "search":
             return await self.search(query)
         if tool == "news":
@@ -865,17 +869,17 @@ class ToolBelt:
         if tool == "email":
             return {"emails": await self.emails_latest(count or 5)}
         if tool == "calendar":
-            return await self.calendar_events(period or query or "today")
+            return await self.calendar_events(period or query or "today", now=now)
         raise ToolUnavailable(f"Unknown tool {tool!r}.")
 
-    async def execute_request(self, request: ToolRequest, *, strict: bool = False) -> str:
+    async def execute_request(self, request: ToolRequest, *, strict: bool = False, now: float | None = None) -> str:
         """Run a deterministic ToolRequest and return a fenced, cited reply.
 
         strict=True (plan workers) raises ToolUnavailable instead of returning
         the message as a completed result, so a failed step is not reported as
         done."""
         try:
-            out = await self.run(request.tool, request.query, count=request.count, period=request.period)
+            out = await self.run(request.tool, request.query, count=request.count, period=request.period, now=now)
         except ToolUnavailable as exc:
             if strict:
                 raise

@@ -13,6 +13,7 @@ def run_module(tmp_path, *args):
         cwd=tmp_path,
         env=env,
         capture_output=True,
+        stdin=subprocess.DEVNULL,
         text=True,
         timeout=60,
     )

@@ -135,7 +135,9 @@ SCENARIOS = {
     for s in (
         Scenario(
             "search",
-            "Type Jev into the search field, then press the Search button.",
+            # Short enough for the 0.9 s search.wav clip: the utterance guard
+            # drops transcripts with >8 words at >6 words/s as hallucinations.
+            "Type Jev, then press Search.",
             'type #1 "Jev"\npress #2\n---\ndone "searched for Jev"\n',
             "search",
         ),

@@ -235,7 +235,11 @@ def test_calendar_tool_returns_events_without_leaking_url():
 
     out = run(belt.calendar_events("today", now=datetime(2026, 12, 19, 8, 0).timestamp()))
     assert out["events"][0]["title"] == "Call"
-    reply = run(belt.execute_request(ToolRequest("calendar", query="today", period="today")))
+    reply = run(
+        belt.execute_request(
+            ToolRequest("calendar", query="today", period="today"), now=datetime(2026, 12, 19, 8, 0).timestamp()
+        )
+    )
     assert "Call" in reply and "private-secret" not in reply
 
 

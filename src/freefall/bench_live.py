@@ -171,6 +171,7 @@ class Bench:
             "FixtureApp",
             "--id",
             ident,
+            stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,
         )
@@ -188,6 +189,7 @@ class Bench:
                 args.append("--in-app-frame")
             p = await asyncio.create_subprocess_exec(
                 *args,
+                stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.DEVNULL,
             )
@@ -210,6 +212,7 @@ class Bench:
             f"click {display_field}",
             'type "Jev"',
             "press enter",
+            stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.DEVNULL,
             stderr=asyncio.subprocess.DEVNULL,
         )
@@ -271,6 +274,7 @@ class Bench:
             fh = startup.enter_context(log_path.open("w", encoding="utf-8"))
             proc = await asyncio.create_subprocess_exec(
                 *self.client_args(client),
+                stdin=asyncio.subprocess.DEVNULL,
                 stdout=fh,
                 stderr=subprocess.STDOUT,
             )
