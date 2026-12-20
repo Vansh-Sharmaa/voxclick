@@ -99,9 +99,9 @@ public sealed class AppState : INotifyPropertyChanged
     
     // Settings (persisted)
     private InputMode _mode = InputMode.Background;
-    private string _brainUrl = "ws://127.0.0.1:8765/v1/session";
+    private string _brainUrl = BrainLaunch.DefaultBrainUrl;
     private string _provider = "OpenRouter";
-    private string _model = "anthropic/claude-haiku-5.5";
+    private string _model = BrainLaunch.DefaultModelForProvider("OpenRouter");
     private bool _driveConsent = false;
     private bool _confirmRisky = true;
     private int _countdown = 3;
@@ -6424,7 +6424,7 @@ public sealed class AppState : INotifyPropertyChanged
     public void LoadSettings()
     {
         Mode = Enum.TryParse(_settingsManager.Get("mode"), out InputMode m) ? m : InputMode.Background;
-        BrainUrl = _settingsManager.Get("brainUrl", "ws://127.0.0.1:8765/v1/session");
+        BrainUrl = _settingsManager.Get("brainUrl", BrainLaunch.DefaultBrainUrl);
         // Read both before assigning Provider: its setter resets Model to the
         // provider default, which would otherwise clobber a saved custom model
         // (e.g. a 9Router/OpenAI-compatible model id with no preset default).

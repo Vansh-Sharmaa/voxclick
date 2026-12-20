@@ -30,7 +30,8 @@ public sealed class LocalTranscript
 /// </summary>
 internal static class LocalSpeech
 {
-    private const string DefaultWhisperServerUrl = "http://127.0.0.1:8178/v1/audio/transcriptions";
+    private static readonly string DefaultWhisperServerUrl =
+        BrainLaunch.BaseUrlForProvider("whisper-local").TrimEnd('/') + "/audio/transcriptions";
 
     private static readonly string WhisperServerUrl =
         Environment.GetEnvironmentVariable("VOXCLICK_WHISPER_URL") is { Length: > 0 } configuredUrl

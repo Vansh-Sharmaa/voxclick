@@ -104,7 +104,8 @@ internal static class GeminiClient
     private static string GeminiBase(string? baseUrl)
     {
         var b = (baseUrl ?? "").Trim().TrimEnd('/');
-        if (b.Length == 0) return "https://generativelanguage.googleapis.com/v1beta";
+        if (b.Length == 0) b = BrainLaunch.BaseUrlForProvider("gemini");
+        if (b.Length == 0) throw new InvalidOperationException("No Gemini base URL: providers.json is missing.");
         if (b.EndsWith("/models", StringComparison.OrdinalIgnoreCase)) b = b[..^"/models".Length].TrimEnd('/');
         return b.EndsWith("/v1beta", StringComparison.OrdinalIgnoreCase) ? b : b + "/v1beta";
     }

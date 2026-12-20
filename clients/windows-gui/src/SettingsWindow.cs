@@ -751,7 +751,7 @@ public sealed partial class PhoneSettingsPage : Page
         // The phone hub address comes from the brain; keep it in sync
         // with Settings > Phone but normally it just follows the brain URL.
         var hubUrl = UiKit.TextInput(
-            "e.g. ws://127.0.0.1:8765/v1/session",
+            $"e.g. {BrainLaunch.DefaultBrainUrl}",
             _state?.BrainUrl ?? "");
 
         // The phone pair URL was generated at pairing time; just show it.
@@ -3229,7 +3229,7 @@ public sealed partial class AdvancedSettingsPage : Page
 
     private void InitializeComponent()
     {
-        var brainBox = UiKit.TextInput("ws://127.0.0.1:8765/v1/session");
+        var brainBox = UiKit.TextInput(BrainLaunch.DefaultBrainUrl);
         brainBox.SetBinding(TextBox.TextProperty, new Microsoft.UI.Xaml.Data.Binding
         {
             Source = App.Current.GetService<AppState>(),

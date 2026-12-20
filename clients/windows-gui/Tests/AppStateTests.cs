@@ -44,8 +44,29 @@ public class BrainLaunchTests
     {
         BrainLaunch.DefaultModelForProvider("openai").Should().Be("gpt-6-luna");
         BrainLaunch.DefaultModelForProvider("anthropic").Should().Be("claude-haiku-5-5");
-        BrainLaunch.DefaultModelForProvider("openrouter").Should().Be("anthropic/claude-haiku-5.5");
-        BrainLaunch.DefaultModelForProvider("unknown").Should().Be("anthropic/claude-haiku-5.5"); // fallback
+        // From providers.json, the one table shared with the brain.
+        BrainLaunch.DefaultModelForProvider("openrouter").Should().Be("google/gemini-3.1-flash-lite");
+        BrainLaunch.DefaultModelForProvider("unknown").Should().Be("google/gemini-3.1-flash-lite"); // catalog default
+    }
+
+    [Fact]
+    public void ProviderCatalog_LoadsTheSharedTableAndTheGuiDefaultsMatchIt()
+    {
+        var catalog = ProviderCatalog.Current;
+        catalog.LoadError.Should().BeNull();
+        catalog.SourcePath.Should().NotBeNull();
+        catalog.Providers.Should().NotBeEmpty();
+
+        // The drift this replaced: the GUI said gemini-2.5-flash-live for
+        // Gemini Live while the brain's catalog said gemini-4-live.
+        var live = BrainLaunch.ProviderForName("gemini-live");
+        live.Should().NotBeNull();
+        live!.DefaultModel.Should().Be(
+            catalog.Find("gemini-live")!.DefaultModel);
+        catalog.Find("gemini-live")!.DefaultModel.Should().Be("gemini-4-live");
+
+        // Brain URL comes from the catalog's brain_port, not a literal.
+        BrainLaunch.DefaultBrainUrl.Should().Be($"ws://127.0.0.1:{catalog.BrainPort}/v1/session");
     }
 
     [Fact]

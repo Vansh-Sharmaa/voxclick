@@ -55,4 +55,11 @@
   <ItemGroup>
     <ProjectReference Include="Freefall.Windows.csproj" />
   </ItemGroup>
+
+  <ItemGroup>
+    <!-- ProviderCatalog reads providers.json from the test output too. -->
+    <Content Include="..\..\src\freefall\providers.json" Link="providers.json">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+  </ItemGroup>
 </Project>

@@ -202,7 +202,7 @@ public sealed class BrainProcessManager : IDisposable
         }
         catch
         {
-            return ("127.0.0.1", 8765);
+            return ("127.0.0.1", ProviderCatalog.BrainPort);
         }
     }
 

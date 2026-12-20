@@ -6,7 +6,7 @@ namespace Freefall.Windows;
 
 public static class BrainLaunch
 {
-    public static string DefaultBrainUrl => "ws://127.0.0.1:8765/v1/session";
+    public static string DefaultBrainUrl => ProviderCatalog.BrainUrl;
 
     public static string SessionUrl(string brainUrl)
     {
@@ -40,40 +40,23 @@ public static class BrainLaunch
         }
     }
 
+    /// <summary>
+    /// A provider by the name the app shows (or its id/vendor/alias), from the
+    /// shared catalog in providers.json. Null when the catalog does not know it.
+    /// </summary>
     public static ProviderInfo? ProviderForName(string name)
     {
-        return (name ?? string.Empty).Trim().ToLowerInvariant() switch
-        {
-            "openai" => new ProviderInfo("OpenAI", "openai", "OPENAI_API_KEY", "gpt-6-luna", "https://api.openai.com/v1"),
-            "anthropic" => new ProviderInfo("Anthropic", "anthropic", "ANTHROPIC_API_KEY", "claude-haiku-5-5", "https://api.anthropic.com/v1"),
-            "gemini" => new ProviderInfo("Google Gemini", "gemini", "GEMINI_API_KEY", "gemini-3.1-flash-lite", "https://generativelanguage.googleapis.com/v1beta"),
-            "openrouter" => new ProviderInfo("OpenRouter", "openrouter", "OPENROUTER_API_KEY", "anthropic/claude-haiku-5.5", "https://openrouter.ai/api/v1"),
-            "gemini-live" => new ProviderInfo("Google Gemini Live", "gemini-live", "GEMINI_API_KEY", "gemini-2.5-flash-live", "https://generativelanguage.googleapis.com/v1beta"),
-            "google gemini" => new ProviderInfo("Google Gemini", "gemini", "GEMINI_API_KEY", "gemini-3.1-flash-lite", "https://generativelanguage.googleapis.com/v1beta"),
-            "lm studio" => new ProviderInfo("LM Studio (local)", "lmstudio", null, "local-model", "http://localhost:1234/v1"),
-            "ollama (local)" => new ProviderInfo("Ollama (local)", "ollama", null, "llama3.1", "http://localhost:11434/v1"),
-            "vercel ai gateway" => new ProviderInfo("Vercel AI Gateway", "vercel", "AI_GATEWAY_API_KEY", "vercel/llama-3.1-70b", "https://ai-gateway.vercel.sh/v1"),
-            "deepseek" => new ProviderInfo("DeepSeek", "deepseek", "DEEPSEEK_API_KEY", "deepseek-flash", "https://api.deepseek.com/v1"),
-            "vercel" => new ProviderInfo("Vercel AI Gateway", "vercel", "AI_GATEWAY_API_KEY", "vercel/llama-3.1-70b", "https://ai-gateway.vercel.sh/v1"),
-            "ollama" => new ProviderInfo("Ollama (local)", "ollama", null, "llama3.1", "http://localhost:11434/v1"),
-            "lmstudio" => new ProviderInfo("LM Studio (local)", "lmstudio", null, "local-model", "http://localhost:1234/v1"),
-            "vllm" => new ProviderInfo("vLLM (local)", "vllm", null, "local-model", "http://localhost:8000/v1"),
-            // Dynamic OpenAI-compatible endpoints: the URL/model/key are the
-            // user's (Settings or env), these are only sensible defaults.
-            // 9Router (localhost:20128) is one such server; the model id is
-            // whatever the router/combo exposes, discovered from /v1/models.
-            "9router" or "9router (openai-compatible)" or "9 router" =>
-                new ProviderInfo("9Router (OpenAI-compatible)", "openai-compatible", "OPENAI_COMPATIBLE_API_KEY", "", "http://localhost:20128/v1"),
-            "openai-compatible" or "openai compatible" or "custom (openai-compatible)" or
-            "openai-compatible (custom)" or "custom" =>
-                new ProviderInfo("OpenAI-compatible (custom)", "openai-compatible", "OPENAI_COMPATIBLE_API_KEY", "", "http://localhost:8000/v1"),
-            "chatgpt" => new ProviderInfo("ChatGPT Plan", "chatgpt", null, "chatgpt"),
-            "demo" => new ProviderInfo("Demo", "fake", null, "demo"),
-            "local" or "local only" or "local-only" or "offline" or "local only (no key, no network)" =>
-                new ProviderInfo("Local only", "local", null, ""),
-            _ => null
-        };
+        var entry = ProviderCatalog.Find(name);
+        if (entry == null) return null;
+        return new ProviderInfo(entry.Name, entry.Vendor, entry.KeyAccount, entry.DefaultModel, entry.BaseUrl);
     }
+
+    /// <summary>Base URL for a provider from the catalog ("" when it has none).</summary>
+    public static string BaseUrlForProvider(string name) => ProviderCatalog.Find(name)?.BaseUrl ?? "";
+
+    /// <summary>The model suggestions for a provider from the catalog.</summary>
+    public static IReadOnlyList<string> ModelSuggestionsForProvider(string name) =>
+        ProviderCatalog.Find(name)?.ModelSuggestions ?? Array.Empty<string>();
 
     /// <summary>
     /// The "vendor:model" line the brain is started with. The app shows names
@@ -90,7 +73,12 @@ public static class BrainLaunch
 
     public static string DefaultModelForProvider(string provider)
     {
-        return ProviderForName(provider)?.DefaultModel ?? "anthropic/claude-haiku-5.5";
+        var known = ProviderForName(provider)?.DefaultModel;
+        if (!string.IsNullOrEmpty(known)) return known;
+        // Unknown provider: fall back to the catalog's default planner model.
+        var spec = ProviderCatalog.Current.DefaultProvider;
+        var colon = spec.IndexOf(':');
+        return colon >= 0 ? spec[(colon + 1)..] : "";
     }
 
     public static string[] BrainKeyAccounts(string provider, string liveProvider)

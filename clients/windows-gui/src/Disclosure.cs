@@ -143,11 +143,11 @@ public static class Disclosure
         
         return vendor.ToLower() switch
         {
-            "ollama" => "http://127.0.0.1:11434/v1",
-            "lmstudio" => "http://127.0.0.1:1234/v1",
-            "vllm" => "http://127.0.0.1:8000/v1",
+            "ollama" => BrainLaunch.BaseUrlForProvider("ollama"),
+            "lmstudio" => BrainLaunch.BaseUrlForProvider("lmstudio"),
+            "vllm" => BrainLaunch.BaseUrlForProvider("vllm"),
             _ => null
-        };
+        } is { Length: > 0 } catalogUrl ? catalogUrl : null;
     }
 
     public static string NotesRecipient(string provider, string model, string? localBaseUrl)
