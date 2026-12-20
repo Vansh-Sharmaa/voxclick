@@ -155,6 +155,8 @@ public sealed partial class RunHistoryWindow : Window
             }
         }
 
+        stack.Children.Add(BuildCorrection());
+
         return new Border
         {
             Background = UiKit.Brush("AppSurfaceBrush"),
@@ -164,6 +166,60 @@ public sealed partial class RunHistoryWindow : Window
             Padding = new Thickness(14, 12, 14, 12),
             Child = stack,
         };
+    }
+
+    /// <summary>
+    /// "Correct this": what should have happened instead becomes a lasting
+    /// preference fact in the brain's memory (control op memory_correct), so
+    /// the next plan reads it. It never acts on the screen.
+    /// </summary>
+    private FrameworkElement BuildCorrection()
+    {
+        var box = new TextBox
+        {
+            PlaceholderText = "What should it have done instead?",
+            MinHeight = 32,
+        };
+        var status = UiKit.Text("", UiTextStyle.Caption, wrap: true);
+        Button save = null!;
+        save = SettingsUi.SmallButton("Correct this", async () =>
+        {
+            var text = box.Text.Trim();
+            if (text.Length == 0)
+            {
+                status.Text = "Say what should have happened instead.";
+                return;
+            }
+
+            save.IsEnabled = false;
+            status.Text = "Saving to memory...";
+            try
+            {
+                var reply = await BrainControl.CallAsync(_state.BrainUrl, "memory_correct", new { text });
+                if (reply.Ok)
+                {
+                    box.Text = "";
+                    status.Text = "Saved. Future plans read this correction.";
+                }
+                else
+                {
+                    status.Text = reply.Error ?? "The brain did not save it.";
+                }
+            }
+            finally
+            {
+                save.IsEnabled = true;
+            }
+        }, AppIconKind.Mark);
+
+        var row = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 8,
+            Children = { box, save },
+        };
+        box.Width = 380;
+        return new StackPanel { Spacing = 6, Children = { row, status } };
     }
 
     private static FrameworkElement BuildTraceRow(StepRecord step)

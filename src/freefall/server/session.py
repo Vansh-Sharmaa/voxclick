@@ -2916,5 +2916,19 @@ class Session:
                 from ..quality import quality
 
                 return quality()
+            case "memory_correct":
+                # A user correction from the GUI's run history: a lasting
+                # preference fact, written through the same MemoryStore the
+                # planner reads. It never touches the screen.
+                text = str(args.get("text") or "").strip()
+                if not text:
+                    raise ValueError("a correction needs text")
+                row = self.memory_store.remember(
+                    text, source="user-correction", category="preference", confidence=1.0
+                )
+                if row.get("status") == "quarantined":
+                    reason = (row.get("meta") or {}).get("quarantine_reason", "it looked unsafe")
+                    raise ValueError("the correction was not stored: " + str(reason))
+                return dict(saved=row.get("id"), text=row.get("content"))
             case _:
                 raise ValueError("unknown operation")
