@@ -249,6 +249,17 @@ class Config:
     # Typed dependency graphs from the planner (Phase B). Off by default;
     # a working-directory config may not switch it on.
     plans: bool = True
+    # Planner loop tuning (brain/loop.py). verify_done: ask the decision model
+    # whether a step finished. done_threshold: a step score below this keeps the
+    # task going or reports it unverified. early_done_threshold: after an acting
+    # turn, end the task verified once the whole task scores this high (0 = off).
+    # replan_check: "auto" (live mode only), "on" or "off". replan_min_area: the
+    # smallest screen change, as a share of the frame, that triggers a re-plan.
+    verify_done: bool = True
+    done_threshold: float = 0.5
+    early_done_threshold: float = 0.8
+    replan_check: str = "auto"
+    replan_min_area: float = 0.02
     partial_every_s: float = 1.0
     # Early intent: how sure the decision model must be that a partial
     # transcript is addressed to us before acting, and how many words a

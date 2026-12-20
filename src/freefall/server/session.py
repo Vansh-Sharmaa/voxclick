@@ -24,7 +24,7 @@ from .. import local_mode
 from ..memory import MemoryStore, match_memory_intent
 from ..audio.early import EarlyTranscriber, early_enabled
 from ..audio.stt import AudioTooLong, MissingSTTKey, make_stt, transcribe_pinned, voice_stays_local
-from ..audio.utterance import clean_transcript, heard_speech, is_stop, sanitize_transcript
+from ..audio.utterance import heard_speech, is_stop, sanitize_transcript
 from ..audio.wake import strip_wake
 from ..brain import BrainConfig
 from ..brain.lang import LanguageLock
@@ -1349,6 +1349,11 @@ class Session:
                 max_tokens=cfg.max_tokens,
                 frames_per_turn=cfg.frames_per_turn,
                 app_response_timeout_s=cfg.app_response_timeout_s,
+                verify_done=cfg.verify_done,
+                done_threshold=cfg.done_threshold,
+                early_done_threshold=cfg.early_done_threshold or None,
+                replan_check={"auto": None, "on": True, "off": False}.get(cfg.replan_check),
+                replan_min_area=cfg.replan_min_area,
                 coordinate_space=cfg.coordinate_space,
                 language=self.language or cfg.language or cfg.stt_language,
                 voice_profile=cfg.voice_profile,
