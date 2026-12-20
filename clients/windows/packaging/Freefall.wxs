@@ -42,6 +42,12 @@
       <Component Id="BrainShortcut" Guid="C3D4E5F6-A7B8-9012-CDEF-345678901234">
         <Shortcut Id="FreefallBrain" Name="Freefall Brain" Description="Start the Freefall brain server" Target="[INSTALLFOLDER]freefall-brain.cmd" WorkingDirectory="INSTALLFOLDER" />
       </Component>
+      <!-- "Start VoxClick at login" (Clients/StartupRegistration.cs) writes this
+           HKCU Run entry; uninstall must not leave it pointing at a deleted exe. -->
+      <Component Id="LoginStartupCleanup" Guid="D4E5F6A7-B8C9-0123-DEF4-567890123456">
+        <RegistryValue Root="HKCU" Key="Software\Freefall" Name="loginStartupCleanup" Type="integer" Value="1" KeyPath="yes" />
+        <RemoveRegistryValue Root="HKCU" Key="Software\Microsoft\Windows\CurrentVersion\Run" Name="VoxClick" />
+      </Component>
     </ComponentGroup>
 
     <Component Id="PathEntry" Directory="INSTALLFOLDER" Guid="5B0D6E43-2C55-4B7A-9E0E-4C1E8F0B9A21">

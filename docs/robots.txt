@@ -1,4 +1,0 @@
-User-agent: *
-Allow: /
-
-Sitemap: https://vansh-sharmaa.github.io/voxclick/sitemap.xml

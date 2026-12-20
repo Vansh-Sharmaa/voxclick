@@ -19,3 +19,4 @@ build/
 dist/
 .pytest_cache/
 *.sqlite
+.freebuff/
