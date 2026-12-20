@@ -1056,7 +1056,7 @@ public sealed partial class PreferencesSettingsPage : Page
         {
             OnContent = "On",
             OffContent = "Off",
-            IsOn = preferencesState?.UpdateDaily ?? settings.GetBool("updateDaily", true),
+            IsOn = preferencesState?.UpdateDaily ?? settings.GetBool("updateDaily", false),
         };
         updateToggle.Foreground = UiKit.Brush("AppTextPrimaryBrush");
         updateToggle.Toggled += (s, e) =>
