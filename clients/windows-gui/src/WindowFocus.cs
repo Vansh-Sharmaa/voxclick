@@ -48,6 +48,52 @@ internal static class WindowFocus
     public static bool HasMatch(string label, out string matchedTitle) =>
         FindBest(label, excludeOwnProcess: true, out matchedTitle) != IntPtr.Zero;
 
+    /// <summary>One open top-level window, for the app catalog.</summary>
+    public sealed record OpenWindow(IntPtr Hwnd, string Title, string Process, bool Minimized);
+
+    /// <summary>
+    /// Every visible top-level window with a title (optionally without our own),
+    /// minimized ones included, sorted by process then title. Read-only: it
+    /// never focuses or restores anything.
+    /// </summary>
+    public static IReadOnlyList<OpenWindow> List(bool excludeOwnProcess = true)
+    {
+        var ownPid = (uint)Environment.ProcessId;
+        var processByPid = new Dictionary<uint, string>();
+        var found = new List<OpenWindow>();
+        EnumWindows((hwnd, _) =>
+        {
+            if (!IsWindowVisible(hwnd)) return true;
+            var title = ReadTitle(hwnd);
+            if (title.Length == 0) return true;
+            GetWindowThreadProcessId(hwnd, out var pid);
+            if (excludeOwnProcess && pid == ownPid) return true;
+            if (!processByPid.TryGetValue(pid, out var process))
+            {
+                process = ProcessName(pid);
+                processByPid[pid] = process;
+            }
+
+            found.Add(new OpenWindow(hwnd, title, process, IsIconic(hwnd)));
+            return true;
+        }, IntPtr.Zero);
+        found.Sort((a, b) =>
+        {
+            var byProcess = string.Compare(a.Process, b.Process, StringComparison.OrdinalIgnoreCase);
+            return byProcess != 0 ? byProcess : string.Compare(a.Title, b.Title, StringComparison.OrdinalIgnoreCase);
+        });
+        return found;
+    }
+
+    /// <summary>Bring one window to the front, restoring it first if minimized.</summary>
+    public static bool Focus(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero || !IsWindow(hwnd)) return false;
+        if (!Activate(hwnd)) return false;
+        Remember(hwnd, ReadTitle(hwnd), "");
+        return true;
+    }
+
     private static IntPtr FindBest(string label, bool excludeOwnProcess, out string matchedTitle)
     {
         matchedTitle = string.Empty;

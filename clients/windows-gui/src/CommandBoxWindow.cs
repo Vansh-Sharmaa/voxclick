@@ -334,6 +334,8 @@ public sealed partial class CommandBoxWindow : Window
         headerActions.Children.Add(historyButton);
         var todayButton = UiKit.IconButton(AppIconKind.Sun, "Today", OpenToday, 28);
         headerActions.Children.Add(todayButton);
+        var appsButton = UiKit.IconButton(AppIconKind.Folder, "Apps", OpenApps, 28);
+        headerActions.Children.Add(appsButton);
         Grid.SetColumn(headerActions, 1);
         timelineHeader.Children.Add(headerActions);
         Grid.SetRow(timelineHeader, 0);
@@ -1243,6 +1245,12 @@ public sealed partial class CommandBoxWindow : Window
     {
         var app = Microsoft.UI.Xaml.Application.Current as App;
         app?.GetOrCreateWindow("today", () => new TodayWindow(_state));
+    }
+
+    private void OpenApps()
+    {
+        var app = Microsoft.UI.Xaml.Application.Current as App;
+        app?.GetOrCreateWindow("apps", () => new AppCatalogWindow());
     }
 
     private void InputBox_KeyDown(object sender, KeyRoutedEventArgs e)
