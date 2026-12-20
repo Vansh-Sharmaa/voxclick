@@ -5,7 +5,7 @@ $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $env:DOTNET_ROOT = "$env:USERPROFILE\.dotnet"
 $env:PATH = "$env:USERPROFILE\.dotnet;$env:PATH"
 
-$proj = Join-Path $root "clients\windows-gui\Freefall.Windows.csproj"
+$proj = Join-Path $root "clients\windows-gui\VoxClick.Windows.csproj"
 $outDir = Join-Path $root "clients\windows-gui\bin\Release\net9.0-windows10.0.22621.0\win-x64"
 $distDir = Join-Path $root "dist"
 $zipPath = Join-Path $distDir "VoxClick-Windows-Portable.zip"

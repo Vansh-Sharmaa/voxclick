@@ -2946,7 +2946,7 @@ public sealed class AppState : INotifyPropertyChanged
             id = e.Id,
             name = e.Name,
             role = e.Role,
-            checked = e.Checked,
+            @checked = e.Checked,
             selected = e.Selected,
             expanded = e.Expanded,
             x = e.X,
