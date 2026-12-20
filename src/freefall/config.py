@@ -22,37 +22,17 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-# vendor -> env var names tried in order
-DEFAULT_KEY_ENVS: dict[str, list[str]] = {
-    "openai": ["OPENAI_API_KEY"],
-    "anthropic": ["ANTHROPIC_API_KEY", "CLAUDE_API_KEY"],
-    "gemini": ["GEMINI_API_KEY", "GOOGLE_API_KEY"],
-    "openrouter": ["OPENROUTER_API_KEY"],
-    "deepseek": ["DEEPSEEK_API_KEY"],
-    "vercel": ["AI_GATEWAY_API_KEY"],
-    "openai-compatible": ["OPENAI_COMPATIBLE_API_KEY"],
-    "deepgram": ["DEEPGRAM_API_KEY"],
-    "typesafe": ["TYPESAFE_API_KEY"],
-    "dashscope": ["DASHSCOPE_API_KEY"],
-    # Bearer key of a dexter-server started with DEXTER_SERVER_KEY (optional).
-    "dexter": ["FREEFALL_DEXTER_KEY"],
-}
+from . import provider_catalog
 
-DEFAULT_BASE_URLS: dict[str, str] = {
-    "openai": "https://api.openai.com/v1",
-    "anthropic": "https://api.anthropic.com/v1",
-    "gemini": "https://generativelanguage.googleapis.com/v1beta",
-    "openrouter": "https://openrouter.ai/api/v1",
-    "deepseek": "https://api.deepseek.com",
-    "vercel": "https://ai-gateway.vercel.sh/v1",
-    "ollama": "http://localhost:11434/v1",
-    "lmstudio": "http://localhost:1234/v1",
-    "vllm": "http://localhost:8000/v1",
-    "openai-compatible": "http://localhost:8000/v1",
-    # Local Whisper server for speech-to-text (README: Voice that stays on your Mac). Loopback only:
-    # audio/stt.py refuses any other host.
-    "whisper-local": "http://127.0.0.1:8178/v1",
-}
+# vendor -> env var names tried in order. From providers.json: the same file
+# the Windows client links in, so the two never disagree about a table again.
+DEFAULT_KEY_ENVS: dict[str, list[str]] = provider_catalog.key_envs()
+
+DEFAULT_BASE_URLS: dict[str, str] = provider_catalog.base_urls()
+
+# Model defaults (provider, decider, stt, live_provider, grounder) also come
+# from providers.json; this module no longer carries its own copies.
+_CATALOG_DEFAULTS = provider_catalog.defaults()
 
 FREEFALL_ENVS = {
     "FREEFALL_POINTER": "pointer",
@@ -189,8 +169,8 @@ DRIVE_MAX_TURNS = 10
 
 @dataclass
 class Config:
-    provider: str = "openrouter:google/gemini-3.1-flash-lite"
-    decider: str = "openai:gpt-6-luna"
+    provider: str = _CATALOG_DEFAULTS["provider"]
+    decider: str = _CATALOG_DEFAULTS["decider"]
     dry_run: bool = True
 
     # capture
@@ -249,7 +229,7 @@ class Config:
     dexter_allow_cleartext: bool = False
 
     # voice
-    stt: str = "openai:gpt-4o-mini-transcribe"  # "whisper-local" keeps the audio on this Mac
+    stt: str = _CATALOG_DEFAULTS["stt"]  # "whisper-local" keeps the audio on this Mac
     # Spoken language as an ISO 639-1 code ("es", "fr", "pt-BR" -> "pt"); ""
     # = detect. Sent to the transcription call and named in the planner prompt.
     stt_language: str = ""
@@ -277,8 +257,8 @@ class Config:
     stt_early: str = "auto"
 
     # live mode (README: Live mode)
-    live_provider: str = "gemini-live:gemini-4-live"
-    grounder: str = "gemini-computer-use:gemini-3.5-flash-lite"  # "" = AX only
+    live_provider: str = _CATALOG_DEFAULTS["live_provider"]
+    grounder: str = _CATALOG_DEFAULTS["grounder"]  # "" = AX only
     live_silence_ms: int = 300  # end-of-speech silence before the live model answers
 
     # ChatGPT plan (provider "chatgpt:"): runs the user's own Codex CLI. Off

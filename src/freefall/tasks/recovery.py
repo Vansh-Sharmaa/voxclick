@@ -26,6 +26,16 @@ DONE = "done"
 FAILED = "fail"
 SKIPPED = "skip"
 ABANDONED = "abandoned"
+OUTCOME_STATUSES = frozenset({DONE, FAILED, SKIPPED, ABANDONED})
+# What the planner reads back about recent work: the last few finished steps
+# from the half hour before the current turn.
+RECENT_WINDOW_S = 30 * 60
+RECENT_LIMIT = 8
+
+
+def _ago(seconds: float) -> str:
+    s = max(0, int(seconds))
+    return f"{s}s ago" if s < 60 else f"{round(s / 60)} min ago"
 
 
 @dataclass(frozen=True)
@@ -151,6 +161,43 @@ class RunJournal:
                 continue
             if run_id is None or record.run_id == run_id:
                 out.append(record)
+        return out
+
+    def recent_outcomes(
+        self, limit: int = RECENT_LIMIT, window_s: float = RECENT_WINDOW_S, now: float | None = None
+    ) -> list[RunRecord]:
+        """The last `limit` finished steps within `window_s`, newest last.
+        One record per step (its latest status), duplicate outcomes collapsed."""
+        now = time.time() if now is None else now
+        latest: dict[tuple[str, str], RunRecord] = {}
+        for record in self.records():
+            if record.status not in OUTCOME_STATUSES or record.at < now - window_s or record.at > now:
+                continue
+            key = (record.run_id, record.step_id)
+            previous = latest.get(key)
+            if previous is None or record.at >= previous.at:
+                latest[key] = record
+        ordered = sorted(latest.values(), key=lambda r: r.at)
+        seen: set[tuple[str, str]] = set()
+        deduped: list[RunRecord] = []
+        for record in reversed(ordered):
+            signature = (record.status, record.line or record.action)
+            if signature in seen:
+                continue
+            seen.add(signature)
+            deduped.append(record)
+        return list(reversed(deduped))[-limit:]
+
+    def recent_lines(
+        self, limit: int = RECENT_LIMIT, window_s: float = RECENT_WINDOW_S, now: float | None = None
+    ) -> list[str]:
+        """One prompt-ready line per recent outcome, e.g. `done: open "Brave" (3 min ago)`."""
+        now = time.time() if now is None else now
+        out: list[str] = []
+        for record in self.recent_outcomes(limit=limit, window_s=window_s, now=now):
+            what = " ".join((record.line or record.action).split())
+            detail = f" ({record.error})" if record.error else ""
+            out.append(f"{record.status}: {what}{detail} [{_ago(now - record.at)}]")
         return out
 
     def run_ids(self) -> list[str]:

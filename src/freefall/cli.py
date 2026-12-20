@@ -13,15 +13,20 @@ from contextlib import aclosing
 from pathlib import Path
 from typing import TextIO
 
-from . import __version__
+from . import __version__, provider_catalog
 from .config import Config, ConfigError, load_config, split_spec
 
+
+def _catalog_spec(provider_id: str) -> str:
+    """vendor:default_model from providers.json (the one table all clients read)."""
+    vendor = (provider_catalog.provider(provider_id) or {}).get("vendor") or provider_id
+    model = provider_catalog.default_model(provider_id)
+    return f"{vendor}:{model}" if model else str(vendor)
+
+
 DEFAULT_PING_MODELS = {
-    "openai": "openai:gpt-6-luna",
-    "anthropic": "anthropic:claude-haiku-5-5",
-    "gemini": "gemini:gemini-3.1-flash-lite",
-    "openrouter": "openrouter:google/gemini-3.1-flash-lite",
-    "deepseek": "deepseek:deepseek-flash",
+    provider_id: _catalog_spec(provider_id)
+    for provider_id in ("openai", "anthropic", "gemini", "openrouter", "deepseek")
 }
 
 
@@ -315,7 +320,7 @@ def _run_quiet(argv: list[str]):
     import subprocess
 
     try:
-        return subprocess.run(argv, capture_output=True, text=True, timeout=5)
+        return subprocess.run(argv, capture_output=True, stdin=subprocess.DEVNULL, text=True, timeout=5)
     except (OSError, subprocess.SubprocessError):
         return None
 
@@ -1501,9 +1506,9 @@ def build_parser() -> argparse.ArgumentParser:
         default="headless",
         help="comma list: headless, overlay (the client with the companion overlay the app shows)",
     )
-    lb.add_argument("--live-provider", default="gemini-live:gemini-4-live")
+    lb.add_argument("--live-provider", default=provider_catalog.defaults()["live_provider"])
     lb.add_argument(
-        "--planner", default="gemini-computer-use:gemini-3.5-flash-lite", help="provider for the planner loop"
+        "--planner", default=provider_catalog.defaults()["grounder"], help="provider for the planner loop"
     )
     lb.add_argument("--decider", help="decider for the safety gate and check (default from config)")
     lb.add_argument("--stt", help="speech-to-text for the planner path")
@@ -1523,7 +1528,12 @@ def build_parser() -> argparse.ArgumentParser:
     b.set_defaults(func=cmd_bench)
     serve = sub.add_parser("serve", help="listen for v1 app sessions")
     serve.add_argument("--host", default="127.0.0.1")
-    serve.add_argument("--port", type=int, default=8765)
+    serve.add_argument(
+        "--port",
+        type=int,
+        default=provider_catalog.brain_default_port(),
+        help="0 picks a free port and writes it to the brain discovery file",
+    )
     for key in ("provider", "decider", "stt", "config"):
         serve.add_argument("--" + key)
     serve.add_argument("--stt-language", metavar="CODE", help=STT_LANGUAGE_HELP)
@@ -1730,6 +1740,15 @@ def build_parser() -> argparse.ArgumentParser:
     ev.add_argument("--json", action="store_true", help="machine-readable output")
     ev.add_argument("--floor", action="store_true", help="exit 1 when any eval is below its floor (CI gate)")
     ev.set_defaults(func=cmd_evals)
+
+    td = sub.add_parser("today", help="what is due, owed and unfinished, plus the last few turns")
+    td.add_argument("--json", action="store_true", help="machine-readable output")
+    td.add_argument("--config", help="TOML config path")
+    td.set_defaults(func=cmd_today)
+
+    ql = sub.add_parser("quality", help="eval pass rates per suite, read-only (the Quality page)")
+    ql.add_argument("--json", action="store_true", help="machine-readable output")
+    ql.set_defaults(func=cmd_quality)
     return p
 
 
@@ -2329,6 +2348,30 @@ def cmd_phone(args) -> int:
     else:
         print("  QR data is in --json; the Windows app draws the code in Settings > Phone")
     return 0
+
+
+def cmd_today(args) -> int:
+    """Today, read-only: due items, open commitments, unfinished runs, recent turns."""
+    from . import today as today_view
+
+    view = today_view.snapshot(_config_from_args(args))
+    if args.json:
+        print(json.dumps(view, indent=1, default=str))
+        return 0
+    print("\n".join(today_view.format_lines(view)))
+    return 0
+
+
+def cmd_quality(args) -> int:
+    """Quality, read-only: the same evals CI gates on, one line per suite."""
+    from . import quality as quality_view
+
+    view = quality_view.quality()
+    if args.json:
+        print(json.dumps(view, indent=1))
+    else:
+        print("\n".join(quality_view.format_lines(view)))
+    return 0 if view["ok"] else 1
 
 
 def cmd_evals(args) -> int:

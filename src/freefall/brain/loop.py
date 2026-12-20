@@ -1373,6 +1373,7 @@ class Brain:
             tasks_summary=self.tasks.summary(),
             notes=self.tasks.notes(a.id) if a and a.status != "done" else [],  # notes(None) includes every task
             transcript=self.transcript,
+            recent_actions=self.cfg.journal.recent_lines() if self.cfg.journal is not None else None,
             cursor_px=cursor_px,
             hints=self.hints,
             dry_run=self.cfg.dry_run,

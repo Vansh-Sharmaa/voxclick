@@ -351,6 +351,7 @@ def build_context(
     tasks_summary: str = "",
     notes: list[str] | None = None,
     transcript: list[str] | None = None,
+    recent_actions: list[str] | None = None,
     cursor_px: tuple[int, int] | None = None,
     hints: list[str] | None = None,
     dry_run: bool = False,
@@ -365,6 +366,9 @@ def build_context(
     lines = [f"{'User asks' if guide else 'Task'}: {task}"]
     if transcript:
         lines.append("User said (latest last): " + " | ".join(transcript[-5:]))
+    if recent_actions:
+        lines.append("Recent actions (newest last, last 30 min; do not repeat what already succeeded):")
+        lines.extend(f"- {plain_note(a)}" for a in recent_actions[-8:])
     if tasks_summary and tasks_summary != "none":
         lines.append("Tasks:\n" + tasks_summary)
     if notes:

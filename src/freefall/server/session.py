@@ -2903,5 +2903,13 @@ class Session:
                     if thinking and self.status == "Thinking":
                         await self.label(before)
                 return [asdict(a) for a in answers]
+            case "today":
+                from ..today import snapshot
+
+                return snapshot(self.cfg)
+            case "quality":
+                from ..quality import quality
+
+                return quality()
             case _:
                 raise ValueError("unknown operation")
