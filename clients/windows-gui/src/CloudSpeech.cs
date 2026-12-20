@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Net.Http;
 using System.Text;
 using System.Threading;
@@ -188,12 +189,19 @@ public sealed class AzureSpeech : IDisposable
                 {
                     if (cts.IsCancellationRequested) break;
                     if (string.IsNullOrWhiteSpace(sentence)) continue;
-                    var pcm = await SynthesizeAsync(sentence, line.Rate, line.Language, key, region, cts.Token)
-                        .ConfigureAwait(false);
-                    if (cts.IsCancellationRequested) break;
-                    if (pcm.Length == 0) continue;
-                    played = true;
-                    await _play(pcm).ConfigureAwait(false);
+                    await SynthesizeStreamAsync(
+                        sentence,
+                        line.Rate,
+                        line.Language,
+                        key,
+                        region,
+                        async pcm =>
+                        {
+                            if (cts.IsCancellationRequested) return;
+                            played = true;
+                            await _play(pcm).ConfigureAwait(false);
+                        },
+                        cts.Token).ConfigureAwait(false);
                 }
 
                 if (!played && !cts.IsCancellationRequested)
@@ -214,12 +222,13 @@ public sealed class AzureSpeech : IDisposable
         }
     }
 
-    private static async Task<byte[]> SynthesizeAsync(
+    private static async Task SynthesizeStreamAsync(
         string text,
         double rate,
         string? language,
         string key,
         string region,
+        Func<byte[], Task> onPcm,
         CancellationToken token)
     {
         var voice = VoiceFor(text, language);
@@ -241,7 +250,9 @@ public sealed class AzureSpeech : IDisposable
         request.Headers.TryAddWithoutValidation("X-Microsoft-OutputFormat", "riff-24khz-16bit-mono-pcm");
         request.Content = new StringContent(ssml, Encoding.UTF8, "application/ssml+xml");
 
-        using var response = await Http.SendAsync(request, HttpCompletionOption.ResponseContentRead, token)
+        // ResponseHeadersRead lets audio start flowing before the full sentence
+        // body is downloaded; the WAV container is parsed chunk by chunk.
+        using var response = await Http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token)
             .ConfigureAwait(false);
         if (!response.IsSuccessStatusCode)
         {
@@ -249,8 +260,39 @@ public sealed class AzureSpeech : IDisposable
             throw new InvalidOperationException($"Azure speech {(int)response.StatusCode}: {detail}");
         }
 
-        var audio = await response.Content.ReadAsByteArrayAsync(token).ConfigureAwait(false);
-        return StripWavHeader(audio);
+        using var stream = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
+        var reader = new WavPcmStreamReader();
+        var buffer = new byte[8192];
+        byte[]? pending = null;
+        while (true)
+        {
+            var read = await stream.ReadAsync(buffer.AsMemory(0, buffer.Length), token).ConfigureAwait(false);
+            if (read <= 0) break;
+            var pcm = reader.Feed(buffer, 0, read);
+            if (pcm.Length == 0) continue;
+
+            byte[] aligned;
+            if (pending != null)
+            {
+                aligned = new byte[pending.Length + pcm.Length];
+                Buffer.BlockCopy(pending, 0, aligned, 0, pending.Length);
+                Buffer.BlockCopy(pcm, 0, aligned, pending.Length, pcm.Length);
+                pending = null;
+            }
+            else
+            {
+                aligned = pcm;
+            }
+            if ((aligned.Length & 1) != 0)
+            {
+                pending = new[] { aligned[^1] };
+                Array.Resize(ref aligned, aligned.Length - 1);
+            }
+            if (aligned.Length > 0)
+            {
+                await onPcm(aligned).ConfigureAwait(false);
+            }
+        }
     }
 
     private static string LanguageOf(string voice)
@@ -266,38 +308,140 @@ public sealed class AzureSpeech : IDisposable
             .Replace("\"", "&quot;")
             .Replace("'", "&apos;");
 
-    private static byte[] StripWavHeader(byte[] data)
-    {
-        if (data.Length < 44
-            || data[0] != (byte)'R' || data[1] != (byte)'I' || data[2] != (byte)'F' || data[3] != (byte)'F'
-            || data[8] != (byte)'W' || data[9] != (byte)'A' || data[10] != (byte)'V' || data[11] != (byte)'E')
-        {
-            return data;
-        }
-
-        var pos = 12;
-        while (pos + 8 <= data.Length)
-        {
-            var id = Encoding.ASCII.GetString(data, pos, 4);
-            var size = BitConverter.ToInt32(data, pos + 4);
-            if (id == "data")
-            {
-                var start = pos + 8;
-                var length = size > 0 && start + size <= data.Length ? size : data.Length - start;
-                var pcm = new byte[length];
-                Buffer.BlockCopy(data, start, pcm, 0, length);
-                return pcm;
-            }
-            if (size < 0) break;
-            pos += 8 + size + (size % 2);
-        }
-        return data;
-    }
-
     public void Dispose()
     {
         if (_disposed) return;
         _disposed = true;
         Stop();
+    }
+}
+
+/// <summary>
+/// Incremental RIFF/WAVE reader: strips the container and emits PCM payload
+/// bytes as network chunks arrive, so the first audio plays before the whole
+/// response has downloaded. Non-WAV input is passed through untouched.
+/// </summary>
+public sealed class WavPcmStreamReader
+{
+    private const int StateRiff = 0;
+    private const int StateChunk = 1;
+    private const int StateSkip = 2;
+    private const int StateData = 3;
+    private const int StateRaw = 4;
+    private const int StateEnd = 5;
+
+    private readonly List<byte> _header = new();
+    private int _state = StateRiff;
+    private long _skipRemaining;
+    private long _dataRemaining;
+
+    public bool SawDataChunk { get; private set; }
+
+    public byte[] Feed(byte[]? data) => Feed(data, 0, data?.Length ?? 0);
+
+    public byte[] Feed(byte[]? data, int offset, int count)
+    {
+        if (data == null || count <= 0) return Array.Empty<byte>();
+        if (_state == StateRaw) return Copy(data, offset, count);
+        if (_state == StateEnd) return Array.Empty<byte>();
+
+        var output = new MemoryStream(count);
+        var pos = offset;
+        var end = offset + count;
+
+        while (pos < end)
+        {
+            if (_state == StateRaw)
+            {
+                output.Write(data, pos, end - pos);
+                break;
+            }
+            if (_state == StateEnd) break;
+
+            if (_state == StateSkip)
+            {
+                var skip = (int)Math.Min(end - pos, _skipRemaining);
+                pos += skip;
+                _skipRemaining -= skip;
+                if (_skipRemaining > 0) break;
+                _state = StateChunk;
+                continue;
+            }
+
+            if (_state == StateData)
+            {
+                var available = end - pos;
+                var take = _dataRemaining < 0 ? available : (int)Math.Min(available, _dataRemaining);
+                if (take > 0)
+                {
+                    output.Write(data, pos, take);
+                    pos += take;
+                    if (_dataRemaining >= 0) _dataRemaining -= take;
+                }
+                if (_dataRemaining == 0)
+                {
+                    _state = StateEnd;
+                    break;
+                }
+                if (take == 0) break;
+                continue;
+            }
+
+            if (_state == StateRiff)
+            {
+                AppendHeader(data, ref pos, end, 12);
+                if (_header.Count < 12) break;
+                var header = _header.ToArray();
+                _header.Clear();
+                if (!IsRiffWave(header))
+                {
+                    output.Write(header, 0, header.Length);
+                    _state = StateRaw;
+                    continue;
+                }
+                _state = StateChunk;
+                continue;
+            }
+
+            // StateChunk: 8-byte chunk id + little-endian size.
+            AppendHeader(data, ref pos, end, 8);
+            if (_header.Count < 8) break;
+            var chunkHeader = _header.ToArray();
+            _header.Clear();
+            var id = Encoding.ASCII.GetString(chunkHeader, 0, 4);
+            var size = BitConverter.ToInt32(chunkHeader, 4);
+            if (id == "data")
+            {
+                SawDataChunk = true;
+                _dataRemaining = size > 0 ? size : -1; // 0 / negative: stream until EOF
+                _state = StateData;
+            }
+            else if (size > 0)
+            {
+                _skipRemaining = size + (size & 1); // RIFF chunks are word-aligned
+                _state = StateSkip;
+            }
+        }
+
+        return output.Length == 0 ? Array.Empty<byte>() : output.ToArray();
+    }
+
+    private void AppendHeader(byte[] data, ref int pos, int end, int need)
+    {
+        var take = Math.Min(need - _header.Count, end - pos);
+        for (var i = 0; i < take; i++) _header.Add(data[pos + i]);
+        pos += take;
+    }
+
+    private static bool IsRiffWave(byte[] header) =>
+        header.Length >= 12 &&
+        header[0] == (byte)'R' && header[1] == (byte)'I' && header[2] == (byte)'F' && header[3] == (byte)'F' &&
+        header[8] == (byte)'W' && header[9] == (byte)'A' && header[10] == (byte)'V' && header[11] == (byte)'E';
+
+    private static byte[] Copy(byte[] data, int offset, int count)
+    {
+        var result = new byte[count];
+        Buffer.BlockCopy(data, offset, result, 0, count);
+        return result;
     }
 }

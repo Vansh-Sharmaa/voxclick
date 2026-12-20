@@ -52,12 +52,28 @@ internal sealed class Program
 
             if (args.Contains("--doctor"))
             {
+                var settings = new SettingsManager();
+                var endpoint = ModelEndpoints.Resolve(
+                    settings.Get("Provider", settings.Get("provider", "")),
+                    settings.Get("Model", settings.Get("model", "")),
+                    settings.Get("BaseUrl", settings.Get("baseUrl", "")),
+                    settings.Get("ApiKey", ""),
+                    account => CredentialManager.Read(account),
+                    name => Environment.GetEnvironmentVariable(name));
                 var info = new
                 {
                     app = "VoxClick",
                     os = Environment.OSVersion.ToString(),
                     dotnet = Environment.Version.ToString(),
                     hasGeminiKey = !string.IsNullOrEmpty(CredentialManager.Read("GEMINI_API_KEY") ?? Environment.GetEnvironmentVariable("GEMINI_API_KEY")),
+                    provider = endpoint.Label,
+                    protocol = endpoint.Protocol.ToString(),
+                    model = endpoint.Model,
+                    baseUrl = endpoint.BaseUrl,
+                    apiKeySaved = !string.IsNullOrEmpty(endpoint.ApiKey),
+                    modelUsable = endpoint.Usable,
+                    unusableReason = endpoint.UnusableReason,
+                    voiceStt = endpoint.Protocol == ModelProtocol.Gemini ? "gemini-live (when key set)" : "on-device (local)",
                     localAppData = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Freefall")
                 };
                 Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(info, new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
@@ -159,7 +175,7 @@ internal sealed class Program
                         appState.Connect();
                     }
 
-                    if (!skip.Contains("ui"))
+                    if (!skip.Contains("ui") && !parsedArgs.Background)
                     {
                         app.GetOrCreateWindow("commandBox", () => new CommandBoxWindow(appState));
                     }
@@ -220,6 +236,7 @@ internal sealed class Program
         Console.WriteLine();
         Console.WriteLine("Options:");
         Console.WriteLine("  --help              Show this help");
+        Console.WriteLine("  --background        Start in the tray (used at login; no window)");
         Console.WriteLine("  --self-test <dir>   Run self-test (internal)");
         Console.WriteLine();
         Console.WriteLine("The app runs in the system tray. Click the tray icon to open the command box.");
@@ -369,6 +386,8 @@ public class CommandLineParser
 {    public bool ShowHelp { get; private set; }
     public bool RunSelfTest { get; private set; }
     public string? SelfTestPath { get; private set; }
+    /// <summary>Launched at login: start in the tray without opening the command box.</summary>
+    public bool Background { get; private set; }
 
     public static CommandLineParser Parse(string[] args)
     {
@@ -380,6 +399,9 @@ public class CommandLineParser
                 case "--help":
                 case "-h":
                     parser.ShowHelp = true;
+                    break;
+                case "--background":
+                    parser.Background = true;
                     break;
                 case "--self-test":
                     parser.RunSelfTest = true;

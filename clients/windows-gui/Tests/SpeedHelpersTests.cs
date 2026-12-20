@@ -88,6 +88,14 @@ public class SpeedHelpersTests
         LocalSpeech.ShouldUseTranscript(
             new LocalTranscript { Text = "what is on my screen", Confidence = 0.3, Source = "system-speech" },
             hasGeminiKey: true).Should().BeFalse();
+        // With an OpenAI-compatible endpoint there is no cloud audio fallback:
+        // any usable local transcript (even low confidence) is the command.
+        LocalSpeech.ShouldUseTranscript(
+            new LocalTranscript { Text = "what is on my screen", Confidence = 0.3, Source = "system-speech" },
+            hasGeminiKey: true, preferLocalOnly: true).Should().BeTrue();
+        LocalSpeech.ShouldUseTranscript(
+            new LocalTranscript { Text = "", Confidence = 0.9 },
+            hasGeminiKey: true, preferLocalOnly: true).Should().BeFalse();
 
         LocalSpeech.ShouldUseTranscript(new LocalTranscript { Text = "", Confidence = 0.9 }, true)
             .Should().BeFalse();

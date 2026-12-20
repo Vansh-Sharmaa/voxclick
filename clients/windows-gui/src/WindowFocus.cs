@@ -34,8 +34,25 @@ internal static class WindowFocus
     public static bool TryFocus(string label, out string matchedTitle, bool excludeOwnProcess = true)
     {
         matchedTitle = string.Empty;
+        var best = FindBest(label, excludeOwnProcess, out var bestTitle);
+        if (best == IntPtr.Zero) return false;
+
+        if (!Activate(best)) return false;
+        matchedTitle = bestTitle;
+        GetWindowThreadProcessId(best, out var bestPid);
+        Remember(best, bestTitle, ProcessName(bestPid));
+        return true;
+    }
+
+    /// <summary>Side-effect-free probe: true when an open window matches the label.</summary>
+    public static bool HasMatch(string label, out string matchedTitle) =>
+        FindBest(label, excludeOwnProcess: true, out matchedTitle) != IntPtr.Zero;
+
+    private static IntPtr FindBest(string label, bool excludeOwnProcess, out string matchedTitle)
+    {
+        matchedTitle = string.Empty;
         var wanted = UiaMatch.NormalizeWindowLabel(label);
-        if (wanted.Length == 0) return false;
+        if (wanted.Length == 0) return IntPtr.Zero;
         var ownPid = (uint)Environment.ProcessId;
 
         IntPtr best = IntPtr.Zero;
@@ -108,13 +125,10 @@ internal static class WindowFocus
             }, IntPtr.Zero);
         }
 
-        if (best == IntPtr.Zero) return false;
+        if (best == IntPtr.Zero) return IntPtr.Zero;
 
-        if (!Activate(best)) return false;
         matchedTitle = bestTitle;
-        GetWindowThreadProcessId(best, out var bestPid);
-        Remember(best, bestTitle, ProcessName(bestPid));
-        return true;
+        return best;
     }
 
     private static bool Activate(IntPtr hwnd)

@@ -22,6 +22,8 @@ public sealed class RouteDecision
     public string Intent { get; init; } = "task";
     public string Target { get; init; } = "";
     public string Reason { get; init; } = "";
+    /// <summary>For "open": an explicit spoken hint ("in the browser", "the app") or Any.</summary>
+    public DestinationIntent Destination { get; init; } = DestinationIntent.Any;
 }
 
 /// <summary>
@@ -360,10 +362,11 @@ public static class CommandRouter
         var open = OpenPattern.Match(routeText);
         if (open.Success)
         {
-            var target = Unquote(open.Groups[1].Value);
+            var rawTarget = Unquote(open.Groups[1].Value);
+            DestinationResolver.TryParseIntent(rawTarget, out var target, out var destination);
             if (target.Length > 0 && !IsCompound(target) &&
                 !ConversationContext.IsContextDependent(routeText))
-                return Local("open", target);
+                return Local("open", target, destination);
         }
 
         if (IsScreenQuestion(text))
@@ -510,12 +513,13 @@ public static class CommandRouter
         return false;
     }
 
-    private static RouteDecision Local(string intent, string target) => new()
+    private static RouteDecision Local(string intent, string target, DestinationIntent destination = DestinationIntent.Any) => new()
     {
         Kind = RouteKind.Local,
         Intent = intent,
         Target = target,
         Reason = "local fast path",
+        Destination = destination,
     };
 
     /// <summary>Normalizes a spoken scroll amount ("a lot" -&gt; 6, "three" -&gt; 3).</summary>

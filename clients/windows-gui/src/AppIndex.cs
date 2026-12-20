@@ -44,6 +44,7 @@ internal static class AppIndex
     private static bool _started;
     private static Task? _warmTask;
     private static long _lastStartAppsTick;
+    private static int _startAppsRefreshInFlight;
     private static int _refreshScheduled;
     private static volatile string _lastLaunchedNormalized = "";
 
@@ -511,55 +512,49 @@ internal static class AppIndex
         }
     }
 
+    /// <summary>
+    /// Side-effect-free probe: true when an installed app matches the query.
+    /// Never blocks on the background index warm and never refreshes; the
+    /// launch path handles cold misses.
+    /// </summary>
+    public static bool HasMatch(string? query, out string matchedName)
+    {
+        matchedName = string.Empty;
+        var raw = (query ?? string.Empty).Trim().Trim('"', '\'').Trim();
+        if (raw.Length == 0) return false;
+        if (raw.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+            raw.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+        var normalizedQuery = Normalize(NormalizeQuery(raw));
+        if (normalizedQuery.Length == 0) return false;
+        var best = FindBest(normalizedQuery, out var bestScore);
+        if (best == null || bestScore <= 0) return false;
+        matchedName = best.Name;
+        return true;
+    }
+
     private static void EnsureIndex(string? normalizedQuery = null)
     {
         if (!_started) Prewarm();
-
-        Task? warm;
-        var alreadyIndexed = false;
-        lock (Gate)
-        {
-            warm = _warmTask;
-            if (!string.IsNullOrEmpty(normalizedQuery))
-            {
-                alreadyIndexed = HasFastCandidateLocked(normalizedQuery!);
-            }
-        }
-        if (warm != null && !warm.IsCompleted && !alreadyIndexed)
-        {
-            try { warm.Wait(600); } catch { }
-        }
-    }
-
-    private static bool HasFastCandidateLocked(string normalizedQuery)
-    {
-        if (ExactIndex.ContainsKey(normalizedQuery)) return true;
-        var compact = Compact(normalizedQuery);
-        if (compact.Length > 0 && CompactIndex.ContainsKey(compact)) return true;
-        if (normalizedQuery.Length >= 3 &&
-            PrefixIndex.TryGetValue(normalizedQuery.Substring(0, 3), out var prefix) &&
-            prefix.Count > 0)
-        {
-            return true;
-        }
-        foreach (var token in normalizedQuery.Split(' ', StringSplitOptions.RemoveEmptyEntries))
-        {
-            if (TokenIndex.TryGetValue(token, out var bucket) && bucket.Count > 0) return true;
-        }
-        return false;
     }
 
     private static void RefreshOnMiss()
     {
         // Start Menu shortcuts are fast to re-scan; store apps come from
-        // Get-StartApps, which is throttled so a miss never stalls on spawns.
+        // Get-StartApps, which is spawned in the background with single-flight
+        // throttling so a miss never stalls the first open.
         try { ScanShortcuts(); } catch { }
         var now = Environment.TickCount64;
         var last = Interlocked.Read(ref _lastStartAppsTick);
-        if (now - last > 15000)
+        if (now - last <= 15000) return;
+        if (Interlocked.CompareExchange(ref _startAppsRefreshInFlight, 1, 0) != 0) return;
+        _ = Task.Run(() =>
         {
-            try { AddStartApps(1200); } catch { }
-        }
+            try { AddStartApps(4000); } catch { }
+            finally { Interlocked.Exchange(ref _startAppsRefreshInFlight, 0); }
+        });
     }
 
     private static List<string> StartMenuProgramsDirs()

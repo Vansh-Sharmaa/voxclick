@@ -23,6 +23,7 @@ public sealed class PlanStep
     public string Source { get; init; } = "local";
     public int Order { get; init; }
     public bool AllowModelFallback { get; init; }
+    public DestinationIntent Destination { get; init; } = DestinationIntent.Any;
 
     public string Fingerprint
     {
@@ -34,7 +35,7 @@ public sealed class PlanStep
             var key = Normalize(Key);
             var direction = Normalize(Direction);
             var command = Normalize(Command);
-            return $"{action}|{target}|{text}|{key}|{direction}|{command}|{Element}|{X}|{Y}";
+            return $"{action}|{target}|{text}|{key}|{direction}|{command}|{Element}|{X}|{Y}|{Destination}";
         }
     }
 
@@ -122,6 +123,7 @@ public static class ActionPlanCompiler
                 Source = "local",
                 Order = index,
                 AllowModelFallback = allowModelFallback && index == 0,
+                Destination = decision.Destination,
             };
             var deps = ActionPlanPolicy.DependenciesFor(steps, draft);
             steps.Add(new PlanStep
@@ -134,6 +136,7 @@ public static class ActionPlanCompiler
                 Source = draft.Source,
                 Order = draft.Order,
                 AllowModelFallback = draft.AllowModelFallback,
+                Destination = draft.Destination,
             });
             index++;
         }

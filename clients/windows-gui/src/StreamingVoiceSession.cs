@@ -42,6 +42,8 @@ public sealed class StreamingVoiceSession : IDisposable
     private readonly LatencyTrace? _trace;
     private readonly bool _useWarmMic;
     private readonly bool _usePreRoll;
+    private readonly bool _allowGeminiLive;
+    private volatile string _lastPartial = "";
     private readonly object _gate = new();
     private readonly string _utteranceId = Guid.NewGuid().ToString("N");
     private readonly List<string> _executed = new();
@@ -137,6 +139,12 @@ public sealed class StreamingVoiceSession : IDisposable
     /// </summary>
     public int MsSinceSpeech => (int)Math.Max(0, Environment.TickCount64 - Interlocked.Read(ref _lastSpeechTick));
 
+    /// <summary>
+    /// Adaptive trailing-silence threshold from the current partial and the
+    /// detected room noise floor (see <see cref="EndpointPolicy"/>).
+    /// </summary>
+    public int EndpointSilenceMs => EndpointPolicy.SilenceMs(_lastPartial, _vad?.NoiseFloor ?? 0);
+
     private void MarkSpeechActivity()
     {
         _heardSpeech = true;
@@ -148,13 +156,15 @@ public sealed class StreamingVoiceSession : IDisposable
         IReadOnlyList<string>? personalPhrases = null,
         LatencyTrace? trace = null,
         bool useWarmMic = true,
-        bool usePreRoll = true)
+        bool usePreRoll = true,
+        bool allowGeminiLive = true)
     {
         _hasPersonalCommand = hasPersonalCommand;
         _personalPhrases = personalPhrases;
         _trace = trace;
         _useWarmMic = useWarmMic;
         _usePreRoll = usePreRoll;
+        _allowGeminiLive = allowGeminiLive;
     }
 
     private RouteDecision Route(string text) =>
@@ -166,6 +176,14 @@ public sealed class StreamingVoiceSession : IDisposable
         if (_disposed) return false;
         try
         {
+            // Gemini Live transcription is only for a Gemini endpoint. For
+            // 9Router/any OpenAI-compatible model, decline so the caller runs
+            // local STT + the configured vision loop (no Gemini quota).
+            if (!_allowGeminiLive)
+            {
+                StartupLog.Note("stream voice", "active endpoint is not Gemini; using local STT");
+                return false;
+            }
             var apiKey = CredentialManager.Read("GEMINI_API_KEY")
                          ?? Environment.GetEnvironmentVariable("GEMINI_API_KEY");
             if (string.IsNullOrWhiteSpace(apiKey))
@@ -183,6 +201,7 @@ public sealed class StreamingVoiceSession : IDisposable
                 MinSpeechMs = 120,
             };
             Interlocked.Exchange(ref _lastSpeechTick, Environment.TickCount64);
+            _lastPartial = "";
 
             if (_useWarmMic && await WarmMic.EnsureStartedAsync())
             {
@@ -422,6 +441,7 @@ public sealed class StreamingVoiceSession : IDisposable
         if (_stopped || _disposed) return;
         var text = LocalSpeech.CleanTranscript(raw);
         if (text.Length == 0) return;
+        _lastPartial = text;
         MarkSpeechActivity();
         if (!_firstHypMarked)
         {

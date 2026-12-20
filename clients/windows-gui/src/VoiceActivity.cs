@@ -129,6 +129,49 @@ public sealed class VoiceActivityDetector
     }
 }
 
+/// <summary>
+/// Pure adaptive end-of-turn timing: ends the turn quickly when the partial
+/// transcript looks finished or the room is quiet, and waits a little longer
+/// over trailing connectives or noisy input.
+/// </summary>
+public static class EndpointPolicy
+{
+    public const int MinSilenceMs = 220;
+    public const int DefaultSilenceMs = 450;
+    public const int MaxSilenceMs = 650;
+
+    private static readonly System.Collections.Generic.HashSet<string> ContinuationWords = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "and", "or", "then", "but", "the", "a", "an", "to", "of", "in", "on", "at", "for", "with", "from", "my", "your", "that", "this", "is", "are",
+    };
+
+    public static int SilenceMs(string? partial, double noiseFloor = 0)
+    {
+        var text = (partial ?? string.Empty).Trim();
+        var ms = DefaultSilenceMs;
+        if (text.Length > 0)
+        {
+            var last = text[^1];
+            if (last is '.' or '?' or '!' or '。' or '？' or '！') ms = MinSilenceMs;
+            else if (last == ',') ms = MaxSilenceMs;
+            else if (EndsWithContinuation(text)) ms = MaxSilenceMs;
+        }
+
+        if (noiseFloor > 0.12) ms += 100;
+        else if (noiseFloor > 0 && noiseFloor < 0.04) ms -= 50;
+
+        return Math.Clamp(ms, MinSilenceMs, 700);
+    }
+
+    private static bool EndsWithContinuation(string text)
+    {
+        var words = text.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (words.Length == 0) return false;
+        var tail = words[^1].Trim('.', '!', '?', ',', ';', ':');
+        return ContinuationWords.Contains(tail);
+    }
+}
+
 /// <summary>WAV container helpers for the captured PCM16 mono audio.</summary>
 public static class VoiceWav
 {

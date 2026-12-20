@@ -114,6 +114,7 @@ public sealed class AppState : INotifyPropertyChanged
     private string _captureMode = "default";
     private string _privateApp = "";
     private bool _autoStartBrain = true;
+    private bool _startAtLogin;
     private bool _updateDaily = false;
     private bool _voiceLocal = false;
     private string _voiceLanguage = "";
@@ -168,6 +169,10 @@ public sealed class AppState : INotifyPropertyChanged
 
     // Memory and history
     private readonly MemoryStore _memory;
+    private readonly DestinationPreferences _destinationPrefs;
+    private LastOpenRecord? _lastOpen;
+    private static readonly TimeSpan OpenCorrectionWindow = TimeSpan.FromSeconds(20);
+    private sealed record LastOpenRecord(string Target, DestinationIntent Intent, DateTime AtUtc);
     private readonly StoryStore _story;
     private readonly RunHistoryStore _runHistoryStore;
     private readonly ObservableCollection<RunTrace> _runHistory = new();
@@ -244,6 +249,7 @@ public sealed class AppState : INotifyPropertyChanged
         _brain = brain;
         _engineProcess = engineProcess;
         _memory = new MemoryStore();
+        _destinationPrefs = new DestinationPreferences();
         _story = new StoryStore();
         _storyMemoryEnabled = _settingsManager.GetBool("storyMemory", true);
         LoadStory();
@@ -325,7 +331,20 @@ public sealed class AppState : INotifyPropertyChanged
         if (_shutdown) return;
         if (_hotMic) _ = WarmMic.EnsureStartedAsync();
         else WarmMic.StopIfIdle();
-        WarmLiveRecognizer.Prewarm(CurrentGeminiKey());
+        PrewarmLiveRecognizer();
+    }
+
+    /// <summary>
+    /// Only opens the Gemini Live transcription socket when the active
+    /// endpoint actually speaks Gemini. With 9Router or any other
+    /// OpenAI-compatible endpoint the voice path uses on-device STT plus the
+    /// configured vision model, so a saved Gemini key never fires a Gemini
+    /// quota request while speaking.
+    /// </summary>
+    private void PrewarmLiveRecognizer()
+    {
+        if (CurrentModelEndpoint().Protocol == ModelProtocol.Gemini)
+            WarmLiveRecognizer.Prewarm(CurrentGeminiKey());
     }
 
     private void ApplyHotMic()
@@ -396,6 +415,9 @@ public sealed class AppState : INotifyPropertyChanged
                     () => new Freefall.Windows.UI.CommandBoxWindow(this)) as Freefall.Windows.UI.CommandBoxWindow;
                 if (win == null || win.IsRecording) return;
                 StartupLog.Note("wake", $"detected '{phrase}'");
+                // The wake word is a barge-in: cut any reply that is still
+                // being spoken so the new request starts from silence.
+                StopSpeaking();
                 win.StartLocalVoice(fromWake: true);
             }
             catch (Exception ex)
@@ -415,7 +437,7 @@ public sealed class AppState : INotifyPropertyChanged
         {
             try
             {
-                WarmLiveRecognizer.Prewarm(CurrentGeminiKey());
+                PrewarmLiveRecognizer();
                 var bounds = SelectedRegion
                     ?? Microsoft.UI.Windowing.DisplayArea.Primary?.OuterBounds
                     ?? new global::Windows.Graphics.RectInt32(0, 0, 1920, 1080);
@@ -432,7 +454,7 @@ public sealed class AppState : INotifyPropertyChanged
         if (_handsFree)
         {
             try { _wakeListener?.Resume(); } catch { }
-            WarmLiveRecognizer.Prewarm(CurrentGeminiKey());
+            PrewarmLiveRecognizer();
         }
         else
         {
@@ -581,6 +603,23 @@ public sealed class AppState : INotifyPropertyChanged
     {
         get => _autoStartBrain;
         set { if (SetProperty(ref _autoStartBrain, value)) _settingsManager.Set("autoStartBrain", value); }
+    }
+
+    /// <summary>Start VoxClick itself at login (HKCU Run, --background). The
+    /// registry entry is the truth: the toggle flips back if Windows refuses.</summary>
+    public bool StartAtLogin
+    {
+        get => _startAtLogin;
+        set
+        {
+            var wanted = value;
+            if (!StartupRegistration.TrySetEnabled(wanted))
+            {
+                wanted = StartupRegistration.IsEnabled();
+                RaiseNotice("Start at login not changed", "Windows would not update the startup entry.");
+            }
+            SetProperty(ref _startAtLogin, wanted);
+        }
     }
 
     public bool UpdateDaily
@@ -751,6 +790,16 @@ public sealed class AppState : INotifyPropertyChanged
         {
             _settingsManager.Set("PhoneBridgeToken", (value ?? "").Trim());
             OnPropertyChanged(nameof(PhoneBridgeToken));
+        }
+    }
+
+    public bool PhoneSensitiveConfirmations
+    {
+        get => _settingsManager.GetBool("PhoneSensitiveConfirmations", true);
+        set
+        {
+            _settingsManager.Set("PhoneSensitiveConfirmations", value);
+            OnPropertyChanged(nameof(PhoneSensitiveConfirmations));
         }
     }
 
@@ -2196,23 +2245,15 @@ public sealed class AppState : INotifyPropertyChanged
                                 break;
                             }
 
-                            var browserOutcome = await TryBrowserNavigateAsync(target, statusPill, token).ConfigureAwait(false);
-                            if (browserOutcome != BrowserOpenOutcome.NotBrowserTarget)
+                            var openResult = await ExecuteOpenAsync(target, statusPill, token).ConfigureAwait(false);
+                            if (openResult.Kind == DestinationKind.Url)
                             {
-                                output = browserOutcome == BrowserOpenOutcome.Opened
-                                    ? $"opened {target}"
-                                    : "browser navigation failed";
+                                output = openResult.Opened ? $"opened {target}" : "browser navigation failed";
                                 actionLine = $"OPEN {target}";
                                 break;
                             }
-
-                            var launchedName = string.Empty;
-                            var focusedExisting = false;
-                            var launched = await Task.Run(
-                                () => AppIndex.TryOpenOrFocus(target, out launchedName, out focusedExisting),
-                                token);
-                            output = launched
-                                ? (focusedExisting ? $"focused {launchedName}" : $"opened {launchedName}")
+                            output = openResult.Opened
+                                ? (openResult.FocusedExisting ? $"focused {openResult.LaunchedName}" : $"opened {openResult.LaunchedName}")
                                 : $"no installed app matched '{target}'";
                             actionLine = $"OPEN {target}";
                         }
@@ -2916,6 +2957,11 @@ public sealed class AppState : INotifyPropertyChanged
             return;
         }
 
+        if (TryHandleDestinationCorrection(trimmed))
+        {
+            return;
+        }
+
         if (WindowTiling.TryHandle(trimmed, out var tileStatus))
         {
             LabelText = tileStatus;
@@ -3063,7 +3109,7 @@ public sealed class AppState : INotifyPropertyChanged
                 return;
 
             case "open":
-                TrackLocal(trimmed, $"open {decision.Target}", () => TryOpenAppAsync(decision.Target, trimmed));
+                TrackLocal(trimmed, $"open {decision.Target}", () => TryOpenAppAsync(decision.Target, trimmed, default, decision.Destination));
                 return;
         }
 
@@ -3128,6 +3174,14 @@ public sealed class AppState : INotifyPropertyChanged
     public Task SubmitVoiceSignalAsync(VoicePlanSignal signal, CancellationToken token = default)
     {
         if (signal == null) return Task.CompletedTask;
+        if (signal.Kind != VoiceSignalKind.Speculative)
+        {
+            var spoken = CleanDictationText((signal.Text ?? string.Empty).Trim());
+            if (TryHandleDestinationCorrection(spoken))
+            {
+                return Task.CompletedTask;
+            }
+        }
         switch (signal.Kind)
         {
             case VoiceSignalKind.Speculative:
@@ -3528,6 +3582,7 @@ public sealed class AppState : INotifyPropertyChanged
                     Kind = RouteKind.Local,
                     Intent = "open",
                     Target = !string.IsNullOrWhiteSpace(step.Target) ? step.Target : step.Text,
+                    Destination = step.Destination,
                 };
                 break;
             case "scroll":
@@ -3546,6 +3601,7 @@ public sealed class AppState : INotifyPropertyChanged
                     Kind = RouteKind.Local,
                     Intent = action,
                     Target = !string.IsNullOrWhiteSpace(step.Target) ? step.Target : step.Text,
+                    Destination = step.Destination,
                 };
                 break;
         }
@@ -3873,12 +3929,13 @@ public sealed class AppState : INotifyPropertyChanged
                     {
                         return LocalOutcome.Cancelled;
                     }
-                    var launchedName = string.Empty;
-                    var focusedExisting = false;
-                    var launched = await Task.Run(
-                        () => AppIndex.TryOpenOrFocus(value, out launchedName, out focusedExisting),
-                        token);
-                    if (!launched)
+                    var result = await ExecuteOpenAsync(value, pill, token).ConfigureAwait(false);
+                    if (result.Kind == DestinationKind.Url)
+                    {
+                        if (!result.Opened) return LocalOutcome.Failed;
+                        break;
+                    }
+                    if (!result.Opened)
                     {
                         _dispatcher.TryEnqueue(() => pill?.ShowError($"No installed app matched \"{value}\""));
                         return LocalOutcome.Failed;
@@ -4123,39 +4180,12 @@ public sealed class AppState : INotifyPropertyChanged
                 {
                     return LocalOutcome.Cancelled;
                 }
-                var launchedName = string.Empty;
-                var browserOutcome = await TryBrowserNavigateAsync(decision.Target, pill, token).ConfigureAwait(false);
-                if (browserOutcome != BrowserOpenOutcome.NotBrowserTarget)
+                var result = await ExecuteOpenAsync(decision.Target ?? string.Empty, pill, token, decision.Destination).ConfigureAwait(false);
+                if (result.Kind == DestinationKind.Url)
                 {
-                    return LocalOutcome.Done;
+                    return LocalOutcome.Done; // Browser flow handled; never model-retry a failed URL.
                 }
-                var beforeWindow = ActiveWindow.Describe();
-                var focusedExisting = false;
-                var launched = await Task.Run(
-                    () => AppIndex.TryOpenOrFocus(decision.Target ?? string.Empty, out launchedName, out focusedExisting),
-                    token);
-                if (!launched) return LocalOutcome.Failed; // Let the model try (e.g. a web page or compound task).
-                LatencyTrace.MarkCurrent(focusedExisting ? "focus" : "spawn");
-                var wasFocused = focusedExisting;
-                _dispatcher.TryEnqueue(() =>
-                {
-                    Label = BuddyState.Done;
-                    LabelText = wasFocused ? $"Focused \"{launchedName}\"" : $"Opened \"{launchedName}\"";
-                    pill?.ShowDone(wasFocused ? $"Focused {launchedName}" : $"Opened {launchedName}");
-                });
-                if (wasFocused) return LocalOutcome.Done;
-                // Wait until the launched app actually takes the foreground
-                // (adaptive, up to ~800 ms) so a chained next command lands in
-                // the new window instead of the previous one. URLs open in an
-                // existing browser, so they only get a short beat.
-                var target = decision.Target ?? string.Empty;
-                var looksLikeUrl = target.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
-                                   target.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
-                                   (target.Contains('.') && !target.Contains(' ') && target.Length > 3);
-                // Event-driven: returns the moment the app takes the foreground.
-                // The cap is only a safety net for slow launches (a loaded
-                // machine can take over a second to show the first window).
-                RegisterAppReady(beforeWindow, launchedName, looksLikeUrl ? 120 : 2000, token);
+                if (!result.Opened) return LocalOutcome.Failed; // Let the model try (e.g. a web page or compound task).
                 return LocalOutcome.Done;
             }
             case "focus":
@@ -4874,12 +4904,192 @@ public sealed class AppState : INotifyPropertyChanged
         await RunModelFallbackAsync(originalCommand, token);
     }
 
+    private sealed class OpenExecutionResult
+    {
+        public DestinationKind Kind { get; init; }
+        public bool Handled { get; init; }
+        public bool Opened { get; init; }
+        public bool FocusedExisting { get; init; }
+        public string LaunchedName { get; init; } = "";
+        public string Display { get; init; } = "";
+        public string Query { get; init; } = "";
+    }
+
     /// <summary>
-    /// "open &lt;app&gt;": launch an installed app from the cached Start Menu +
-    /// Get-StartApps index with no model call. Falls back to the agent when
-    /// nothing matches (e.g. a web page or a compound request).
+    /// Evidence-ranked destination for an open command: spoken intent and
+    /// learned preference first, then running windows, then the installed app
+    /// catalog, then the known web table. No app names live here.
     /// </summary>
-    private async Task TryOpenAppAsync(string target, string originalCommand, CancellationToken token = default)
+    private OpenDestination ResolveDestination(string rawTarget, DestinationIntent spokenIntent = DestinationIntent.Any)
+    {
+        DestinationResolver.TryParseIntent(rawTarget, out var query, out var parsedIntent);
+        if (query.Length == 0) query = (rawTarget ?? string.Empty).Trim();
+        if (spokenIntent == DestinationIntent.Any) spokenIntent = parsedIntent;
+
+        var learned = _destinationPrefs.Get(query);
+        var effective = spokenIntent != DestinationIntent.Any ? spokenIntent : learned;
+
+        string? windowTitle = null;
+        string? appName = null;
+        if (effective != DestinationIntent.Browser &&
+            !DestinationResolver.TryExplicitUrl(query, out _))
+        {
+            try
+            {
+                if (WindowFocus.HasMatch(query, out var title)) windowTitle = title;
+            }
+            catch { }
+            try
+            {
+                if (AppIndex.HasMatch(query, out var name)) appName = name;
+            }
+            catch { }
+        }
+
+        string? webUrl = null;
+        if (effective != DestinationIntent.App && CommandRouter.TryCommonSiteUrl(query, out var known))
+        {
+            webUrl = known;
+        }
+
+        return DestinationResolver.Resolve(query, new DestinationEvidence
+        {
+            SpokenIntent = spokenIntent,
+            LearnedIntent = learned,
+            RunningWindowTitle = windowTitle,
+            InstalledAppName = appName,
+            WebUrl = webUrl,
+        });
+    }
+
+    /// <summary>Single open executor shared by every open path (text, plan, voice, personal commands).</summary>
+    private async Task<OpenExecutionResult> ExecuteOpenAsync(
+        string rawTarget,
+        VoiceOverlayWindow? pill,
+        CancellationToken token,
+        DestinationIntent spokenIntent = DestinationIntent.Any)
+    {
+        var destination = ResolveDestination(rawTarget, spokenIntent);
+        if (destination.Query.Length > 0)
+        {
+            _lastOpen = new LastOpenRecord(destination.Query, destination.Intent, DateTime.UtcNow);
+        }
+
+        if (destination.Kind == DestinationKind.Url)
+        {
+            var browserOutcome = await TryBrowserNavigateAsync(destination.Url, pill, token).ConfigureAwait(false);
+            return new OpenExecutionResult
+            {
+                Kind = DestinationKind.Url,
+                Handled = true,
+                Opened = browserOutcome == BrowserOpenOutcome.Opened,
+                Display = destination.DisplayName,
+                Query = destination.Query,
+            };
+        }
+
+        if (destination.Kind != DestinationKind.App)
+        {
+            return new OpenExecutionResult { Kind = DestinationKind.Unresolved, Query = destination.Query };
+        }
+
+        var beforeWindow = ActiveWindow.Describe();
+        var launchedName = string.Empty;
+        var focusedExisting = false;
+        var launched = false;
+        try
+        {
+            if (destination.Source == DestinationSource.RunningWindow)
+            {
+                launched = await Task.Run(() => WindowFocus.TryFocus(destination.Query, out launchedName), token).ConfigureAwait(false);
+                focusedExisting = launched;
+            }
+            if (!launched)
+            {
+                launched = await Task.Run(
+                    () => AppIndex.TryOpenOrFocus(destination.Query, out launchedName, out focusedExisting),
+                    token).ConfigureAwait(false);
+            }
+            if (!launched)
+            {
+                launched = await Task.Run(() => WindowFocus.TryFocus(destination.Query, out launchedName), token).ConfigureAwait(false);
+                focusedExisting = launched;
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch
+        {
+            launched = false;
+        }
+
+        if (!launched)
+        {
+            return new OpenExecutionResult { Kind = DestinationKind.App, Query = destination.Query };
+        }
+
+        LatencyTrace.MarkCurrent(focusedExisting ? "focus" : "spawn");
+        if (!focusedExisting) RegisterAppReady(beforeWindow, launchedName, 2000, token);
+        var wasFocused = focusedExisting;
+        _dispatcher.TryEnqueue(() =>
+        {
+            Label = BuddyState.Done;
+            LabelText = wasFocused ? $"Focused \"{launchedName}\"" : $"Opened \"{launchedName}\"";
+            pill?.ShowDone(wasFocused ? $"Focused {launchedName}" : $"Opened {launchedName}");
+            OnPropertyChanged(nameof(SendingText));
+        });
+        return new OpenExecutionResult
+        {
+            Kind = DestinationKind.App,
+            Opened = true,
+            FocusedExisting = focusedExisting,
+            LaunchedName = launchedName,
+            Display = launchedName,
+            Query = destination.Query,
+        };
+    }
+
+    private bool TryHandleDestinationCorrection(string text)
+    {
+        var last = _lastOpen;
+        if (last == null) return false;
+        if (DateTime.UtcNow - last.AtUtc > OpenCorrectionWindow) return false;
+        if (!DestinationResolver.TryParseCorrection(text, out var intent)) return false;
+        if (intent == last.Intent) return false;
+        _destinationPrefs.Set(last.Target, intent);
+        _lastOpen = new LastOpenRecord(last.Target, intent, DateTime.UtcNow);
+        var target = last.Target;
+        TrackLocalOutcome(text, $"open {target}", () => ReopenDestinationAsync(target, intent));
+        return true;
+    }
+
+    private async Task<LocalOutcome> ReopenDestinationAsync(string target, DestinationIntent intent)
+    {
+        if (!CanActNow())
+        {
+            ReportLocalNoAct($"open {target}");
+            return LocalOutcome.Done;
+        }
+        if (!await ConfirmActionAsync($"open {target}", ActionRisk.Changing, null, CancellationToken.None))
+        {
+            return LocalOutcome.Cancelled;
+        }
+        var result = await ExecuteOpenAsync(target, null, CancellationToken.None, intent).ConfigureAwait(false);
+        return result.Opened ? LocalOutcome.Done : LocalOutcome.Failed;
+    }
+
+    /// <summary>
+    /// "open &lt;app&gt;": resolves the destination from local evidence first
+    /// (running window, installed app) and only falls back to a URL/agent when
+    /// nothing local matches. Falls back to the agent when unresolved.
+    /// </summary>
+    private async Task TryOpenAppAsync(
+        string target,
+        string originalCommand,
+        CancellationToken token = default,
+        DestinationIntent destination = DestinationIntent.Any)
     {
         if (!CanActNow())
         {
@@ -4891,40 +5101,9 @@ public sealed class AppState : INotifyPropertyChanged
             return;
         }
 
-        var browserOutcome = await TryBrowserNavigateAsync(target, null, token).ConfigureAwait(false);
-        if (browserOutcome != BrowserOpenOutcome.NotBrowserTarget)
+        var result = await ExecuteOpenAsync(target, null, token, destination).ConfigureAwait(false);
+        if (result.Handled || result.Opened)
         {
-            return;
-        }
-        var beforeWindow = ActiveWindow.Describe();
-        var launchedName = string.Empty;
-        var focusedExisting = false;
-        var launched = false;
-        try
-        {
-            launched = await Task.Run(
-                () => AppIndex.TryOpenOrFocus(target, out launchedName, out focusedExisting),
-                token);
-        }
-        catch (OperationCanceledException)
-        {
-            return;
-        }
-        catch
-        {
-            launched = false;
-        }
-
-        if (launched)
-        {
-            LatencyTrace.MarkCurrent(focusedExisting ? "focus" : "spawn");
-            if (!focusedExisting) RegisterAppReady(beforeWindow, launchedName, 2000, token);
-            _dispatcher.TryEnqueue(() =>
-            {
-                Label = BuddyState.Done;
-                LabelText = focusedExisting ? $"Focused \"{launchedName}\"" : $"Opened \"{launchedName}\"";
-                OnPropertyChanged(nameof(SendingText));
-            });
             return;
         }
 
@@ -6246,8 +6425,13 @@ public sealed class AppState : INotifyPropertyChanged
     {
         Mode = Enum.TryParse(_settingsManager.Get("mode"), out InputMode m) ? m : InputMode.Background;
         BrainUrl = _settingsManager.Get("brainUrl", "ws://127.0.0.1:8765/v1/session");
-        Provider = _settingsManager.Get("provider", "OpenRouter");
-        Model = _settingsManager.Get("model", "anthropic/claude-haiku-5.5");
+        // Read both before assigning Provider: its setter resets Model to the
+        // provider default, which would otherwise clobber a saved custom model
+        // (e.g. a 9Router/OpenAI-compatible model id with no preset default).
+        var savedProvider = _settingsManager.Get("provider", "OpenRouter");
+        var savedModel = _settingsManager.Get("model", "anthropic/claude-haiku-5.5");
+        Provider = savedProvider;
+        Model = savedModel;
         DriveConsent = _settingsManager.GetBool("driveConsent", false);
         ConfirmRisky = _settingsManager.GetBool("confirmRisky", true);
         Countdown = _settingsManager.GetInt("countdown", 3);
@@ -6261,6 +6445,7 @@ public sealed class AppState : INotifyPropertyChanged
         StoryMemoryEnabled = _settingsManager.GetBool("storyMemory", true);
         PrivateApp = _settingsManager.Get("privateApp", "");
         AutoStartBrain = _settingsManager.GetBool("autoStartBrain", true);
+        _startAtLogin = StartupRegistration.IsEnabled();
         UpdateDaily = _settingsManager.GetBool("updateDaily", false);
         VoiceLocal = _settingsManager.GetBool("voiceLocal", false);
         VoiceLanguage = _settingsManager.Get("voiceLanguage", "");

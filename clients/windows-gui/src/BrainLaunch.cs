@@ -64,7 +64,8 @@ public static class BrainLaunch
             // whatever the router/combo exposes, discovered from /v1/models.
             "9router" or "9router (openai-compatible)" or "9 router" =>
                 new ProviderInfo("9Router (OpenAI-compatible)", "openai-compatible", "OPENAI_COMPATIBLE_API_KEY", "", "http://localhost:20128/v1"),
-            "openai-compatible" or "openai compatible" or "custom (openai-compatible)" or "custom" =>
+            "openai-compatible" or "openai compatible" or "custom (openai-compatible)" or
+            "openai-compatible (custom)" or "custom" =>
                 new ProviderInfo("OpenAI-compatible (custom)", "openai-compatible", "OPENAI_COMPATIBLE_API_KEY", "", "http://localhost:8000/v1"),
             "chatgpt" => new ProviderInfo("ChatGPT Plan", "chatgpt", null, "chatgpt"),
             "demo" => new ProviderInfo("Demo", "fake", null, "demo"),

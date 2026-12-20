@@ -54,6 +54,7 @@ internal static class LocalSpeech
 
     private static readonly object SpeechGate = new();
     private static SpeechRecognitionEngine? _dictationEngine;
+    private static long _whisperRetryAfterTicks;
 
     private static readonly Regex NoiseTagPattern = new(
         @"\[[^\]]*\]|\((?:blank audio|coughing|laughter|music|silence|inaudible|noise|sigh|breathing)\)",
@@ -85,11 +86,16 @@ internal static class LocalSpeech
             {
                 using var cts = new CancellationTokenSource(350);
                 using var request = new HttpRequestMessage(HttpMethod.Get, WhisperHealthUrl);
-                using var _ = await LocalHttp.SendAsync(request, cts.Token).ConfigureAwait(false);
+                using var response = await LocalHttp.SendAsync(request, cts.Token).ConfigureAwait(false);
+                if (!response.IsSuccessStatusCode)
+                {
+                    Volatile.Write(ref _whisperRetryAfterTicks, Environment.TickCount64 + 15_000);
+                }
             }
             catch
             {
-                // No local sidecar: the cloud/local streaming path is unaffected.
+                // No local sidecar: don't pay a failed TCP connect on every turn.
+                Volatile.Write(ref _whisperRetryAfterTicks, Environment.TickCount64 + 15_000);
             }
         });
     }
@@ -134,13 +140,15 @@ internal static class LocalSpeech
         // Windows' built-in recognizer keeps the batch fallback working when no
         // Whisper sidecar is installed. It is less accurate but needs no setup.
         var local = await Task.Run(() => TrySystemSpeech(wav, token), token).ConfigureAwait(false);
-        if (local.Ok) return local;
-
-        return new LocalTranscript { Source = "no-recognizer" };
+        return local;
     }
 
     private static async Task<LocalTranscript> TryWhisperServerAsync(byte[] wav, CancellationToken token)
     {
+        if (Environment.TickCount64 < Volatile.Read(ref _whisperRetryAfterTicks))
+        {
+            return new LocalTranscript { Source = "whisper-local-off" };
+        }
         try
         {
             using var content = new MultipartFormDataContent();
@@ -169,7 +177,8 @@ internal static class LocalSpeech
         }
         catch
         {
-            // No local server: fall through.
+            // No local server: fall through and skip the failed connect for a while.
+            Volatile.Write(ref _whisperRetryAfterTicks, Environment.TickCount64 + 15_000);
             return new LocalTranscript { Source = "whisper-local-off" };
         }
     }
@@ -248,7 +257,14 @@ internal static class LocalSpeech
     {
         var recognizers = SpeechRecognitionEngine.InstalledRecognizers();
         if (recognizers.Count == 0) return null;
-        var info = recognizers.FirstOrDefault(r =>
+        // Prefer the recognizer matching the user's Windows display language,
+        // then en-US, then any English recognizer, then whatever is installed.
+        var ui = System.Globalization.CultureInfo.CurrentUICulture;
+        var culture = System.Globalization.CultureInfo.CurrentCulture;
+        var info = recognizers.FirstOrDefault(r => r.Culture.Name.Equals(ui.Name, StringComparison.OrdinalIgnoreCase))
+                   ?? recognizers.FirstOrDefault(r => r.Culture.Name.Equals(culture.Name, StringComparison.OrdinalIgnoreCase))
+                   ?? recognizers.FirstOrDefault(r => r.Culture.Name.Equals("en-US", StringComparison.OrdinalIgnoreCase))
+                   ?? recognizers.FirstOrDefault(r =>
                        r.Culture.TwoLetterISOLanguageName.Equals("en", StringComparison.OrdinalIgnoreCase))
                    ?? recognizers[0];
         var engine = new SpeechRecognitionEngine(info);
@@ -324,9 +340,12 @@ internal static class LocalSpeech
     /// a cloud transcription round trip. Low-confidence free-form speech falls
     /// back to the single-call audio pipeline when a Gemini key is present.
     /// </summary>
-    public static bool ShouldUseTranscript(LocalTranscript? transcript, bool hasGeminiKey)
+    public static bool ShouldUseTranscript(LocalTranscript? transcript, bool hasGeminiKey, bool preferLocalOnly = false)
     {
         if (transcript == null || !transcript.Ok) return false;
+        // With a non-Gemini vision endpoint there is no cloud transcription /
+        // audio fallback: any usable local transcript is the command.
+        if (preferLocalOnly) return true;
         if (transcript.Source == "whisper-local") return true;
         if (transcript.Confidence >= 0.55) return true;
         // A clear local command ("open notepad", "scroll down", ...) is safe to

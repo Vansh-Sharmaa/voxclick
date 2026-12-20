@@ -30,6 +30,8 @@ public static class SpeechText
     private static readonly Regex Bold = new(@"(\*\*|__)(.*?)\1", RegexOptions.Compiled);
     private static readonly Regex Italic = new(@"(?<![\w*])\*(?!\s)([^*\n]+)\*", RegexOptions.Compiled);
     private static readonly Regex White = new(@"\s+", RegexOptions.Compiled);
+    // A spaced dash is a written separator ("Done - opened"), not something to read out.
+    private static readonly Regex DashSeparator = new(@"(?<=\S)\s+[–—-]\s+(?=\S)", RegexOptions.Compiled);
 
     /// <summary>Plain spoken text: no code fences, links, bullets or emphasis.</summary>
     public static string Clean(string? text)
@@ -47,6 +49,7 @@ public static class SpeechText
             .Replace("|", ", ")
             .Replace("→", " to ")
             .Replace("•", " ");
+        value = DashSeparator.Replace(value, " ");
         return White.Replace(value, " ").Trim();
     }
 

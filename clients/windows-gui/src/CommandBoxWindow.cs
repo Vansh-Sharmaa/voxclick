@@ -864,7 +864,7 @@ public sealed partial class CommandBoxWindow : Window
             StopConfirmTimer();
             _confirmTimerId = confirm.Id;
             _confirmRemaining = confirm.Countdown;
-            var timer = DispatcherQueue.GetForCurrentThread()?.CreateTimer();
+            var timer = Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread()?.CreateTimer();
             if (timer != null)
             {
                 timer.Interval = TimeSpan.FromSeconds(1);
@@ -1347,7 +1347,10 @@ public sealed partial class CommandBoxWindow : Window
                 useWarmMic: !(_state?.HandsFree ?? false) && (_state?.HotMic ?? true),
                 // A follow-up opens right after TTS: no pre-roll, so the
                 // assistant's own last words are not replayed into the mic.
-                usePreRoll: !fromWake && !fromFollowUp);
+                usePreRoll: !fromWake && !fromFollowUp,
+                // Gemini Live STT only when Gemini is the active model endpoint;
+                // 9Router/OpenAI-compatible models use on-device STT instead.
+                allowGeminiLive: (_state?.CurrentModelEndpoint().Protocol ?? ModelProtocol.Gemini) == ModelProtocol.Gemini);
 
             session.PartialTranscript += text => DispatcherQueue.TryEnqueue(() =>
             {
@@ -1446,11 +1449,11 @@ public sealed partial class CommandBoxWindow : Window
             var stopReason = "manual";
             while (!_stopRecordingRequested && Environment.TickCount64 - started < 60000 && session.IsRunning)
             {
-                // Auto end-of-turn: a short trailing silence after speech ends
-                // the turn without a second keypress; if nobody speaks at all
-                // the session gives up after a few seconds. MsSinceSpeech is
-                // refreshed by every VAD speech frame, so the endpoint is tight.
-                if (session.HasSpeech && session.MsSinceSpeech >= StreamingVoiceSession.SilenceAutoStopMs)
+                // Auto end-of-turn: trailing silence after speech ends the turn
+                // without a second keypress; if nobody speaks at all the session
+                // gives up after a few seconds. The threshold adapts to the
+                // partial transcript (finished vs. still-continuing) and room noise.
+                if (session.HasSpeech && session.MsSinceSpeech >= session.EndpointSilenceMs)
                 {
                     stopReason = "silence";
                     break;
@@ -1636,7 +1639,9 @@ public sealed partial class CommandBoxWindow : Window
             });
 
             var apiKey = CredentialManager.Read("GEMINI_API_KEY") ?? Environment.GetEnvironmentVariable("GEMINI_API_KEY");
-            var hasKey = !string.IsNullOrWhiteSpace(apiKey) || (_state?.HasUsableModel() ?? false);
+            var activeEndpoint = _state?.CurrentModelEndpoint();
+            var geminiActive = activeEndpoint == null || activeEndpoint.Protocol == ModelProtocol.Gemini;
+            var hasKey = (geminiActive && !string.IsNullOrWhiteSpace(apiKey)) || (_state?.HasUsableModel() ?? false);
 
             // Local-first: transcribe on this PC in-process (no cloud round trip).
             LocalTranscript local;
@@ -1645,7 +1650,7 @@ public sealed partial class CommandBoxWindow : Window
             trace.Mark("stt");
 
             var transcript = local.Text;
-            var useLocalText = LocalSpeech.ShouldUseTranscript(local, hasKey);
+            var useLocalText = LocalSpeech.ShouldUseTranscript(local, hasKey, preferLocalOnly: !geminiActive);
 
             if (useLocalText)
             {

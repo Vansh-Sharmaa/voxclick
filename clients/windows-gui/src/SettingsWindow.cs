@@ -366,7 +366,6 @@ public sealed partial class SettingsWindow : Window
             "PrivacySettings" => new PrivacySettingsPage(),
             "ShortcutsSettings" => new ShortcutsSettingsPage(),
             "PersonalCommandsSettings" => new PersonalCommandsSettingsPage(_state.PersonalCommands),
-            "PhoneSettings" => new PhoneSettingsPage(_state),
             "AdvancedSettings" => new AdvancedSettingsPage(),
             _ => null
         };
@@ -752,15 +751,13 @@ public sealed partial class PhoneSettingsPage : Page
         // The phone hub address comes from the brain; keep it in sync
         // with Settings > Phone but normally it just follows the brain URL.
         var hubUrl = UiKit.TextInput(
-            "Brain WebSocket URL",
-            _state?.BrainUrl ?? "",
-            hint: "e.g. ws://127.0.0.1:8765/v1/session");
+            "e.g. ws://127.0.0.1:8765/v1/session",
+            _state?.BrainUrl ?? "");
 
         // The phone pair URL was generated at pairing time; just show it.
         var pairUrl = UiKit.TextInput(
-            "Phone pair URL (generated at pairing)",
-            "",
-            hint: "Displays the URL the Android app should open; read-only");
+            "Displays the URL the Android app should open; read-only",
+            "");
 
         var sensitiveSwitch = new ToggleSwitch
         {
@@ -776,15 +773,14 @@ public sealed partial class PhoneSettingsPage : Page
             if (_state != null)
             {
                 _state.PhoneSensitiveConfirmations = sensitiveSwitch.IsOn;
-                OnPropertyChanged(nameof(PhoneSensitiveConfirmations));
             }
         };
 
         var phoneSection = SettingsUi.Page(
             "Phone",
             "Configure the Android companion bridge. The hub is reachable on the LAN"
-            " only when the brain is started with --phone-port N; otherwise it is"
-            " loopback-only, reachable only from this machine.",
+            + " only when the brain is started with --phone-port N; otherwise it is"
+            + " loopback-only, reachable only from this machine.",
             SettingsUi.Row("Brain WebSocket URL", "", hubUrl, AppIconKind.Globe),
             SettingsUi.Row("Pair URL", "", pairUrl, AppIconKind.Globe),
             SettingsUi.Row("Confirm sensitive actions", null, sensitiveSwitch, AppIconKind.Check),
@@ -792,8 +788,8 @@ public sealed partial class PhoneSettingsPage : Page
             SettingsUi.Card(
                 "Pair",
                 "Open the VoxClick Android app, choose Pair, and scan the QR code or"
-                " type the pair URL above. The QR code is in the menu (Settings > Phone)"
-                " or printed by the CLI: `freefall phone pair --json`.",
+                + " type the pair URL above. The QR code is in the menu (Settings > Phone)"
+                + " or printed by the CLI: `freefall phone pair --json`.",
                 SettingsUi.SmallButton("Pair another phone", null, AppIconKind.Plus, primary: false),
                 SettingsUi.SmallButton("Rotate token", null, AppIconKind.ArrowRight, primary: false)));
 
@@ -1033,14 +1029,25 @@ public sealed partial class PreferencesSettingsPage : Page
         var preferencesState = App.Current.GetService<AppState>();
 
         // Startup
+        // The registry entry is the truth: read it, and write it when toggled.
         var startAtLoginToggle = new ToggleSwitch
         {
             OnContent = "On",
             OffContent = "Off",
-            IsOn = settings.GetBool("AutoStartBrain", false),
+            IsOn = preferencesState?.StartAtLogin ?? StartupRegistration.IsEnabled(),
         };
         startAtLoginToggle.Foreground = UiKit.Brush("AppTextPrimaryBrush");
-        startAtLoginToggle.Toggled += (s, e) => settings.Set("AutoStartBrain", startAtLoginToggle.IsOn.ToString());
+        startAtLoginToggle.Toggled += (s, e) =>
+        {
+            if (preferencesState != null)
+            {
+                preferencesState.StartAtLogin = startAtLoginToggle.IsOn;
+                if (startAtLoginToggle.IsOn != preferencesState.StartAtLogin)
+                {
+                    startAtLoginToggle.IsOn = preferencesState.StartAtLogin;  // Windows refused
+                }
+            }
+        };
 
         // Updates
         var updateToggle = new ToggleSwitch
@@ -2027,7 +2034,7 @@ public sealed partial class GeneralSettingsPage : Page
         var startupSection = SettingsUi.Card(
             "Startup",
             null,
-            CreateToggleSetting("Launch at login", "AutoStartBrain", null),
+            CreateToggleSetting("Start VoxClick at login", "StartAtLogin", null),
             SettingsUi.Divider(),
             CreateToggleSetting("Check for updates daily", "UpdateDaily", null));
 
