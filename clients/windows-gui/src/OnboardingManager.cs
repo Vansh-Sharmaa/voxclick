@@ -1,8 +1,8 @@
 using System;
 using Microsoft.UI.Dispatching;
-using Freefall.Windows.UI;
+using VoxClick.Windows.UI;
 
-namespace Freefall.Windows;
+namespace VoxClick.Windows;
 
 public sealed class OnboardingManager
 {

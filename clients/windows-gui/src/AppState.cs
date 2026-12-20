@@ -14,7 +14,7 @@ using Microsoft.UI.Dispatching;
 using Windows.Media.Playback;
 using Windows.Media.SpeechSynthesis;
 
-namespace Freefall.Windows;
+namespace VoxClick.Windows;
 
 public enum InputMode
 {
@@ -108,7 +108,7 @@ public sealed class AppState : INotifyPropertyChanged
     private bool _showBuddy = true;
     private bool _followCursor = true;
     private double _speed = 0.5;
-    private bool _letModelSeeFreefall = true;
+    private bool _letModelSeeVoxClick = true;
     private bool _drawingOn = true;
     private bool _drawingsVisible = true;
     private string _captureMode = "default";
@@ -412,7 +412,7 @@ public sealed class AppState : INotifyPropertyChanged
                 var app = Microsoft.UI.Xaml.Application.Current as App;
                 var win = app?.GetOrCreateWindow(
                     "commandBox",
-                    () => new Freefall.Windows.UI.CommandBoxWindow(this)) as Freefall.Windows.UI.CommandBoxWindow;
+                    () => new VoxClick.Windows.UI.CommandBoxWindow(this)) as VoxClick.Windows.UI.CommandBoxWindow;
                 if (win == null || win.IsRecording) return;
                 StartupLog.Note("wake", $"detected '{phrase}'");
                 // The wake word is a barge-in: cut any reply that is still
@@ -533,10 +533,10 @@ public sealed class AppState : INotifyPropertyChanged
         set { if (SetProperty(ref _speed, value)) _settingsManager.Set("speed", value); }
     }
 
-    public bool LetModelSeeFreefall
+    public bool LetModelSeeVoxClick
     {
-        get => _letModelSeeFreefall;
-        set { if (SetProperty(ref _letModelSeeFreefall, value)) { _settingsManager.Set("letModelSeeFreefall", value); CaptureChanged(); } }
+        get => _letModelSeeVoxClick;
+        set { if (SetProperty(ref _letModelSeeVoxClick, value)) { _settingsManager.Set("letModelSeeVoxClick", value); CaptureChanged(); } }
     }
 
     public bool DrawingOn
@@ -1315,7 +1315,7 @@ public sealed class AppState : INotifyPropertyChanged
                 if (_brainSettingsDirty && !managed)
                 {
                     BrainNote = "Another brain is already running on " + BrainUrl + ". Your new settings apply after it stops.";
-                    RaiseNotice("Settings saved, restart needed", "A brain that Freefall did not start is already running. Stop it and restart Freefall.");
+                    RaiseNotice("Settings saved, restart needed", "A brain that VoxClick did not start is already running. Stop it and restart VoxClick.");
                 }
             }
             catch (Exception ex)
@@ -2946,6 +2946,9 @@ public sealed class AppState : INotifyPropertyChanged
             id = e.Id,
             name = e.Name,
             role = e.Role,
+            checked = e.Checked,
+            selected = e.Selected,
+            expanded = e.Expanded,
             x = e.X,
             y = e.Y,
             w = e.Width,
@@ -4709,7 +4712,7 @@ public sealed class AppState : INotifyPropertyChanged
         _dispatcher.TryEnqueue(() => _overlay?.ShowClickIndicator(cx, cy));
         await Task.Delay(slower ? 140 : 16, token);
         _dispatcher.TryEnqueue(() =>
-            _overlay?.DrawCircle(cx, cy, 18, Freefall.Windows.UI.UiKit.Color("AppAccentBrush"), 3));
+            _overlay?.DrawCircle(cx, cy, 18, VoxClick.Windows.UI.UiKit.Color("AppAccentBrush"), 3));
         var clicked = NativeInput.Click(cx, cy);
         if (!clicked)
         {
@@ -5184,7 +5187,7 @@ public sealed class AppState : INotifyPropertyChanged
                     var app = Microsoft.UI.Xaml.Application.Current as App;
                     var win = app?.GetOrCreateWindow(
                         "commandBox",
-                        () => new Freefall.Windows.UI.CommandBoxWindow(this)) as Freefall.Windows.UI.CommandBoxWindow;
+                        () => new VoxClick.Windows.UI.CommandBoxWindow(this)) as VoxClick.Windows.UI.CommandBoxWindow;
                     if (win != null && !win.IsRecording) win.StartLocalVoice(fromFollowUp: true);
                 }
                 catch (Exception ex)
@@ -5277,7 +5280,7 @@ public sealed class AppState : INotifyPropertyChanged
     public bool IsSpeaking => _speech?.IsSpeaking == true || _kokoro?.IsSpeaking == true
         || _azure?.IsSpeaking == true || _voice?.IsPlaying == true;
 
-    /// <summary>Silences Freefall at once: the talk key, a stop, a takeover.</summary>
+    /// <summary>Silences VoxClick at once: the talk key, a stop, a takeover.</summary>
     public void StopSpeaking()
     {
         _speech?.Stop();
@@ -5622,7 +5625,7 @@ public sealed class AppState : INotifyPropertyChanged
         {
             _liveKokoroVoice = false;
             _mic.Stop();
-            RaiseNotice("Live is unavailable", "Freefall is not connected to the engine.");
+            RaiseNotice("Live is unavailable", "VoxClick is not connected to the engine.");
             return;
         }
 
@@ -6176,7 +6179,7 @@ public sealed class AppState : INotifyPropertyChanged
             return;
         }
 
-        var color = ParseColor(JsonString(data, "color")) ?? Freefall.Windows.UI.UiKit.Color("AppAccentBrush");
+        var color = ParseColor(JsonString(data, "color")) ?? VoxClick.Windows.UI.UiKit.Color("AppAccentBrush");
 
         switch (shape)
         {

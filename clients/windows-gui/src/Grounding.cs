@@ -1,7 +1,7 @@
 using System;
 using System.Text.Json;
 
-namespace Freefall.Windows;
+namespace VoxClick.Windows;
 
 /// <summary>A grounded point (and optional bounding box) in physical screen pixels.</summary>
 public sealed class GroundingResult

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">VoxClick</string>
+    <string name="choose_app">Choose App</string>
+    <string name="no_paired_token">No paired phone token found. Pair from the PC brain first.</string>
+</resources>

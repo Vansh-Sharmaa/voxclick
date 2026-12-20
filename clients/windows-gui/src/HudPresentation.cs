@@ -2,7 +2,7 @@ using System;
 using System.Globalization;
 using System.Text;
 
-namespace Freefall.Windows;
+namespace VoxClick.Windows;
 
 public enum HudState
 {

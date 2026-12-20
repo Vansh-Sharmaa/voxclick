@@ -202,6 +202,12 @@ pub struct AxNode {
     pub id: Option<String>,
     pub value: Option<String>,
     pub enabled: bool,
+    /// Toggle state (checkbox, switch); None when the control has no such state.
+    pub checked: Option<bool>,
+    /// SelectionItem state (tab, radio, row); None when not a selectable item.
+    pub selected: Option<bool>,
+    /// ExpandCollapse state (menuitem, tree item); None when not expandable.
+    pub expanded: Option<bool>,
     /// Password or other protected text: never listed, nor anything under it.
     pub secure: bool,
     pub owner: Option<TargetBinding>,
@@ -260,6 +266,9 @@ pub fn element_table(roots: &[AxNode], binding: TargetBinding, frame: [u32; 2]) 
             id: n.id.clone(),
             value: n.value.clone(),
             enabled: (!n.enabled).then_some(false),
+            checked: n.checked,
+            selected: n.selected,
+            expanded: n.expanded,
             x: n.rect[0],
             y: n.rect[1],
             w: n.rect[2],
@@ -433,6 +442,24 @@ mod tests {
         let many: Vec<AxNode> = (0..200).map(|i| node("button", "b", APP, [i, 0, 1, 1])).collect();
         let (table, truncated) = element_table(&many, APP, [400, 300]);
         assert_eq!((table.len(), truncated), (MAX_ELEMENTS, true));
+    }
+
+    #[test]
+    fn workflow_state_reaches_the_element_table() {
+        let mut root = node("group", "form", APP, [0, 0, 400, 300]);
+        let mut check = node("checkbox", "Send", APP, [10, 10, 60, 20]);
+        check.checked = Some(true);
+        let mut tab = node("tab", "Page 1", APP, [10, 40, 60, 20]);
+        tab.selected = Some(true);
+        let mut menu = node("menuitem", "File", APP, [10, 70, 60, 20]);
+        menu.expanded = Some(false);
+        root.children = vec![check, tab, menu];
+        let (table, _) = element_table(&[root], APP, [400, 300]);
+        assert_eq!(table[0].checked, Some(true));
+        assert_eq!(table[0].selected, None, "a checkbox is not selected");
+        assert_eq!(table[1].selected, Some(true));
+        assert_eq!(table[1].checked, None, "a tab has no checked state");
+        assert_eq!(table[2].expanded, Some(false));
     }
 
     #[test]

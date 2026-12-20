@@ -4,7 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Text.Json;
 
-namespace Freefall.Windows;
+namespace VoxClick.Windows;
 
 public sealed class MemoryStore
 {

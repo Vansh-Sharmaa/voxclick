@@ -3,7 +3,7 @@ using global::Windows.Graphics;
 using System;
 using System.Runtime.InteropServices;
 
-namespace Freefall.Windows;
+namespace VoxClick.Windows;
 
 // WinUI 3's Window has no Width/Height/Show/Hide of its own; size and visibility
 // live on AppWindow.

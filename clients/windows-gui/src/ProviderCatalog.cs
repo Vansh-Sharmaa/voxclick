@@ -4,7 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Text.Json;
 
-namespace Freefall.Windows;
+namespace VoxClick.Windows;
 
 /// <summary>
 /// The one provider table: <c>src/freefall/providers.json</c>, shared with the
@@ -80,10 +80,10 @@ public static class ProviderCatalog
         var baseDir = AppContext.BaseDirectory;
         yield return Path.Combine(baseDir, "providers.json");
         var home = Environment.GetEnvironmentVariable("FREEFALL_HOME");
-        if (!string.IsNullOrWhiteSpace(home)) yield return Path.Combine(home, "src", "freefall", "providers.json");
+        if (!string.IsNullOrWhiteSpace(home)) yield return Path.Combine(home, "src", "voxclick", "providers.json");
         var dir = new DirectoryInfo(baseDir);
         for (var i = 0; i < 10 && dir != null; i++, dir = dir.Parent)
-            yield return Path.Combine(dir.FullName, "src", "freefall", "providers.json");
+            yield return Path.Combine(dir.FullName, "src", "voxclick", "providers.json");
     }
 
     private static Snapshot Load()

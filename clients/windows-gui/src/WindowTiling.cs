@@ -1,6 +1,6 @@
 using System;
 
-namespace Freefall.Windows;
+namespace VoxClick.Windows;
 
 /// <summary>
 /// Fast native Win32 window tiling (halves, quarters, multi-window grid,

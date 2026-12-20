@@ -7,7 +7,7 @@ using System.Runtime.InteropServices;
 using System.Threading;
 using Microsoft.Win32;
 
-namespace Freefall.Windows;
+namespace VoxClick.Windows;
 
 public enum BrowserSelectionSource
 {

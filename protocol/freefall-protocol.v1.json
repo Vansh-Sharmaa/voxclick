@@ -1747,6 +1747,18 @@
         "enabled": {
           "type": "boolean"
         },
+        "checked": {
+          "type": "boolean",
+          "description": "Toggle state of a checkbox or switch; omitted when the control has none."
+        },
+        "selected": {
+          "type": "boolean",
+          "description": "Selection state of a tab, radio or row; omitted when not selectable."
+        },
+        "expanded": {
+          "type": "boolean",
+          "description": "Expand/collapse state of a menu item or tree item; omitted when not expandable."
+        },
         "help": {
           "type": "string",
           "description": "AX help text (tooltip)."

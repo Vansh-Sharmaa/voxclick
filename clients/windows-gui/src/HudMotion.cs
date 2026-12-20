@@ -1,6 +1,6 @@
 using System;
 
-namespace Freefall.Windows;
+namespace VoxClick.Windows;
 
 /// <summary>
 /// Pure easing and interpolation math for the floating HUD (status pill and

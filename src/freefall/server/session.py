@@ -53,6 +53,16 @@ from .dispatch import DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, 
 from . import routines
 
 HEADER = struct.Struct(">BdI")
+# A tail that starts with a typing or browsing verb belongs to the browser
+# task in front of it ("open Safari and search for kites" is one planner job).
+_GREEDY_REMAINDER = re.compile(
+    r"^(?:search|look\s+up|find|type|fill|enter|navigate|go\s+to|browse|play)\b", re.I
+)
+
+
+def greedy_remainder(remainder: str) -> bool:
+    """True when a mixed sentence's tail is a verb the prefix cannot own."""
+    return bool(remainder and _GREEDY_REMAINDER.match(remainder))
 ACTION_TIMES_KEPT = 200
 MODES = {"dry-run", "background", "drive", "guide"}
 GUIDE_HISTORY = 6  # earlier question/answer pairs a Guide follow-up sees
@@ -1878,7 +1888,7 @@ class Session:
             remainder = remainder.strip()
             # "open Safari and search for kites" is one browser task for the
             # planner, not an instant open plus a second request.
-            if remainder and re.match(r"^(?:search|look\s+up|find|type|fill|enter|navigate|go\s+to|browse|play)\b", remainder, re.I):
+            if greedy_remainder(remainder):
                 return None, ""
             if matched and remainder:
                 return matched, remainder
@@ -2153,31 +2163,31 @@ class Session:
         as planner lines; no model is called (src/freefall/workflows.py)."""
         b = None
         status = "stopped"
+        result = None
         try:
             async with asyncio.timeout(self.cfg.max_seconds):
                 await self.fresh()
                 b = self.brain(decider=decider, model=NoModel())
                 await self.publish_tasks()
-                await b.raw(lines)
+                result = await b.run_lines(lines, title=f"workflow:{name}")
             failed = [m for m in b.timings if m.extra.get("error") or m.extra.get("verdict") == "deny"]
             self.tasks.note(f"workflow {name}: " + ("; ".join(b.confirmed) or "nothing ran"), t.id)
-            if failed or len(b.timings) < len(lines):
+            if result and result.status == "done" and not failed:
+                status = "done"
+            else:
                 self.stopped.add(t.id)
                 why = (
-                    failed[0].extra.get("error")
-                    if failed and failed[0].extra.get("error")
-                    else (
-                        "guide_mode"
-                        if failed and b.cfg.guide
-                        else "blocked by the safety gate"
-                        if failed
-                        else "stopped"
-                    )
+                    (result.error if result else "")
+                    or (failed[0].extra.get("error") if failed else "")
+                    or "stopped"
                 )
-                why = self.INSTANT_ERRORS.get(why.split(":")[0], why)
-                await self.emit("error", code="workflow", message=f"Workflow “{name}” did not finish: {why}"[:300])
-            else:
-                status = "done"
+                why = self.INSTANT_ERRORS.get(str(why).split(":")[0], why)
+                if result and result.status == "timeout":
+                    status = "timeout"
+                    self.tasks.note("Task exceeded its time limit", t.id)
+                    await self.emit("error", code="timeout", message="Task exceeded its time limit")
+                else:
+                    await self.emit("error", code="workflow", message=f"Workflow “{name}” did not finish: {why}"[:300])
         except TimeoutError:
             status = "timeout"
             self.stopped.add(t.id)

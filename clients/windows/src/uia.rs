@@ -63,8 +63,11 @@ pub mod property {
     pub const AUTOMATION_ID: i32 = 30011;
     pub const HELP_TEXT: i32 = 30013;
     pub const IS_PASSWORD: i32 = 30019;
+    pub const EXPAND_COLLAPSE_STATE: i32 = 30070;
+    pub const SELECTION_ITEM_IS_SELECTED: i32 = 30079;
+    pub const TOGGLE_STATE: i32 = 30086;
 
-    pub const CACHED: [i32; 8] = [
+    pub const CACHED: [i32; 11] = [
         BOUNDING_RECTANGLE,
         PROCESS_ID,
         CONTROL_TYPE,
@@ -73,7 +76,22 @@ pub mod property {
         AUTOMATION_ID,
         HELP_TEXT,
         IS_PASSWORD,
+        TOGGLE_STATE,
+        SELECTION_ITEM_IS_SELECTED,
+        EXPAND_COLLAPSE_STATE,
     ];
+}
+
+/// Which state properties this control type can report (OpenSky's condition
+/// table, workflows.js:31-38): state on a control that cannot have it is
+/// unknown, never false.
+pub fn tracks(control_type: i32) -> (bool, bool, bool) {
+    use control::*;
+    (
+        matches!(control_type, CHECK_BOX),                 // checked
+        matches!(control_type, RADIO_BUTTON | TAB_ITEM),   // selected
+        matches!(control_type, MENU_ITEM | TREE_ITEM),     // expanded
+    )
 }
 
 /// Longest field value put in an element table.
@@ -115,6 +133,12 @@ pub struct UiaElement {
     pub help_text: String,
     /// ValuePattern.Value; never read for password fields.
     pub value: Option<String>,
+    /// TogglePattern state; None when the control does not support it.
+    pub checked: Option<bool>,
+    /// SelectionItemPattern.IsSelected; None when not a selectable item.
+    pub selected: Option<bool>,
+    /// ExpandCollapsePattern state; None when not expandable.
+    pub expanded: Option<bool>,
     pub is_enabled: bool,
     /// UIA_IsPasswordPropertyId.
     pub is_password: bool,
@@ -140,6 +164,9 @@ pub fn to_ax(e: &UiaElement, start_time: &dyn Fn(u32) -> Option<u64>) -> AxNode 
         id: non_empty(&e.automation_id),
         value: if e.is_password { None } else { e.value.clone() },
         enabled: e.is_enabled,
+        checked: e.checked,
+        selected: e.selected,
+        expanded: e.expanded,
         secure: e.is_password,
         owner: start_time(e.process_id).map(|start_time| TargetBinding {
             pid: e.process_id,
@@ -291,6 +318,35 @@ mod tests {
         // Document is a whole web page or document.
         assert_eq!(role(control::DOCUMENT), "document");
         assert_eq!(role(control::EDIT), "field");
+    }
+
+    #[test]
+    fn tracks_states_only_on_controls_that_have_them() {
+        assert_eq!(tracks(control::CHECK_BOX), (true, false, false));
+        assert_eq!(tracks(control::RADIO_BUTTON), (false, true, false));
+        assert_eq!(tracks(control::TAB_ITEM), (false, true, false));
+        assert_eq!(tracks(control::MENU_ITEM), (false, false, true));
+        assert_eq!(tracks(control::TREE_ITEM), (false, false, true));
+        assert_eq!(tracks(control::BUTTON), (false, false, false));
+    }
+
+    #[test]
+    fn state_fields_forward_to_the_ax_node() {
+        let el = UiaElement {
+            control_type: control::CHECK_BOX,
+            name: "Send".into(),
+            checked: Some(true),
+            selected: None,
+            expanded: None,
+            is_enabled: true,
+            process_id: 10,
+            rect: [0, 0, 40, 20],
+            ..Default::default()
+        };
+        let node = to_ax(&el, &|_pid| Some(1));
+        assert_eq!(node.checked, Some(true));
+        assert_eq!(node.selected, None);
+        assert_eq!(node.expanded, None);
     }
 
     #[test]

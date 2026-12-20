@@ -4,7 +4,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 
-namespace Freefall.Windows.UI;
+namespace VoxClick.Windows.UI;
 
 public sealed partial class OnboardingWindow : Window
 {
@@ -14,7 +14,7 @@ public sealed partial class OnboardingWindow : Window
     private readonly AppState _state;
     private Frame _frame = null!;
     private int _currentStep = 0;
-    private readonly string[] _steps = { "Welcome", "Permissions", "Models", "Voice", "Shortcuts", "Disclosure", "Done" };
+    private readonly string[] _steps = { "welcome", "permissions", "models", "voice", "shortcuts", "disclosure", "done" };
 
     private Button _backButton = null!;
     private Button _nextButton = null!;
@@ -102,7 +102,7 @@ public sealed partial class OnboardingWindow : Window
         _backButton = UiKit.SecondaryButton("Back", () => GoBack());
         _backButton.IsEnabled = false;
 
-        _stepLabel = UiKit.Text("Step 1 of 7", UiTextStyle.Caption);
+        _stepLabel = UiKit.Text(Loc.Get("onboarding.welcome"), UiTextStyle.Caption);
         _stepLabel.HorizontalAlignment = HorizontalAlignment.Center;
         _stepLabel.VerticalAlignment = VerticalAlignment.Center;
 

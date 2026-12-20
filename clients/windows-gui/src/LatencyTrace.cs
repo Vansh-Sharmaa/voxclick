@@ -4,7 +4,7 @@ using System.Diagnostics;
 using System.Text;
 using System.Threading;
 
-namespace Freefall.Windows;
+namespace VoxClick.Windows;
 
 /// <summary>
 /// Lightweight per-request latency trace. <see cref="Mark"/> records the time

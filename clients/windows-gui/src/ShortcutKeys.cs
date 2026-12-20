@@ -2,7 +2,7 @@ using System;
 using System.Linq;
 using Windows.System;
 
-namespace Freefall.Windows;
+namespace VoxClick.Windows;
 
 /// <summary>
 /// Turns a key press into the "Ctrl+Shift+Space" form that CompanionSettings

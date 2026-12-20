@@ -5,7 +5,7 @@ using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace Freefall.Windows;
+namespace VoxClick.Windows;
 
 /// <summary>Pure window-title readiness rules shared by the foreground watcher and tests.</summary>
 public static class WindowReadinessPolicy

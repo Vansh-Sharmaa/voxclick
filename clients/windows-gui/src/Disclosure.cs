@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 
-namespace Freefall.Windows;
+namespace VoxClick.Windows;
 
 public static class Disclosure
 {
@@ -52,7 +52,7 @@ public static class Disclosure
     public static string FirstRun(string[] recipients, bool voiceLocal, bool memoryOn)
     {
         var sb = new StringBuilder();
-        sb.AppendLine("Freefall sends your screen, your voice and the text of the app you are using to:");
+        sb.AppendLine("VoxClick sends your screen, your voice and the text of the app you are using to:");
         sb.AppendLine();
         
         foreach (var r in recipients)

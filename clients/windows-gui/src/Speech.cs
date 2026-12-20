@@ -4,7 +4,7 @@ using System.Threading.Tasks;
 using global::Windows.Media.Playback;
 using global::Windows.Media.SpeechSynthesis;
 
-namespace Freefall.Windows;
+namespace VoxClick.Windows;
 
 /// <summary>
 /// Spoken replies on this PC: every say line is spoken as it arrives, in order.

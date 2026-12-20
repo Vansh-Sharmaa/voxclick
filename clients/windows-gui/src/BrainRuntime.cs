@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 
-namespace Freefall.Windows;
+namespace VoxClick.Windows;
 
 /// <summary>
 /// How to start a brain: the Python that runs it and, for a source checkout,
@@ -17,7 +17,7 @@ public sealed record BrainRuntimeInfo(string Python, string? ModuleRoot)
 
     public string Arguments(string host, int port, string providerSpec, IEnumerable<string>? extra = null)
     {
-        var line = $"-B -m freefall.cli serve --host {host} --port {port} --provider \"{providerSpec}\"";
+        var line = $"-B -m voxclick.cli serve --host {host} --port {port} --provider \"{providerSpec}\"";
         if (extra != null)
         {
             foreach (var arg in extra)
@@ -39,8 +39,8 @@ public sealed record BrainRuntimeInfo(string Python, string? ModuleRoot)
 /// </summary>
 public static class BrainRuntime
 {
-    public const string PythonVariable = "FREEFALL_PYTHON";
-    public const string HomeVariable = "FREEFALL_HOME";
+    public const string PythonVariable = "VOXCLICK_PYTHON";
+    public const string HomeVariable = "VOXCLICK_HOME";
 
     private static readonly string[] PathCandidates =
     {
@@ -121,7 +121,7 @@ public static class BrainRuntime
         return null;
     }
 
-    /// <summary>The checkout that holds src/freefall, looking upwards from a directory.</summary>
+    /// <summary>The checkout that holds src/voxclick, looking upwards from a directory.</summary>
     public static string? FindSourceRoot(string start)
     {
         if (string.IsNullOrWhiteSpace(start))
@@ -144,22 +144,22 @@ public static class BrainRuntime
     }
 
     public static bool IsSourceRoot(string directory) =>
-        File.Exists(Path.Combine(directory, "src", "freefall", "__init__.py"));
+        File.Exists(Path.Combine(directory, "src", "voxclick", "__init__.py"));
 
     private static string? SourceRoot(string? home) =>
         !string.IsNullOrWhiteSpace(home) && IsSourceRoot(home) ? Path.GetFullPath(home) : null;
 
-    /// <summary>The PYTHONPATH that makes `import freefall` work from a checkout:
+    /// <summary>The PYTHONPATH that makes `import voxclick` work from a checkout:
     /// a source checkout keeps the package in src/, a bundled brain does not.</summary>
     public static string PythonPathFor(string moduleRoot)
     {
         var src = Path.Combine(moduleRoot, "src");
-        return File.Exists(Path.Combine(src, "freefall", "__init__.py")) ? src : moduleRoot;
+        return File.Exists(Path.Combine(src, "voxclick", "__init__.py")) ? src : moduleRoot;
     }
 
     public static string NotFoundMessage() =>
-        "Freefall could not find a Python that can run the brain. Install Python 3.11 or newer with the "
-        + "brain's dependencies, or set FREEFALL_PYTHON to a python.exe that can import freefall "
+        "VoxClick could not find a Python that can run the brain. Install Python 3.11 or newer with the "
+        + "brain's dependencies, or set VOXCLICK_PYTHON to a python.exe that can import voxclick "
         + $"(and {HomeVariable} to a checkout when running from source).";
 
     /// <summary>
@@ -171,7 +171,7 @@ public static class BrainRuntime
     public static bool Usable(string python, string? moduleRoot)
     {
         const string code =
-            "import sys; sys.exit(1) if sys.version_info < (3, 11) else None; import freefall.server";
+            "import sys; sys.exit(1) if sys.version_info < (3, 11) else None; import voxclick.server";
 
         try
         {

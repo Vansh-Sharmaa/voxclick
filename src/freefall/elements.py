@@ -170,6 +170,13 @@ def parse_table(data: dict) -> ElementTable:
                 el[k] = v
         if e.get("enabled") is False:
             el["enabled"] = False
+        # Optional state flags (forward-compatible; clients may omit them).
+        for k in ("checked", "selected", "expanded", "focused"):
+            v = e.get(k)
+            if isinstance(v, bool):
+                el[k] = v
+            elif isinstance(v, str) and v.lower() in {"true", "false", "1", "0", "mixed"}:
+                el[k] = v.lower() in {"true", "1"}
         out[n] = el
         if len(out) >= MAX_ELEMENTS:
             break

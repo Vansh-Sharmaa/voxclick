@@ -5,7 +5,7 @@ using System.Linq;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
-namespace Freefall.Windows;
+namespace VoxClick.Windows;
 
 /// <summary>One persisted run and the steps it executed, for the trace view.</summary>
 public sealed class RunTrace

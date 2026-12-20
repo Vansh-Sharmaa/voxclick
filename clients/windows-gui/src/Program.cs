@@ -1,5 +1,5 @@
-using Freefall.Windows;
-using Freefall.Windows.UI;
+using VoxClick.Windows;
+using VoxClick.Windows.UI;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.UI.Dispatching;
@@ -10,7 +10,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace Freefall.Windows;
+namespace VoxClick.Windows;
 
 internal sealed class Program
 {
@@ -31,7 +31,7 @@ internal sealed class Program
         }
 
         // Ensure single instance
-        using var mutex = new System.Threading.Mutex(true, "Global\\Freefall-SingleInstance", out bool createdNew);
+        using var mutex = new System.Threading.Mutex(true, "Global\\VoxClick-SingleInstance", out bool createdNew);
         if (!createdNew)
         {
             // Another instance is running - bring it to foreground
@@ -74,7 +74,7 @@ internal sealed class Program
                     modelUsable = endpoint.Usable,
                     unusableReason = endpoint.UnusableReason,
                     voiceStt = endpoint.Protocol == ModelProtocol.Gemini ? "gemini-live (when key set)" : "on-device (local)",
-                    localAppData = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Freefall")
+                    localAppData = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "VoxClick")
                 };
                 Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(info, new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
                 return 0;
@@ -127,6 +127,12 @@ internal sealed class Program
 
                     step = "app";
                     StartupLog.Write(step);
+                    // The UI speaks the reply language when one is chosen, else
+                    // the OS language; a missing map stays English.
+                    var replyLanguage = host.Services.GetRequiredService<SettingsManager>().Get("replyLanguage", "");
+                    Loc.Use(string.IsNullOrWhiteSpace(replyLanguage)
+                        ? System.Globalization.CultureInfo.CurrentUICulture.Name
+                        : replyLanguage);
                     var app = new App();
                     app.Initialize(host.Services);
 
@@ -205,7 +211,7 @@ internal sealed class Program
     private static void BringExistingInstanceToForeground()
     {
         // Find existing Freefall window and activate it
-        var processes = Process.GetProcessesByName("Freefall");
+        var processes = Process.GetProcessesByName("VoxClick");
         foreach (var proc in processes)
         {
             if (proc.Id != Process.GetCurrentProcess().Id)
@@ -230,7 +236,7 @@ internal sealed class Program
 
     private static void PrintHelp()
     {
-        Console.WriteLine("Freefall for Windows - Voice and screen agent");
+        Console.WriteLine("VoxClick for Windows - Voice and screen agent");
         Console.WriteLine();
         Console.WriteLine("Usage: Freefall [options]");
         Console.WriteLine();

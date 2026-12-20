@@ -7,7 +7,7 @@ using System.Text.RegularExpressions;
 using Microsoft.UI.Windowing;
 using Windows.Graphics;
 
-namespace Freefall.Windows;
+namespace VoxClick.Windows;
 
 public enum WindowSlot
 {

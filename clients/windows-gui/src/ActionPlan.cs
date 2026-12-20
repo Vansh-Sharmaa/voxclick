@@ -2,7 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 
-namespace Freefall.Windows;
+namespace VoxClick.Windows;
 
 /// <summary>One typed action in a voice plan (local route or streamed model plan).</summary>
 public sealed class PlanStep

@@ -4,7 +4,7 @@ using System.Linq;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 
-namespace Freefall.Windows.UI;
+namespace VoxClick.Windows.UI;
 
 /// <summary>
 /// Settings page for personal voice commands: bind spoken phrases to a
@@ -42,8 +42,8 @@ public sealed class PersonalCommandsSettingsPage : Page
 
         _status = UiKit.Text("", UiTextStyle.Caption, wrap: true);
 
-        var saveButton = UiKit.PrimaryButton("Save command", () => SaveCommand());
-        var clearButton = UiKit.SecondaryButton("New / Clear", () => ClearEditor());
+        var saveButton = UiKit.PrimaryButton(Loc.Get("personalcommands.save"), () => SaveCommand());
+        var clearButton = UiKit.SecondaryButton(Loc.Get("personalcommands.clear"), () => ClearEditor());
 
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = UiTokens.Space2 };
         buttons.Children.Add(saveButton);

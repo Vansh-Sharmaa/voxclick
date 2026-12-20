@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  Build the Freefall Windows GUI application.
+  Build the VoxClick Windows GUI application.
 
 .DESCRIPTION
   Builds the WinUI 3 desktop application for Windows x64.

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 from freefall import instant
 from freefall.providers.local import LocalProvider
 
@@ -111,6 +113,58 @@ def test_open_then_type_is_still_a_safe_chain():
     assert intents is not None
     assert [i.kind for i in intents] == ["open", "type"]
     assert instant.plan_chain(intents, 1280, 720) == ['open "Brave"', 'type "hello"']
+
+
+# S1-3: the session's own routing of a mixed sentence ----------------------
+
+def _session(tmp_path):
+    from freefall.config import Config
+    from freefall.server.session import Session
+
+    return Session(Config(provider="fake", decider="fake", data_dir=str(tmp_path)))
+
+
+def test_a_mixed_sentence_runs_its_prefix_and_keeps_only_the_tail(tmp_path):
+    s = _session(tmp_path)
+    try:
+        intents, remainder = s.match_instant("open Brave and summarize my screen")
+        assert [i.kind for i in intents] == ["open"] and remainder == "summarize my screen"
+    finally:
+        asyncio.run(s.close())
+
+
+def test_a_search_tail_stays_one_planner_task(tmp_path):
+    # Not "open Safari" then a second request: the tail is the browser task.
+    s = _session(tmp_path)
+    try:
+        assert s.match_instant("open Safari and search for kites") == (None, "")
+        assert s.match_instant("open Safari and play Despacito") == (None, "")
+        # An instant tail is a real chain, not a planner remainder.
+        assert [i.kind for i in s.match_instant("open Safari and type hello")[0]] == ["open", "type"]
+    finally:
+        asyncio.run(s.close())
+
+
+def test_the_planner_is_handed_the_tail_not_the_whole_sentence(tmp_path):
+    s = _session(tmp_path)
+    handed = []
+    s._start_planner = lambda text, **kw: handed.append(text)
+    try:
+        assert asyncio.run(
+            s.continue_with_remainder("summarize my screen", provider="openrouter:test")
+        ) is True
+    finally:
+        asyncio.run(s.close())
+    assert handed == ["summarize my screen"]
+
+
+def test_a_mixed_sentence_is_dropped_for_a_private_target_app(tmp_path):
+    s = _session(tmp_path)
+    s.target_app, s.capture_mode = "Safari", "app"
+    try:
+        assert s.match_instant("open Brave and summarize my screen") == (None, "")
+    finally:
+        asyncio.run(s.close())
 
 
 # S1-2: spoken numbers, calculator, reminders ------------------------------

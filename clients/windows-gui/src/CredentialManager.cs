@@ -3,11 +3,11 @@ using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Text;
 
-namespace Freefall.Windows;
+namespace VoxClick.Windows;
 
 public static class CredentialManager
 {
-    private const string TargetPrefix = "Freefall/";
+    private const string TargetPrefix = "VoxClick/";
 
     public static string? Read(string account)
     {
@@ -57,7 +57,7 @@ public static class CredentialManager
             Persist = CRED_PERSIST.LOCAL_MACHINE,
             AttributeCount = 0,
             Attributes = IntPtr.Zero,
-            Comment = "Freefall API key"
+            Comment = "VoxClick API key"
         };
 
         var result = CredWrite(ref credential, 0);

@@ -9,7 +9,7 @@ using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Shapes;
 using global::Windows.System;
 
-namespace Freefall.Windows.UI;
+namespace VoxClick.Windows.UI;
 
 public sealed partial class CommandBoxWindow : Window
 {
@@ -66,7 +66,7 @@ public sealed partial class CommandBoxWindow : Window
 
     private void InitializeComponent()
     {
-        Title = "VoxClick";
+        Title = Loc.Get("commandbox.title");
         SystemBackdrop = null;
         _modeButtons.Clear();
 

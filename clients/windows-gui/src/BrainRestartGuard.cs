@@ -1,6 +1,6 @@
 using System;
 
-namespace Freefall.Windows;
+namespace VoxClick.Windows;
 
 /// <summary>
 /// Decides whether a session that ended because the brain died should be

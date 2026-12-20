@@ -2,7 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 
-namespace Freefall.Windows;
+namespace VoxClick.Windows;
 
 /// <summary>One clickable UI Automation element, sent to the model for grounding.</summary>
 internal sealed class UiaElementInfo
@@ -14,6 +14,12 @@ internal sealed class UiaElementInfo
     public int Y { get; init; }
     public int Width { get; init; }
     public int Height { get; init; }
+
+    // Workflow state checks (`expect checked Send`). Null when the control
+    // cannot report that state, so a missing state is never read as false.
+    public bool? Checked { get; init; }
+    public bool? Selected { get; init; }
+    public bool? Expanded { get; init; }
 }
 
 /// <summary>
@@ -31,6 +37,9 @@ internal static class UiaLocator
     private const int UiaControlTypePropertyId = 30003;
     private const int UiaNamePropertyId = 30005;
     private const int UiaIsOffscreenPropertyId = 30022;
+    private const int UiaExpandCollapseStatePropertyId = 30070; // 1 = Expanded
+    private const int UiaSelectionItemIsSelectedPropertyId = 30079;
+    private const int UiaToggleStatePropertyId = 30086; // 1 = On, 2 = Off, 0 = Indeterminate
 
     private const int TreeScopeDescendants = 4;
 
@@ -231,6 +240,9 @@ internal static class UiaLocator
                         Y = top,
                         Width = width,
                         Height = height,
+                        Checked = controlType == 50002 ? ReadToggle(el) : null,
+                        Selected = controlType is 50013 or 50019 ? ReadBool(el, UiaSelectionItemIsSelectedPropertyId) : null,
+                        Expanded = controlType is 50011 or 50024 ? ReadExpanded(el) : null,
                     });
                 }
                 finally
@@ -410,6 +422,23 @@ internal static class UiaLocator
         var value = ReadProperty(element, propertyId);
         return value is bool b ? b : null;
     }
+
+    // ToggleState: 1 = On, 2 = Off, 0 = Indeterminate (unknown, never false).
+    private static bool? ReadToggle(IUIAutomationElement element)
+    {
+        var state = ReadInt(element, UiaToggleStatePropertyId);
+        return state switch
+        {
+            1 => true,
+            2 => false,
+            _ => null,
+        };
+    }
+
+    // ExpandCollapseState: 1 = Expanded, anything else collapses to false;
+    // a control that does not respond stays unknown.
+    private static bool? ReadExpanded(IUIAutomationElement element) =>
+        ReadInt(element, UiaExpandCollapseStatePropertyId) is int state ? state == 1 : null;
 
     private static bool TryReadRect(
         IUIAutomationElement element,

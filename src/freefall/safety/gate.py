@@ -448,6 +448,27 @@ def risk_answer(answers, name: str) -> Answer | None:
     return None
 
 
+class RiskRecord:
+    """Tracks risk assessment history for a command."""
+    def __init__(self, cmd_id: str, action: str, risk: float, threshold: float,
+                 confirmed: bool | None = None, approved: bool | None = None,
+                 decided_at: float | None = None):
+        self.cmd_id = cmd_id
+        self.action = action
+        self.risk = risk
+        self.threshold = threshold
+        self.confirmed = confirmed
+        self.approved = approved
+        self.decided_at = decided_at
+        self.wait_time_s = None
+        self.confirmation_wait_s = None
+
+    def __repr__(self) -> str:
+        return f"RiskRecord(action={self.action!r}, risk={self.risk:.2f}, " \
+               f"threshold={self.threshold:.2f}, confirmed={self.confirmed}, " \
+               f"approved={self.approved})"
+
+
 class SafetyGate:
     def __init__(
         self,
@@ -463,6 +484,7 @@ class SafetyGate:
         approval_mode: str = "smart",
         platform: str | None = None,
         fast_path: bool = True,
+        record_history: bool = True,
     ):
         self.fast_path = fast_path
         # The client's OS (session.create); None: the brain's own OS.
@@ -479,6 +501,9 @@ class SafetyGate:
         mode = str(approval_mode or "smart").strip().lower()
         self.approval_mode = mode if mode in ("smart", "every", "never") else "smart"
         self.held: set[str] = set()
+        self.risk_history: list[RiskRecord] = []
+        self.max_history = 50
+        pc = self.platform != "macos"
         pc = self.platform != "macos"
         if pc:
             # On Windows a brain names the Backspace key "backspace" (and the

@@ -1,6 +1,24 @@
 //! Client-side safety: Esc twice stops everything, user input interrupts the
 //! agent, the session mode gates every command, and confirmations default to
 //! deny. Mirrors `KillSwitch` and `InputArbiter` in the Swift client.
+//!
+//! Takeover deadband policy (the numbers, so they are a contract and not a
+//! habit). It applies to every action the engine sends — pointer, keys and
+//! GUI element actions alike — because they all pass through the session:
+//!
+//! - Esc twice within 1.0 s (`KillSwitch::window_s`) stops everything, in
+//!   every mode, and needs no deadband: it is the user's own escape.
+//! - Any other real user input takes over only while the agent is busy —
+//!   commands queued or a key/button held — and never in Background or Guide
+//!   mode, where the user works elsewhere (`Client::on_user_event`).
+//! - A single mouse move is not a takeover; three moves within 0.25 s are
+//!   (a person steering, not a bump or a hover).
+//! - The agent's own input is tagged `EVENT_TAG` and never counts as the
+//!   user's; untagged input from another tool counts as the user's, the safe
+//!   side.
+//! - A takeover NACKs the rest of the batch and releases whatever the agent
+//!   held. No automatic resume: the user's next request starts a new batch,
+//!   so the brain re-reads the screen instead of finishing a stale plan.
 
 use crate::protocol::Mode;
 
@@ -202,6 +220,56 @@ mod tests {
         assert_eq!(a.observe(key(true, 1.5), false), Decision::Ignore); // too slow: starts again
         assert_eq!(a.observe(key(true, 2.2), true), Decision::KillAll);
         assert!(a.kill.stopped());
+    }
+
+    #[test]
+    fn takeover_deadband_contract_holds() {
+        // Any real key, click or scroll takes over while the agent is busy.
+        let mut a = InputArbiter::new();
+        for kind in [
+            UserEventKind::KeyDown { escape: false },
+            UserEventKind::MouseDown,
+            UserEventKind::Scroll,
+        ] {
+            assert_eq!(a.observe(UserEvent { kind, tag: 0, t: 1.0 }, true), Decision::Interrupt);
+        }
+        // Not busy, or Background/Guide (busy is false there): the user's own
+        // business, no takeover.
+        assert_eq!(
+            a.observe(
+                UserEvent {
+                    kind: UserEventKind::MouseDown,
+                    tag: 0,
+                    t: 2.0
+                },
+                false
+            ),
+            Decision::Ignore
+        );
+        // A single move is not a takeover; three within 0.25 s are.
+        let mv = |t| UserEvent {
+            kind: UserEventKind::MouseMove,
+            tag: 0,
+            t,
+        };
+        let mut a = InputArbiter::new();
+        assert_eq!(a.observe(mv(3.0), true), Decision::Ignore);
+        assert_eq!(a.observe(mv(3.4), true), Decision::Ignore, "0.4 s apart: not a steer");
+        assert_eq!(a.observe(mv(3.5), true), Decision::Ignore);
+        assert_eq!(a.observe(mv(3.6), true), Decision::Interrupt, "three within 0.25 s");
+        // The agent's own tagged input never takes over, whatever it is.
+        let mut a = InputArbiter::new();
+        assert_eq!(
+            a.observe(
+                UserEvent {
+                    kind: UserEventKind::MouseDown,
+                    tag: EVENT_TAG,
+                    t: 9.0
+                },
+                true
+            ),
+            Decision::Ignore
+        );
     }
 
     #[test]

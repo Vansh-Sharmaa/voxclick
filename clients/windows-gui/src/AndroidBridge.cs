@@ -5,7 +5,7 @@ using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace Freefall.Windows;
+namespace VoxClick.Windows;
 
 /// <summary>Outcome of one phone command, as the brain's phone hub reports it.</summary>
 public sealed record PhoneCommandResult(bool Ok, string Status, string Detail, string Error);

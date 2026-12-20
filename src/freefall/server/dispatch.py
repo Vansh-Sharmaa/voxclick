@@ -162,6 +162,16 @@ class WireGate(SafetyGate):
         finally:
             if isinstance(getattr(s, "active_confirm", None), dict) and s.active_confirm.get("id") == key:
                 s.active_confirm = None
+        if s.telemetry:
+            # The one record of an answer: the dashboard's approvals list and
+            # the run log both read it, so a "no answer" is visible too.
+            with suppress(Exception):
+                s.telemetry.event(
+                    "approval_decision",
+                    summary=what,
+                    cmd=cmd.raw,
+                    approved=None if approved is None else bool(approved),
+                )
         if approved is None:
             await s.emit("say", text="No answer; cancelled.")
         await s.label("Working")

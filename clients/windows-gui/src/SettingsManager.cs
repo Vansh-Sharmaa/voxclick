@@ -5,7 +5,7 @@ using System.IO;
 using System.Text.Json;
 using Microsoft.Win32;
 
-namespace Freefall.Windows;
+namespace VoxClick.Windows;
 
 public sealed class SettingsManager
 {

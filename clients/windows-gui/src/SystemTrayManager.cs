@@ -6,11 +6,11 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.UI.Dispatching;
 using Microsoft.Win32;
-using Freefall.Windows.UI;
+using VoxClick.Windows.UI;
 using Windows.UI.Notifications;
 using Windows.Data.Xml.Dom;
 
-namespace Freefall.Windows;
+namespace VoxClick.Windows;
 
 public sealed class SystemTrayManager : IDisposable
 {

@@ -11,7 +11,7 @@ using Windows.Graphics.Imaging;
 using Windows.Media.Ocr;
 using Windows.Storage.Streams;
 
-namespace Freefall.Windows;
+namespace VoxClick.Windows;
 
 /// <summary>A single OCR word in physical screen coordinates.</summary>
 public sealed class OcrWordBox

@@ -13,7 +13,7 @@ using global::Windows.Media.Devices;
 using global::Windows.Media.MediaProperties;
 using global::Windows.Media.Render;
 
-namespace Freefall.Windows;
+namespace VoxClick.Windows;
 
 public sealed class MicDeviceInfo
 {
@@ -80,7 +80,7 @@ public sealed class StreamingMicCapture : IDisposable
     public event Action<byte[]>? ChunkReady;
 
     private static string PreferenceFile =>
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Freefall", "mic-device.txt");
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "VoxClick", "mic-device.txt");
 
     public static async Task<List<MicDeviceInfo>> ListDevicesAsync()
     {

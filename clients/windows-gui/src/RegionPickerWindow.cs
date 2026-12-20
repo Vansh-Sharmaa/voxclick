@@ -7,7 +7,7 @@ using Microsoft.UI.Xaml.Media;
 using Windows.Foundation;
 using Windows.Graphics;
 
-namespace Freefall.Windows.UI;
+namespace VoxClick.Windows.UI;
 
 /// <summary>
 /// Full-screen drag-to-select rectangle over the primary display. The selection

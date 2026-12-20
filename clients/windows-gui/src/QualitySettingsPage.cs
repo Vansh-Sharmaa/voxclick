@@ -4,7 +4,7 @@ using System.Threading.Tasks;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 
-namespace Freefall.Windows.UI;
+namespace VoxClick.Windows.UI;
 
 /// <summary>
 /// The Quality page: every eval suite's pass rate against its floor, from the
@@ -21,8 +21,8 @@ public sealed partial class QualitySettingsPage : Page
     public QualitySettingsPage(AppState state)
     {
         _state = state;
-        _run = SettingsUi.SmallButton("Run evals", Run, AppIconKind.Refresh, primary: true);
-        _status = UiKit.Text("Loading...", UiTextStyle.Secondary, wrap: true);
+        _run = SettingsUi.SmallButton(Loc.Get("qualitysettings.run"), Run, AppIconKind.Refresh, primary: true);
+        _status = UiKit.Text(Loc.Get("qualitysettings.status"), UiTextStyle.Secondary, wrap: true);
         InitializeComponent();
     }
 

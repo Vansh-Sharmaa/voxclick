@@ -1,7 +1,7 @@
 using System;
 using System.Threading.Tasks;
 
-namespace Freefall.Windows;
+namespace VoxClick.Windows;
 
 /// <summary>
 /// Pre-connected Gemini Live transcription socket kept ready between turns.

@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text.RegularExpressions;
 
-namespace Freefall.Windows;
+namespace VoxClick.Windows;
 
 /// <summary>How the user wants a named destination opened.</summary>
 public enum DestinationIntent

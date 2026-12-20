@@ -35,6 +35,48 @@ MAX_BODY_CHARS = 2000
 PLACEHOLDER = "{{arg}}"
 _NAME_RE = re.compile(r"^[a-z0-9][a-z0-9 _-]*$")
 _ELEMENT_STEP = re.compile(r"^(?:press|type|focus|point|click)\s+#\d{1,4}\b", re.I)
+# Harness-layer workflow steps (OpenSky-style): wait for a named control to appear,
+# or assert a control state before input. Handled by the workflow runner, not the
+# low-level command parser.
+_WAIT_STEP = re.compile(r"^wait\s+(\d{1,5})\s*(?:ms|milliseconds?)?$", re.I)
+_WAIT_FOR_STEP = re.compile(r"^wait\s+for\s+(.+)$", re.I)
+_STATES = "checked|unchecked|selected|unselected|expanded|collapsed"
+_EXPECT_STEP = re.compile(r"^expect\s+(" + _STATES + r")\s+(.+)$", re.I)
+_EXPECT_NAMED_STEP = re.compile(r"^expect\s+named\s+(.+)$", re.I)
+
+
+def workflow_control(step: str) -> dict | None:
+    """Parse a harness-layer workflow control step, or None for a normal command.
+
+    Supported (OpenSky-compatible, upper harness layer):
+      wait 500 | wait 2s
+      wait for <name>
+      expect checked|unchecked|selected|unselected|expanded|collapsed <name>
+      expect named <name>
+    """
+    s = (step or "").strip()
+    m = _WAIT_STEP.fullmatch(s)
+    if m:
+        return {"kind": "wait", "ms": int(m.group(1))}
+    m = re.fullmatch(r"wait\s+(\d{1,2})\s*s(?:ec(?:onds?)?)?", s, re.I)
+    if m:
+        return {"kind": "wait", "ms": int(m.group(1)) * 1000}
+    m = _WAIT_FOR_STEP.fullmatch(s)
+    if m:
+        tail = m.group(1).strip().strip('\"\'')
+        # `wait for selected Page 1` is the same control-state syntax as
+        # `expect selected Page 1`, only the deadline differs (OpenSky 0.9.7).
+        sm = re.match(r"^(" + _STATES + r")\s+(.+)$", tail, re.I)
+        if sm:
+            return {"kind": "wait_for", "state": sm.group(1).lower(), "name": sm.group(2).strip().strip('\"\'')}
+        return {"kind": "wait_for", "name": tail}
+    m = _EXPECT_STEP.fullmatch(s)
+    if m:
+        return {"kind": "expect", "state": m.group(1).lower(), "name": m.group(2).strip().strip('\"\'')}
+    m = _EXPECT_NAMED_STEP.fullmatch(s)
+    if m:
+        return {"kind": "expect_named", "name": m.group(1).strip().strip('\"\'')}
+    return None
 
 
 class WorkflowError(ValueError):
@@ -63,6 +105,8 @@ def split_steps(body: str) -> list[str]:
 
 
 def validate_step(step: str) -> None:
+    if workflow_control(step):
+        return  # harness-layer control step (wait / wait for / expect)
     if _ELEMENT_STEP.match(step):
         return  # `press #2`: valid once the turn's element table exists
     parsed = parse_line(step)

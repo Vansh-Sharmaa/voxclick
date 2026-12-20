@@ -2,9 +2,9 @@ using System;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Runtime.InteropServices;
-using Freefall.Windows.UI;
+using VoxClick.Windows.UI;
 
-namespace Freefall.Windows;
+namespace VoxClick.Windows;
 
 /// <summary>
 /// A small always-on-top, click-through ring shown at the point VoxClick is

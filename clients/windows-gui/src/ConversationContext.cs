@@ -4,7 +4,7 @@ using System.Linq;
 using System.Text;
 using System.Text.RegularExpressions;
 
-namespace Freefall.Windows;
+namespace VoxClick.Windows;
 
 /// <summary>One completed user/assistant exchange plus what was on screen.</summary>
 public sealed class ConversationTurn

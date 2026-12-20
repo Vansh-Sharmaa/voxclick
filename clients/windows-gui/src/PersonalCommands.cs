@@ -6,7 +6,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
-namespace Freefall.Windows;
+namespace VoxClick.Windows;
 
 /// <summary>One action inside a personal command.</summary>
 public sealed class PersonalCommandStep

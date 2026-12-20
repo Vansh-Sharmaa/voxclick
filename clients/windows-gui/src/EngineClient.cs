@@ -11,7 +11,7 @@ using System.Threading.Channels;
 using System.Threading.Tasks;
 using Microsoft.UI.Dispatching;
 
-namespace Freefall.Windows;
+namespace VoxClick.Windows;
 
 /// <summary>Where the engine listens and the token its first message must carry.</summary>
 public sealed record EngineEndpoint(int Port, string Token, int Pid);
@@ -35,7 +35,7 @@ public sealed record EngineDisclosure(string Scope, string? Target, string[] Rec
 public sealed record EngineLog(string Level, string Message);
 
 /// <summary>
-/// Newline-delimited JSON over a loopback TCP socket to freefall-windows.exe --serve.
+/// Newline-delimited JSON over a loopback TCP socket to VoxClick-windows.exe --serve.
 /// Every engine message becomes a C# event, raised on the UI dispatcher.
 /// </summary>
 public sealed class EngineClient : IDisposable

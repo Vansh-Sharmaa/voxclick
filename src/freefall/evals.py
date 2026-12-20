@@ -160,6 +160,11 @@ ROUTES: list[Case] = [
     Case("click 3", "instant"),
     Case("open Brave and open GitHub", "chain"),
     Case("open Brave and summarize my screen", "mixed"),
+    Case("open Brave and tell me what is on the screen", "mixed"),
+    # The tail is a verb the open cannot own: one browser task for the planner.
+    Case("open Safari and search for kites", "planner"),
+    Case("open Safari and type hello", "chain", "type is instant after an open"),
+    Case("open Safari and play Despacito", "planner"),
     Case("summarize my last 5 emails", "tools"),
     Case("what's on my calendar today", "tools"),
     Case("what's the weather in Pune", "tools"),
@@ -175,7 +180,7 @@ ROUTES: list[Case] = [
 
 def _route(text: str) -> str:
     from .memory import match_memory_intent
-    from .server.session import split_background
+    from .server.session import greedy_remainder, split_background
 
     if split_background(text):
         return "background"
@@ -187,8 +192,9 @@ def _route(text: str) -> str:
         return "tools"
     if instant.match_chain(text, now=1000.0, platform="macos", app="Google Chrome") is not None:
         return "chain"
-    if instant.match_chain_partial(text, now=1000.0, platform="macos", app="Google Chrome") is not None:
-        return "mixed"
+    partial = instant.match_chain_partial(text, now=1000.0, platform="macos", app="Google Chrome")
+    if partial is not None:
+        return "planner" if greedy_remainder(partial[1].strip()) else "mixed"
     if instant.match(text, now=1000.0, platform="macos", app="Google Chrome") is not None:
         return "instant"
     return "planner"

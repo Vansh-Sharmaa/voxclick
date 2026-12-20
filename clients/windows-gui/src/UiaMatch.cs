@@ -1,7 +1,7 @@
 using System;
 using System.Linq;
 
-namespace Freefall.Windows;
+namespace VoxClick.Windows;
 
 /// <summary>
 /// Pure text rules for the native UI Automation speed layer: turning a spoken

@@ -9,7 +9,7 @@ using global::Windows.Media.Capture;
 using global::Windows.Media.MediaProperties;
 using global::Windows.Media.Render;
 
-namespace Freefall.Windows;
+namespace VoxClick.Windows;
 
 public enum VadState
 {

@@ -3,7 +3,7 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
 
-namespace Freefall.Windows;
+namespace VoxClick.Windows;
 
 /// <summary>Describes the foreground window as "&lt;Title&gt; (&lt;ProcessName&gt;)" for the vision model.</summary>
 internal static class ActiveWindow

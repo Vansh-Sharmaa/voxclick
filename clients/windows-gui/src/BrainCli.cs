@@ -2,10 +2,10 @@ using System;
 using System.Diagnostics;
 using System.Threading.Tasks;
 
-namespace Freefall.Windows;
+namespace VoxClick.Windows;
 
 /// <summary>
-/// Runs the brain's own CLI (<c>python -B -m freefall.cli ...</c>) for settings
+/// Runs the brain's own CLI (<c>python -B -m voxclick.cli ...</c>) for settings
 /// the brain owns: signed updates and on-device speech models. Uses the same
 /// Python and checkout root the brain process uses, so both always agree.
 /// </summary>
@@ -33,7 +33,7 @@ public static class BrainCli
         };
         psi.ArgumentList.Add("-B");
         psi.ArgumentList.Add("-m");
-        psi.ArgumentList.Add("freefall.cli");
+        psi.ArgumentList.Add("voxclick.cli");
         foreach (var arg in args)
         {
             psi.ArgumentList.Add(arg);

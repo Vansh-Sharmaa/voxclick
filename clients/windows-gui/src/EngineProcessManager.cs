@@ -6,16 +6,16 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace Freefall.Windows;
+namespace VoxClick.Windows;
 
 /// <summary>
-/// Launches freefall-windows.exe --serve as a child process and waits for the
+/// Launches VoxClick-windows.exe --serve as a child process and waits for the
 /// handshake file it writes. The engine tries %LOCALAPPDATA%\Freefall, %TEMP%
 /// and finally its own directory; all three are checked here.
 /// </summary>
 public sealed class EngineProcessManager : IDisposable
 {
-    private const string EngineFileName = "freefall-windows.exe";
+    private const string EngineFileName = "voxclick-windows.exe";
     private static readonly TimeSpan StartupTimeout = TimeSpan.FromSeconds(20);
     private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(100);
     private const int TailLines = 12;
@@ -54,7 +54,7 @@ public sealed class EngineProcessManager : IDisposable
         {
             if (!string.IsNullOrWhiteSpace(root))
             {
-                paths.Add(Path.Combine(root, "Freefall", "engine.json"));
+                paths.Add(Path.Combine(root, "VoxClick", "engine.json"));
             }
         }
 
@@ -63,7 +63,7 @@ public sealed class EngineProcessManager : IDisposable
         var temp = Path.GetTempPath();
         if (!string.IsNullOrEmpty(temp))
         {
-            paths.Add(Path.Combine(temp, "Freefall", "engine.json"));
+            paths.Add(Path.Combine(temp, "VoxClick", "engine.json"));
         }
 
         // Last resort in the engine (clients/core/src/serve.rs): a directory

@@ -10,7 +10,7 @@ using KokoroSharp;
 using KokoroSharp.Core;
 using KokoroSharp.Processing;
 
-namespace Freefall.Windows;
+namespace VoxClick.Windows;
 
 /// <summary>
 /// Turns a reply into speakable sentences: strips markdown and links the model

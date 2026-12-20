@@ -4,7 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Text.Json;
 
-namespace Freefall.Windows;
+namespace VoxClick.Windows;
 
 /// <summary>On-disk shape of the saved story.</summary>
 public sealed class StoryFile

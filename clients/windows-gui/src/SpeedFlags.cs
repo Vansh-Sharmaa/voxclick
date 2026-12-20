@@ -1,6 +1,6 @@
 using System;
 
-namespace Freefall.Windows;
+namespace VoxClick.Windows;
 
 /// <summary>
 /// Kill switches for the V4 speed features. Environment variables override

@@ -8,7 +8,7 @@ using global::Windows.Media.Capture;
 using global::Windows.Media.MediaProperties;
 using global::Windows.Media.Render;
 
-namespace Freefall.Windows;
+namespace VoxClick.Windows;
 
 /// <summary>
 /// Push-to-talk microphone capture held entirely in memory: 16 kHz mono PCM16

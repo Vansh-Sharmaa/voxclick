@@ -4,7 +4,7 @@ using System.Linq;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 
-namespace Freefall.Windows.UI;
+namespace VoxClick.Windows.UI;
 
 /// <summary>
 /// The app catalog: open windows (bring to front, restoring a minimized one)
@@ -26,7 +26,7 @@ public sealed partial class AppCatalogWindow : Window
     {
         UiKit.ConfigureWindow(
             this,
-            "VoxClick Apps",
+            Loc.Get("appcatalog.title"),
             640,
             640,
             resizable: true,

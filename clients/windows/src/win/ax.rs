@@ -18,13 +18,15 @@ use freefall_client_core::privacy::{AxNode, TargetBinding};
 use freefall_client_core::protocol::AxElement;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomationCacheRequest, IUIAutomationElement, IUIAutomationExpandCollapsePattern,
-    IUIAutomationInvokePattern, IUIAutomationLegacyIAccessiblePattern, IUIAutomationSelectionItemPattern,
-    IUIAutomationTogglePattern, IUIAutomationValuePattern, TreeScope_Subtree, UIA_AutomationIdPropertyId,
-    UIA_BoundingRectanglePropertyId, UIA_ControlTypePropertyId, UIA_ExpandCollapsePatternId, UIA_HelpTextPropertyId,
-    UIA_InvokePatternId, UIA_IsEnabledPropertyId, UIA_IsPasswordPropertyId, UIA_LegacyIAccessiblePatternId,
-    UIA_NamePropertyId, UIA_PROPERTY_ID, UIA_ProcessIdPropertyId, UIA_SelectionItemPatternId, UIA_TogglePatternId,
-    UIA_ValuePatternId,
+    CUIAutomation, ExpandCollapseState_Expanded, IUIAutomation, IUIAutomationCacheRequest, IUIAutomationElement,
+    IUIAutomationExpandCollapsePattern, IUIAutomationInvokePattern, IUIAutomationLegacyIAccessiblePattern,
+    IUIAutomationSelectionItemPattern, IUIAutomationTogglePattern, IUIAutomationValuePattern, TreeScope_Subtree,
+    ToggleState_Off, ToggleState_On, UIA_AutomationIdPropertyId,
+    UIA_BoundingRectanglePropertyId, UIA_ControlTypePropertyId, UIA_ExpandCollapseExpandCollapseStatePropertyId,
+    UIA_ExpandCollapsePatternId, UIA_HelpTextPropertyId, UIA_InvokePatternId, UIA_IsEnabledPropertyId,
+    UIA_IsPasswordPropertyId, UIA_LegacyIAccessiblePatternId, UIA_NamePropertyId, UIA_PROPERTY_ID,
+    UIA_ProcessIdPropertyId, UIA_SelectionItemIsSelectedPropertyId, UIA_SelectionItemPatternId, UIA_TogglePatternId,
+    UIA_ToggleToggleStatePropertyId, UIA_ValuePatternId,
 };
 use windows::core::BSTR;
 
@@ -42,6 +44,9 @@ const _: () = {
     assert!(UIA_AutomationIdPropertyId.0 == property::AUTOMATION_ID);
     assert!(UIA_HelpTextPropertyId.0 == property::HELP_TEXT);
     assert!(UIA_IsPasswordPropertyId.0 == property::IS_PASSWORD);
+    assert!(UIA_ToggleToggleStatePropertyId.0 == property::TOGGLE_STATE);
+    assert!(UIA_SelectionItemIsSelectedPropertyId.0 == property::SELECTION_ITEM_IS_SELECTED);
+    assert!(UIA_ExpandCollapseExpandCollapseStatePropertyId.0 == property::EXPAND_COLLAPSE_STATE);
 };
 
 /// Bounds of one read, so a huge app cannot stall the session.
@@ -93,6 +98,9 @@ impl WinAx {
             let control_type = e.CachedControlType().map(|c| c.0).unwrap_or(0); // unknown: "group", never listed as a control
             let is_password = e.CachedIsPassword().map(|b| b.as_bool()).unwrap_or(true); // unknown: treat as secret
             let r = e.CachedBoundingRectangle().unwrap_or_default();
+            let (tracks_checked, tracks_selected, tracks_expanded) = uia::tracks(control_type);
+            // ToggleState_On == 1; ExpandCollapseState_Expanded == 1 (a leaf
+            // reports itself expanded). Unknown reads stay None, never false.
             let mut out = UiaElement {
                 handle: self.store.len(),
                 control_type,
@@ -100,6 +108,39 @@ impl WinAx {
                 automation_id: e.CachedAutomationId().map(|s| s.to_string()).unwrap_or_default(),
                 help_text: e.CachedHelpText().map(|s| s.to_string()).unwrap_or_default(),
                 is_enabled: e.CachedIsEnabled().map(|b| b.as_bool()).unwrap_or(false),
+                checked: if tracks_checked {
+                    // On/Off map to true/false; Indeterminate stays unknown.
+                    e.GetCachedPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId)
+                        .and_then(|p| p.CachedToggleState())
+                        .ok()
+                        .and_then(|s| {
+                            if s == ToggleState_On {
+                                Some(true)
+                            } else if s == ToggleState_Off {
+                                Some(false)
+                            } else {
+                                None
+                            }
+                        })
+                } else {
+                    None
+                },
+                selected: if tracks_selected {
+                    e.GetCachedPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId)
+                        .and_then(|p| p.CachedIsSelected())
+                        .ok()
+                        .map(|v| v.as_bool())
+                } else {
+                    None
+                },
+                expanded: if tracks_expanded {
+                    e.GetCachedPatternAs::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId)
+                        .and_then(|p| p.CachedExpandCollapseState())
+                        .ok()
+                        .map(|s| s == ExpandCollapseState_Expanded)
+                } else {
+                    None
+                },
                 is_password,
                 process_id: e.CachedProcessId().unwrap_or(0) as u32,
                 // Screen rect for now; mapped to frame pixels by `tree`.

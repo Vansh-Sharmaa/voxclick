@@ -4,7 +4,7 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
 
-namespace Freefall.Windows;
+namespace VoxClick.Windows;
 
 /// <summary>What the GUI itself can observe for the engine's "state" message.</summary>
 public sealed record ClientStateSnapshot(string[] Held, string? FrontmostApp, int X, int Y, string AxFocus, bool DriveConsent)

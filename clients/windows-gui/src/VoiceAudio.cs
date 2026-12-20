@@ -9,7 +9,7 @@ using global::Windows.Media.Capture;
 using global::Windows.Media.MediaProperties;
 using global::Windows.Media.Render;
 
-namespace Freefall.Windows;
+namespace VoxClick.Windows;
 
 /// <summary>The brain's voice format: 24 kHz mono PCM16, sent in 20-40 ms chunks.</summary>
 internal static class VoiceFormat

@@ -3,7 +3,7 @@ using System.Linq;
 using System.Speech.Recognition;
 using System.Threading;
 
-namespace Freefall.Windows;
+namespace VoxClick.Windows;
 
 /// <summary>
 /// Always-on, in-process wake-word listener ("hi Vox", "hey Vox", "hi boxy",

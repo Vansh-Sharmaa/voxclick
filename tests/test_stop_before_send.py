@@ -419,7 +419,7 @@ def test_a_skipped_click_is_not_the_turns_click_for_the_no_change_done_check():
     dispatch(brain, 'done "x"')
     assert brain._done_summary == "x"
     assert brain._last_mutating_cmd is None and brain._last_dispatch_t is None  # `acted` is False
-    assert asyncio.run(brain._settle()) is False
+    assert asyncio.run(brain._settle()) == "none"  # nothing acting: no verdict
     assert not any("No visible screen change" in f for f in brain.feedback)
 
 

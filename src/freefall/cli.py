@@ -1764,6 +1764,12 @@ def build_parser() -> argparse.ArgumentParser:
     ql = sub.add_parser("quality", help="eval pass rates per suite, read-only (the Quality page)")
     ql.add_argument("--json", action="store_true", help="machine-readable output")
     ql.set_defaults(func=cmd_quality)
+
+    db = sub.add_parser("dashboard", help="read-only loopback page: today, turns, approvals, quality")
+    db.add_argument("--host", default="127.0.0.1", help="bind address (loopback only by default)")
+    db.add_argument("--port", type=int, default=0, help="0 picks a free port (the URL is printed)")
+    db.add_argument("--config", help="TOML config path")
+    db.set_defaults(func=cmd_dashboard)
     return p
 
 
@@ -2387,6 +2393,25 @@ def cmd_quality(args) -> int:
     else:
         print("\n".join(quality_view.format_lines(view)))
     return 0 if view["ok"] else 1
+
+
+def cmd_dashboard(args) -> int:
+    """The read-only web page: serve GET over the same stores `today`,
+    `turns` and `quality` read. Nothing on it acts or writes."""
+    from . import dashboard as dashboard_page
+
+    cfg = _config_from_args(args)
+    server = dashboard_page.make_server(cfg, args.host, args.port)
+    url = f"http://{args.host}:{server.server_address[1]}/"
+    print(f"dashboard (read-only): {url}", flush=True)
+    print(f"note: address written to {dashboard_page.publish(server, cfg)}", flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+    return 0
 
 
 def cmd_evals(args) -> int:

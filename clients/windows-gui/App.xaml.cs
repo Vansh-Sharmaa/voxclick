@@ -3,9 +3,9 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.Extensions.DependencyInjection;
 using System;
 using System.Collections.Generic;
-using Freefall.Windows.UI;
+using VoxClick.Windows.UI;
 
-namespace Freefall.Windows;
+namespace VoxClick.Windows;
 
 public sealed partial class App : Application
 {

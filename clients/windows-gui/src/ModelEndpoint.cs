@@ -4,7 +4,7 @@ using System.Linq;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
-namespace Freefall.Windows;
+namespace VoxClick.Windows;
 
 /// <summary>How the GUI vision/planner loop talks to the configured model.</summary>
 public enum ModelProtocol

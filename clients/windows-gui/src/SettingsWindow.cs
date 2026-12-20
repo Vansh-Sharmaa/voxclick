@@ -7,7 +7,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 
-namespace Freefall.Windows.UI;
+namespace VoxClick.Windows.UI;
 
 public sealed partial class SettingsWindow : Window
 {
@@ -34,7 +34,7 @@ public sealed partial class SettingsWindow : Window
 
     private void InitializeComponent()
     {
-        Title = "VoxClick Settings";
+        Title = Loc.Get("settings.title");
         _navEntries.Clear();
 
         var root = new Grid
@@ -126,8 +126,8 @@ public sealed partial class SettingsWindow : Window
         root.Children.Add(body);
 
         // Footer: note on the left, Cancel / Save changes on the right.
-        var cancelButton = UiKit.SecondaryButton("Cancel", () => Close());
-        var saveButton = UiKit.PrimaryButton("Save changes", () => Close());
+        var cancelButton = UiKit.SecondaryButton(Loc.Get("settings.cancel"), () => Close());
+        var saveButton = UiKit.PrimaryButton(Loc.Get("settings.save"), () => Close());
         var footerButtons = new StackPanel
         {
             Orientation = Orientation.Horizontal,
@@ -1426,7 +1426,7 @@ public sealed partial class AppNotesSettingsPage : Page
 {
     private static string NotesPath => System.IO.Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "Freefall", "app_notes.txt");
+        "VoxClick", "app_notes.txt");
 
     public AppNotesSettingsPage()
     {

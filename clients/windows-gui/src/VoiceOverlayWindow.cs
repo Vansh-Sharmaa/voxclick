@@ -9,7 +9,7 @@ using Microsoft.UI.Xaml.Media;
 using Windows.Graphics;
 using Freefall.Windows.UI;
 
-namespace Freefall.Windows;
+namespace VoxClick.Windows;
 
 /// <summary>
 /// Monochrome, always-on-top voice/status HUD at the top center of the active

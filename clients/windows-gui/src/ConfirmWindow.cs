@@ -3,7 +3,7 @@ using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 
-namespace Freefall.Windows.UI;
+namespace VoxClick.Windows.UI;
 
 /// <summary>
 /// Shows one engine confirm.request and answers it only when the user does.
@@ -30,7 +30,7 @@ public sealed partial class ConfirmWindow : Window
 
         UiKit.ConfigureWindow(
             this,
-            "VoxClick needs your permission",
+            Loc.Get("confirm.title"),
             WindowWidth,
             WindowHeightDip,
             resizable: false,
@@ -41,9 +41,9 @@ public sealed partial class ConfirmWindow : Window
         _countdownText = UiKit.Text(string.Empty, UiTextStyle.Caption, wrap: true);
         _countdownText.VerticalAlignment = VerticalAlignment.Center;
 
-        _denyButton = UiKit.SecondaryButton("Deny", () => Answer(false, close: true));
+        _denyButton = UiKit.SecondaryButton(Loc.Get("confirm.deny"), () => Answer(false, close: true));
         _denyButton.MinWidth = 104;
-        var allowButton = UiKit.PrimaryButton("Allow", () => Answer(true, close: true));
+        var allowButton = UiKit.PrimaryButton(Loc.Get("confirm.allow"), () => Answer(true, close: true));
         allowButton.MinWidth = 104;
 
         var buttons = new StackPanel
@@ -71,11 +71,11 @@ public sealed partial class ConfirmWindow : Window
         footer.Children.Add(buttons);
 
         var body = new StackPanel { Spacing = UiTokens.Space2 };
-        body.Children.Add(UiKit.Text("Permission needed", UiTextStyle.Caption));
-        body.Children.Add(UiKit.Text("VoxClick wants to:", UiTextStyle.BodyStrong));
+        body.Children.Add(UiKit.Text(Loc.Get("confirm.caption"), UiTextStyle.Caption));
+        body.Children.Add(UiKit.Text(Loc.Get("confirm.wants"), UiTextStyle.BodyStrong));
         body.Children.Add(UiKit.Text(summary, UiTextStyle.Section, wrap: true));
         body.Children.Add(UiKit.Text(
-            "Say yes or no, or use a button. Silence cancels it.",
+            Loc.Get("confirm.hint"),
             UiTextStyle.Caption,
             wrap: true));
 

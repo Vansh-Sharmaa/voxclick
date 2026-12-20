@@ -1,7 +1,7 @@
 using System;
 using System.IO;
 
-namespace Freefall.Windows;
+namespace VoxClick.Windows;
 
 /// <summary>
 /// One writable directory for settings, memory, logs and the engine handshake.
@@ -22,7 +22,7 @@ internal static class AppPaths
                  })
         {
             if (string.IsNullOrWhiteSpace(root)) continue;
-            var dir = Path.Combine(root, "Freefall");
+            var dir = Path.Combine(root, "VoxClick");
             try
             {
                 Directory.CreateDirectory(dir);
@@ -34,6 +34,6 @@ internal static class AppPaths
             }
         }
 
-        return Path.Combine(AppContext.BaseDirectory, "Freefall");
+        return Path.Combine(AppContext.BaseDirectory, "VoxClick");
     }
 }

@@ -43,6 +43,9 @@
     <None Update="Assets\*">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
+    <None Update="Assets\Loc\*.json">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
     <!-- The one provider table, shared with the brain (src/freefall/providers.json). -->
     <Content Include="..\..\src\freefall\providers.json" Link="providers.json">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>

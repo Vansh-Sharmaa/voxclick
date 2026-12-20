@@ -4,7 +4,7 @@ using System.Linq;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
-namespace Freefall.Windows;
+namespace VoxClick.Windows;
 
 /// <summary>One structured step returned by the vision model.</summary>
 public sealed class AgentAction

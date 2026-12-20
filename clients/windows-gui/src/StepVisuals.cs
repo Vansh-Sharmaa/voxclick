@@ -1,7 +1,7 @@
 using System;
 using Microsoft.UI.Xaml.Media;
 
-namespace Freefall.Windows.UI;
+namespace VoxClick.Windows.UI;
 
 public readonly record struct StepVisual(AppIconKind Icon, string AccentHex);
 

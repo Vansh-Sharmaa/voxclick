@@ -23,7 +23,7 @@ public sealed partial class TodayWindow : Window
         _state = state;
         UiKit.ConfigureWindow(
             this,
-            "VoxClick Today",
+            Loc.Get("today.title"),
             640,
             640,
             resizable: true,
@@ -31,8 +31,8 @@ public sealed partial class TodayWindow : Window
             mica: false,
             extendContentIntoTitleBar: false);
 
-        _refresh = SettingsUi.SmallButton("Refresh", Refresh, AppIconKind.Refresh);
-        _status = UiKit.Text("Loading...", UiTextStyle.Secondary, wrap: true);
+        _refresh = SettingsUi.SmallButton(Loc.Get("today.refresh"), Refresh, AppIconKind.Refresh);
+        _status = UiKit.Text(Loc.Get("today.loading"), UiTextStyle.Secondary, wrap: true);
 
         var top = new Grid
         {
@@ -44,9 +44,9 @@ public sealed partial class TodayWindow : Window
             },
         };
         var heading = new StackPanel { Spacing = 4 };
-        heading.Children.Add(UiKit.Text("Today", UiTextStyle.Title));
+        heading.Children.Add(UiKit.Text(Loc.Get("today.heading"), UiTextStyle.Title));
         heading.Children.Add(UiKit.Text(
-            "Due reminders and tasks, open commitments, unfinished runs and recent turns. Read-only.",
+            Loc.Get("today.subtitle"),
             UiTextStyle.Secondary,
             wrap: true));
         Grid.SetColumn(heading, 0);
@@ -78,13 +78,13 @@ public sealed partial class TodayWindow : Window
     private async Task RefreshAsync()
     {
         _refresh.IsEnabled = false;
-        _status.Text = "Asking the brain...";
+        _status.Text = Loc.Get("today.asking");
         try
         {
             var reply = await BrainControl.CallAsync(_state.BrainUrl, "today");
             if (!reply.Ok)
             {
-                _status.Text = reply.Error ?? "The brain did not answer.";
+                _status.Text = reply.Error ?? Loc.Get("today.noBrain");
                 _body.Children.Clear();
                 return;
             }
@@ -129,14 +129,14 @@ public sealed partial class TodayWindow : Window
         _body.Children.Clear();
         var now = Num(root, "now");
         _status.Text = now is { } ticks
-            ? $"As of {DateTimeOffset.FromUnixTimeSeconds(ticks).LocalDateTime:h:mm tt}."
+            ? Loc.Format("today.asOf", DateTimeOffset.FromUnixTimeSeconds(ticks).LocalDateTime.ToString("h:mm tt"))
             : "";
 
         var due = Array(root, "due");
         var dueStack = new StackPanel { Spacing = 6 };
         if (due.Length == 0)
         {
-            dueStack.Children.Add(UiKit.Text("Nothing scheduled.", UiTextStyle.Secondary, wrap: true));
+            dueStack.Children.Add(UiKit.Text(Loc.Get("today.nothingDue"), UiTextStyle.Secondary, wrap: true));
         }
 
         foreach (var row in due)
@@ -158,7 +158,7 @@ public sealed partial class TodayWindow : Window
         var commitmentStack = new StackPanel { Spacing = 6 };
         if (commitments.Length == 0)
         {
-            commitmentStack.Children.Add(UiKit.Text("No open commitments.", UiTextStyle.Secondary, wrap: true));
+            commitmentStack.Children.Add(UiKit.Text(Loc.Get("today.noCommitments"), UiTextStyle.Secondary, wrap: true));
         }
 
         foreach (var row in commitments)
@@ -170,7 +170,7 @@ public sealed partial class TodayWindow : Window
         var recoveryStack = new StackPanel { Spacing = 6 };
         if (recovery.Length == 0)
         {
-            recoveryStack.Children.Add(UiKit.Text("No unfinished runs.", UiTextStyle.Secondary, wrap: true));
+            recoveryStack.Children.Add(UiKit.Text(Loc.Get("today.noRecovery"), UiTextStyle.Secondary, wrap: true));
         }
 
         foreach (var row in recovery)
@@ -182,7 +182,7 @@ public sealed partial class TodayWindow : Window
         var recentStack = new StackPanel { Spacing = 6 };
         if (recent.Length == 0)
         {
-            recentStack.Children.Add(UiKit.Text("No turns recorded yet.", UiTextStyle.Secondary, wrap: true));
+            recentStack.Children.Add(UiKit.Text(Loc.Get("today.noTurns"), UiTextStyle.Secondary, wrap: true));
         }
 
         foreach (var row in recent)

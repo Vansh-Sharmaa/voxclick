@@ -6,7 +6,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 
-namespace Freefall.Windows.UI;
+namespace VoxClick.Windows.UI;
 
 /// <summary>Recent runs with their per-step timings and outcomes.</summary>
 public sealed partial class RunHistoryWindow : Window
@@ -20,7 +20,7 @@ public sealed partial class RunHistoryWindow : Window
         _state = state;
         UiKit.ConfigureWindow(
             this,
-            "VoxClick Run history",
+            Loc.Get("runhistory.title"),
             700,
             600,
             resizable: true,

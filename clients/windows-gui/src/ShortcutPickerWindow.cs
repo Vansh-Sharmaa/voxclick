@@ -7,7 +7,7 @@ using Microsoft.UI.Xaml.Media;
 using Windows.System;
 using Windows.UI.Core;
 
-namespace Freefall.Windows.UI;
+namespace VoxClick.Windows.UI;
 
 /// <summary>
 /// Captures a key combination for one of the global shortcuts (Talk, Open,
@@ -90,12 +90,12 @@ public sealed partial class ShortcutPickerWindow : Window
             wrap: true);
         _hintText.MinHeight = 34;
 
-        _clearButton = UiKit.SecondaryButton("Clear", ClearCapture);
+        _clearButton = UiKit.SecondaryButton(Loc.Get("shortcutpicker.clear"), ClearCapture);
         _clearButton.HorizontalAlignment = HorizontalAlignment.Left;
         _clearButton.Visibility = _allowNone ? Visibility.Visible : Visibility.Collapsed;
 
-        var cancelButton = UiKit.SecondaryButton("Cancel", () => Close());
-        _saveButton = UiKit.PrimaryButton("Save", Save);
+        var cancelButton = UiKit.SecondaryButton(Loc.Get("shortcutpicker.cancel"), () => Close());
+        _saveButton = UiKit.PrimaryButton(Loc.Get("shortcutpicker.save"), Save);
         _saveButton.IsEnabled = false;
 
         var buttons = new Grid { ColumnSpacing = UiTokens.Space2, Margin = new Thickness(0, 4, 0, 0) };

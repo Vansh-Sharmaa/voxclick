@@ -5,9 +5,9 @@ using Microsoft.UI.Dispatching;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
-using Freefall.Windows.UI;
+using VoxClick.Windows.UI;
 
-namespace Freefall.Windows;
+namespace VoxClick.Windows;
 
 /// <summary>
 /// A small always-on-top Confirm / Cancel dialog shown before the autonomous

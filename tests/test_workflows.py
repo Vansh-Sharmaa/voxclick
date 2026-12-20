@@ -90,6 +90,57 @@ def test_parse_command_leaves_normal_requests_alone():
     assert parse_command("run workflow search with a\nb") is None
 
 
+def test_workflow_control_steps_validate_and_parse():
+    from freefall.workflows import workflow_control, validate_step
+
+    # accepted as valid workflow steps (harness-layer controls)
+    for step in [
+        "wait 500",
+        "wait 2s",
+        "wait for Save",
+        "expect checked Send",
+        "expect unchecked Send",
+        "expect selected Home tab",
+        "expect unselected Home tab",
+        "expect expanded File menu",
+        "expect collapsed File menu",
+        "expect named Selected photos",
+    ]:
+        validate_step(step)
+
+    assert workflow_control("wait 500") == {"kind": "wait", "ms": 500}
+    assert workflow_control("wait 2s") == {"kind": "wait", "ms": 2000}
+    assert workflow_control("wait for Save") == {"kind": "wait_for", "name": "Save"}
+    assert workflow_control("expect checked Send") == {"kind": "expect", "state": "checked", "name": "Send"}
+    assert workflow_control("expect named Selected photos") == {"kind": "expect_named", "name": "Selected photos"}
+    assert workflow_control("click 1 2") is None
+
+
+def test_workflow_wait_for_takes_a_state_prefix():
+    from freefall.workflows import validate_step, workflow_control
+
+    # OpenSky 0.9.7 parses the state word on `wait for` exactly as on `expect`.
+    assert workflow_control("wait for selected Page 1") == {
+        "kind": "wait_for",
+        "state": "selected",
+        "name": "Page 1",
+    }
+    assert workflow_control("wait for unchecked Send") == {
+        "kind": "wait_for",
+        "state": "unchecked",
+        "name": "Send",
+    }
+    # A control whose name merely starts with a state word is still a name.
+    assert workflow_control("wait for checked") == {"kind": "wait_for", "name": "checked"}
+    assert workflow_control('wait for "selected Page 1"') == {
+        "kind": "wait_for",
+        "state": "selected",
+        "name": "Page 1",
+    }
+    validate_step("wait for selected Page 1")
+    validate_step("wait for expanded File menu")
+
+
 def test_cli_workflow_subcommands(tmp_path, monkeypatch, capsys):
     from freefall.cli import main
 
@@ -137,6 +188,92 @@ def test_brain_run_lines_executes_without_a_model(monkeypatch):
     assert result.status == "done" and result.commands == 2
     assert [e.kind for e in backend.posted].count("mouse_down") == 1
     assert not decider.calls or all(c["questions"] != [] for c in decider.calls)
+
+
+def _table(els, size=(1280, 831), table="t1"):
+    from freefall.elements import parse_table
+
+    return parse_table(dict(table=table, frame_seq=1, frame=list(size), elements=els))
+
+
+def _el(n, role, **kw):
+    e = dict(n=n, role=role, x=10, y=10, w=80, h=20)
+    e.update(kw)
+    return e
+
+
+def test_find_named_element_requires_a_single_match():
+    from freefall.brain.loop import _find_named_element
+
+    one = _table([_el(1, "AXButton", title="Send"), _el(2, "AXButton", title="Cancel")])
+    el, why = _find_named_element(one, "send")
+    assert el is not None and why == ""
+    # Two equally good matches: no target at all, with a reason (fail closed).
+    two = _table([
+        _el(1, "AXButton", title="Send"),
+        _el(2, "AXButton", title="Send"),
+    ])
+    el, why = _find_named_element(two, "Send")
+    assert el is None and "2 controls match" in why
+    el, why = _find_named_element(one, "Delete")
+    assert el is None and "no control named" in why
+    el, why = _find_named_element(None, "Send")
+    assert el is None and "no element table" in why
+
+
+def _brain_with_elements(monkeypatch, elements):
+    from brain_host import as_brain_host
+
+    as_brain_host(monkeypatch, "macos")
+    brain, backend, decider = _brain()
+    brain.elements = elements
+    return brain, backend
+
+
+class _FlipStore:
+    """An element store whose table changes after `before_flip` lookups."""
+
+    def __init__(self, first, second, before_flip=1):
+        self.first, self.second = first, second
+        self.left = before_flip
+
+    def for_frame(self, width, height):
+        t = self.first if self.left > 0 else self.second
+        self.left -= 1
+        return t
+
+
+def test_expect_is_rechecked_before_the_next_input(monkeypatch):
+    from freefall.elements import ElementStore
+
+    checked = _table([_el(1, "AXCheckBox", title="Send", checked=True)])
+    unchecked = _table([_el(1, "AXCheckBox", title="Send", checked=False)], table="t2")
+    store = _FlipStore(checked, unchecked)
+    brain, backend = _brain_with_elements(monkeypatch, store)
+    result = asyncio.run(brain.run_lines(["expect checked Send", "click 10 10"]))
+    assert result.status == "error" and result.commands == 1
+    assert "before input" in result.error
+    assert [e.kind for e in backend.posted].count("mouse_down") == 0
+
+
+def test_expect_then_input_passes_when_the_state_holds(monkeypatch):
+    checked = _table([_el(1, "AXCheckBox", title="Send", checked=True)])
+    store = _FlipStore(checked, checked, before_flip=99)
+    brain, backend = _brain_with_elements(monkeypatch, store)
+    result = asyncio.run(brain.run_lines(["expect checked Send", "click 10 10"]))
+    assert result.status == "done" and result.commands == 2
+    assert [e.kind for e in backend.posted].count("mouse_down") == 1
+
+
+def test_wait_for_named_control_with_state(monkeypatch):
+    store = _FlipStore(
+        _table([_el(1, "AXTab", title="Page 1", selected=True)]),
+        _table([_el(1, "AXTab", title="Page 1", selected=True)]),
+        before_flip=99,
+    )
+    brain, _ = _brain_with_elements(monkeypatch, store)
+    result = asyncio.run(brain.run_lines(["wait for selected Page 1"]))
+    assert result.status == "done" and result.commands == 1
 
 
 def test_brain_run_lines_stops_on_a_denied_line(monkeypatch):

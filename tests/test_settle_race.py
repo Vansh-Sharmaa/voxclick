@@ -240,6 +240,36 @@ def test_a_frame_captured_before_the_click_is_still_no_change_after_a_later_fail
     assert result.status == "done" and result.summary == "already submitted"
 
 
+def test_settle_reports_a_verdict_for_the_last_acting_line(monkeypatch):
+    # OpenSky-style per-step verdict: an acting line that leaves the screen
+    # unchanged says so to the model once, and the verdict names it.
+    from test_stop_before_send import build, dispatch
+
+    as_brain_host(monkeypatch, "macos")
+    brain, _, sink, _ = build()
+    brain.cfg.dry_run, brain.cfg.app_response_timeout_s = False, 0.01  # the ring never changes
+    dispatch(brain, "click 20 20")
+    assert sink.sent, "the click must reach the screen"
+    assert asyncio.run(brain._settle()) == "unconfirmed"
+    assert any("(unconfirmed)" in f for f in brain.feedback)
+    # Nothing acting since: no verdict, no new feedback.
+    before = len(brain.feedback)
+    assert asyncio.run(brain._settle()) == "none"
+    assert len(brain.feedback) == before
+
+
+def test_settle_calls_other_acting_lines_uncertain(monkeypatch):
+    from test_stop_before_send import build, dispatch
+
+    as_brain_host(monkeypatch, "macos")
+    brain, _, sink, _ = build()
+    brain.cfg.dry_run, brain.cfg.app_response_timeout_s = False, 0.01
+    dispatch(brain, 'type "hello"')
+    assert sink.sent
+    assert asyncio.run(brain._settle()) == "uncertain"
+    assert any("(uncertain)" in f for f in brain.feedback)
+
+
 def test_session_drops_a_captured_time_after_the_frame_ts(monkeypatch):
     async def go():
         async with client("background", platform="macos") as (ws, s):

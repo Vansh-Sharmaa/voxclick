@@ -7,11 +7,11 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace Freefall.Windows;
+namespace VoxClick.Windows;
 
 /// <summary>
 /// Calls read-only brain operations (today, quality, tasks...) over the brain's
-/// own local control channel. The brain writes <c>~/.freefall/control-&lt;port&gt;.json</c>
+/// own local control channel. The brain writes <c>~/.voxclick/control-&lt;port&gt;.json</c>
 /// with the control port and a random per-run token; every request must carry
 /// that token. Nothing here can post input or lift a stop: the control channel
 /// runs the same Session.call the CLI and MCP use.
@@ -26,7 +26,7 @@ public static class BrainControl
     public static string ControlFilePath(int brainPort) =>
         Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-            ".freefall",
+            ".voxclick",
             $"control-{brainPort}.json");
 
     public static int PortOf(string? brainUrl)

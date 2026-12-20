@@ -7,9 +7,9 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Shapes;
 using Windows.Graphics;
-using Freefall.Windows.UI;
+using VoxClick.Windows.UI;
 
-namespace Freefall.Windows;
+namespace VoxClick.Windows;
 
 public sealed class OverlayManager : IDisposable
 {
@@ -35,7 +35,7 @@ public sealed class OverlayManager : IDisposable
     {
         _overlayWindow = new Window
         {
-            Title = "Freefall Overlay"
+            Title = "VoxClick Overlay"
         };
 
         _overlayWindow.SystemBackdrop = null; // Transparent

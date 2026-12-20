@@ -68,6 +68,27 @@ def test_stuck_error_omits_typed_text(verb):
     assert "type [redacted]" in result.error and "sample message" not in result.error
 
 
+def test_the_same_click_twice_in_one_turn_is_posted_once_without_a_change():
+    # OpenSky's batch no-repeat: a second click on the same spot while the
+    # screen has shown nothing since cannot help, so it is refused outright.
+    brain, provider, backend, _ = _live('click 746 519\nclick 746 519\ndone "x"\n', max_turns=1)
+    asyncio.run(brain.run("open the video"))
+    assert _clicks(backend) == 1
+    assert any("same click again" in f for f in brain.feedback)
+
+
+def test_a_change_between_two_same_clicks_lets_the_second_run():
+    # A wizard's Next sits still; when each press turns the page, pressing
+    # again in the same turn is progress, not a repeat.
+    from test_brain import _screen_moves_after_each_action
+
+    brain, _, backend, _ = _live('click 746 519\nclick 746 519\ndone "x"\n', max_turns=1)
+    _screen_moves_after_each_action(brain)
+    asyncio.run(brain.run("next page"))
+    assert _clicks(backend) == 2
+    assert not any("same click again" in f for f in brain.feedback)
+
+
 def test_different_text_after_two_attempts_is_still_a_new_action():
     brain, _, backend, _ = _live(['type "one"\n', 'type "one"\n', 'type "two"\n'], max_turns=3)
     asyncio.run(brain.run("fill the box"))

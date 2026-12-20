@@ -252,6 +252,78 @@ def _mono_to_session(clock: SessionClock, mono: float | None) -> float | None:
     return None if mono is None else clock.from_mono(mono)
 
 
+
+def _find_named_element(table, name: str) -> tuple[dict | None, str]:
+    """The one element whose visible name/label/title/id matches `name`, or
+    (None, reason). Two controls matching equally well yield no target at all:
+    a workflow condition is never satisfied by a guess (OpenSky findLabel,
+    map.js:135-147)."""
+    if table is None:
+        return None, "no element table for this frame"
+    needle = " ".join(str(name or "").lower().split())
+    if not needle:
+        return None, "workflow control step has no control name"
+    matches: list[tuple[int, dict]] = []
+    for el in getattr(table, "elements", {}).values():
+        # element_name() from commands is canonical but we avoid tight coupling here.
+        candidates = []
+        for k in ("title", "label", "name", "placeholder", "help", "id", "value"):
+            v = el.get(k)
+            if isinstance(v, str) and v.strip():
+                candidates.append(" ".join(v.lower().split()))
+        if not candidates:
+            continue
+        # Exact match first, then whole-word/substring.
+        score = 0
+        for c in candidates:
+            if c == needle:
+                score = max(score, 3)
+            elif f" {needle} " in f" {c} ":
+                score = max(score, 2)
+            elif needle in c:
+                score = max(score, 1)
+        if score:
+            matches.append((score, el))
+    if not matches:
+        return None, f"no control named {name!r}"
+    top = max(s for s, _ in matches)
+    best = [el for s, el in matches if s == top]
+    if len(best) > 1:
+        return None, f"{len(best)} controls match {name!r}; it must name exactly one control"
+    return best[0], ""
+
+
+def _element_state_matches(el: dict, state: str | None) -> tuple[bool, str]:
+    """Best-effort state check for an element dict.
+
+    VoxClick element tables currently carry enabled/value and may carry
+    checked/selected/expanded/focused. Missing state fails closed with a clear reason.
+    """
+    st = (state or "").lower()
+    if st in {"checked", "unchecked"}:
+        v = el.get("checked")
+        if v is None:
+            # some controls expose value "1"/"0"
+            val = str(el.get("value", "")).strip().lower()
+            if val in {"1", "true", "checked", "on"}:
+                v = True
+            elif val in {"0", "false", "unchecked", "off"}:
+                v = False
+        if v is None:
+            return False, f"control does not expose checked state (needed for expect {st})"
+        return (v is True, "") if st == "checked" else (v is False, "")
+    if st in {"selected", "unselected"}:
+        v = el.get("selected")
+        if v is None:
+            return False, f"control does not expose selected state (needed for expect {st})"
+        return (v is True, "") if st == "selected" else (v is False, "")
+    if st in {"expanded", "collapsed"}:
+        v = el.get("expanded")
+        if v is None:
+            return False, f"control does not expose expanded state (needed for expect {st})"
+        return (v is True, "") if st == "expanded" else (v is False, "")
+    return False, f"unknown expected state {st!r}"
+
 class FrameSource(Protocol):
     def latest(self, n: int = 1) -> list[Frame]: ...
     def newest(self) -> Frame | None: ...
@@ -295,10 +367,15 @@ class Brain:
         pointer=None,
         elements=None,
         app_notes=None,
+        hooks: dict | None = None,
     ):
         self.provider = provider
         # The user's per-app notes (app_notes.AppNotes); None = none sent.
         self.app_notes = app_notes
+        # Hook system: dict of hook_name -> async callable that takes (brain, context)
+        # Hooks can intercept or augment brain behavior (e.g., logging, analytics,
+        # third-party integrations). Register them via Brain(hooks={"log": my_hook}).
+        self.hooks = hooks or {}
         # Pointer lane for `point "..."` lines; None = not available here.
         self.pointer = pointer
         # Accessibility element tables from the client (elements.ElementStore);
@@ -355,6 +432,11 @@ class Brain:
         self._last_dispatch_client_t: float | None = None  # the client's own clock (ack `at`)
         self._last_posted_client_t: float | None = None  # same, for _last_mutating_cmd only
         self._last_mutating_cmd: Command | None = None
+        # Per-step no-repeat (OpenSky guard.js:45-65): the last pointer click
+        # and the ring's change count right after it. The same click on the
+        # same spot (within 5 px) while nothing has changed since is refused.
+        self._last_click: tuple[str, str, int, int] | None = None
+        self._last_click_changes: int | None = None
         self._changes_at_mutation: int | None = None  # the ring's change count before that command
         self._seq_at_mutation: int | None = None  # the ring's newest frame seq before that command
         self._watchers: list[asyncio.Task] = []  # app-response clocks, outlive their turn
@@ -1018,6 +1100,25 @@ class Brain:
             self._log("repeat_skipped", line=cmd.raw)
             self._finish_timing(timing)
             return
+        if self._pointer_repeat(cmd):
+            # The same click on the same spot just left the screen unchanged:
+            # sending it again cannot help (OpenSky's batch no-repeat).
+            self._not_run(cmd)
+            if assessment is not None:
+                assessment.cancel()
+            await self.gate.finalize(cmd, Verdict("deny", "the same click again after no visible change"))
+            timing.dispatched_t = self.clock.now()
+            timing.extra["verdict"] = "deny"
+            timing.extra["repeat_skipped"] = True
+            self.confirmed.append(f"{cmd.as_written} (skipped: the same click again after no visible change)")
+            self.print(f"  SKIPPED {cmd.raw}: no visible effect last time")
+            self.feedback.append(
+                f"The screen did not change after {cmd.as_written}, so the same click again was skipped. "
+                "Check the screen and try a different target or action."
+            )
+            self._log("repeat_skipped", line=cmd.raw, kind="pointer")
+            self._finish_timing(timing)
+            return
         self._showed = True
         if cmd.verb == "inspect":
             self._inspected = True
@@ -1071,6 +1172,12 @@ class Brain:
             )
         else:
             verdict = await self._finalize(cmd, await assessment)
+        # Execute hooks if any are registered
+        for hook_name, hook_fn in self.hooks.items():
+            try:
+                await hook_fn(self, {"verdict": verdict, "cmd": cmd, "timing": timing})
+            except Exception as e:
+                self.print(f"Hook {hook_name} error: {e}")
         timing.extra["verdict"] = verdict.action
         if verdict.fast:
             timing.extra["risk_backend"] = verdict.backend
@@ -1149,6 +1256,16 @@ class Brain:
                 self._last_mutating_cmd, self._changes_at_mutation = cmd, changes0
                 self._seq_at_mutation = seq0
                 self._last_posted_client_t = res.posted_client_t
+                if cmd.verb in ("click", "double"):
+                    self._last_click = (
+                        cmd.verb,
+                        str(cmd.args.get("button") or "left"),
+                        int(cmd.args.get("x", 0)),
+                        int(cmd.args.get("y", 0)),
+                    )
+                    # The count from before this click: anything that changed
+                    # since (including the frame it caused) frees a new click.
+                    self._last_click_changes = changes0
         status = "ok" if res.error is None else f"error: {res.error}"
         if self.cfg.dry_run and res.events:
             status = "ok, simulated"
@@ -1586,6 +1703,24 @@ class Brain:
         no pointing or inspecting, no done."""
         return "say" in self._turn_verbs and self._turn_verbs <= {"say", "note", "task"}
 
+    def _pointer_repeat(self, cmd: Command) -> bool:
+        """Per-step no-repeat for a pointer click (OpenSky guard.js:45-65): the
+        same click on the same spot (within 5 px) while the screen has shown
+        nothing since the last one is refused, even inside one turn. Any
+        change since, or a different target, clears the memory."""
+        if cmd.verb not in ("click", "double"):
+            return False
+        last, since = self._last_click, self._last_click_changes
+        if last is None or since is None:
+            return False
+        verb, button, lx, ly = last
+        if verb != cmd.verb or button != str(cmd.args.get("button") or "left"):
+            return False  # another button is another action (a right-click menu)
+        if getattr(self.ring, "changes", since) != since:
+            return False  # something changed: a second click may be meaningful
+        x, y = int(cmd.args.get("x", 0)), int(cmd.args.get("y", 0))
+        return abs(x - lx) <= 5 and abs(y - ly) <= 5
+
     def _repeats(self, cmd: Command) -> bool:
         """Record an action line; True when it should not run: the last two
         turns ran these same actions and this turn is starting a third copy."""
@@ -1712,38 +1847,57 @@ class Brain:
             return False
         return rect[2] * rect[3] < self.cfg.replan_min_area * f.width * f.height
 
-    async def _settle(self) -> bool:
-        """Wait (bounded) until the screen shows a reaction to our last action.
-        True when a click or a Return since the last settle changed nothing on
-        screen (public #624): the model is told, and a done written after it
-        is not taken as done.
+    async def _settle(self) -> str:
+        """Wait (bounded) until the screen shows a reaction to our last action,
+        and return the step's verdict (OpenSky's changed|uncertain|unconfirmed):
+
+        changed      the screen changed after the action
+        unconfirmed  an acting line (click/double/el_press/Return) left the
+                     screen unchanged: the action probably did not take effect
+                     (public #624); a done written after it is not taken as done
+        uncertain    the screen did not change after another acting line (type,
+                     scroll, a shortcut): it may still have worked
+        none         nothing acting since the last settle, or a dry run
+
+        The verdict of an acting line goes to the model once, as feedback, so
+        the next turn reacts to it instead of guessing.
 
         A client's frame can reach the brain before the action's
         acknowledgement; when the client says when it posted the input and
         when each frame was captured, that frame counts (ring.shows_after)."""
-        no_change = False
+        verdict, cmd = "none", None
         if not self.cfg.dry_run and self._last_dispatch_t is not None:
+            cmd = self._last_mutating_cmd
             changed = await self.ring.wait_change_after(
                 self._last_dispatch_t, self.cfg.app_response_timeout_s, client_t=self._last_dispatch_client_t
             )
             moved = self._moved_since_mutation(self._last_posted_client_t)
-            if changed is None and not moved and self._last_mutating_cmd is not None:
-                cmd = self._last_mutating_cmd
+            if changed is not None or moved:
+                verdict = "changed"
+            elif cmd is not None:
                 if cmd.verb == "press" and "return" in cmd.args.get("keys", []):
-                    no_change = True
+                    verdict = "unconfirmed"
                     self.feedback.append(
-                        f"No visible screen change after {cmd.as_written}. "
+                        f"No visible screen change after {cmd.as_written} (unconfirmed). "
                         "In web browsers or background mode, Return may not submit the form: "
                         "try clicking the Search or Submit button or focusing the field first."
                     )
                 elif cmd.verb in ("click", "double", "el_press"):
-                    no_change = True
+                    verdict = "unconfirmed"
                     self.feedback.append(
-                        f"No visible screen change after {cmd.as_written}. "
+                        f"No visible screen change after {cmd.as_written} (unconfirmed). "
                         "Verify the target position or try a different control."
                     )
+                else:
+                    verdict = "uncertain"
+                    self.feedback.append(
+                        f"No visible screen change after {cmd.as_written} (uncertain). "
+                        "It may still have worked; check the current screen before repeating it."
+                    )
             self._last_mutating_cmd = None
-        return no_change
+        if cmd is not None and verdict == "changed":
+            self.feedback.append(f"Screen changed after {cmd.as_written} (changed).")
+        return verdict
 
     def _moved_since_mutation(self, client_t: float | None) -> bool:
         """The ring counted a changed frame since the last click or Return.
@@ -2177,6 +2331,9 @@ class Brain:
             return RunResult("error", error="no frames captured (Screen Recording permission?)")
         frame = self.ring.newest() or first
         result = RunResult("done")
+        # Conditions asserted by `expect` since the last input; each is
+        # re-verified on the newest table immediately before that input.
+        pending: list[tuple[str, str | None]] = []
         try:
             for i, line in enumerate(lines, 1):
                 if self.killswitch.stopped:
@@ -2185,11 +2342,37 @@ class Brain:
                 if self.clock.now() - self._run_started > self.cfg.max_seconds:
                     result.status = "timeout"
                     break
+                # Upper harness layer (OpenSky-style workflow controls): wait / wait for / expect.
+                control = None
+                try:
+                    from ..workflows import workflow_control as _workflow_control
+                    control = _workflow_control(line)
+                except Exception:
+                    control = None
+                if control:
+                    ok, err = await self._run_workflow_control(control, frame)
+                    result.commands += 1
+                    if not ok:
+                        result.status = "stopped" if self.killswitch.stopped else "error"
+                        result.error = err or f"line {i} failed: {line[:80]}"
+                        break
+                    if control.get("kind") in ("expect", "expect_named"):
+                        pending.append((str(control.get("name") or ""), control.get("state")))
+                    frame = self.ring.newest() or frame
+                    continue
                 table = self.elements.for_frame(frame.width, frame.height) if self.elements else None
                 cmd = parse_line(line, width=frame.width, height=frame.height, elements=table)
                 if not isinstance(cmd, Command) or "\n" in line or "\r" in line:
                     result.status, result.error = "error", f"invalid workflow line {i}: {line[:80]}"
                     break
+                if pending and cmd.verb in MUTATING:
+                    frame = self.ring.newest() or frame
+                    ok, err = await self._recheck_conditions(pending, frame)
+                    if not ok:
+                        result.status = "stopped" if self.killswitch.stopped else "error"
+                        result.error = f"line {i} skipped: {err}"
+                        break
+                    pending = []
                 t = self.clock.now()
                 timing = ActionTiming(1, i, cmd.raw, frame.t, t, t, t, t)
                 await self._dispatch(cmd, timing, frame)
@@ -2199,6 +2382,7 @@ class Brain:
                     result.status = "stopped" if self.killswitch.stopped else "error"
                     result.error = extra.get("error") or f"line {i} denied: {extra.get('verdict')}"
                     break
+                frame = self.ring.newest() or frame
             else:
                 result.summary = f"{len(lines)} step(s) ran"
         finally:
@@ -2209,6 +2393,66 @@ class Brain:
         result.timings = self.timings
         return result
 
+
+    async def _run_workflow_control(self, control: dict, frame) -> tuple[bool, str]:
+        """Handle a harness-layer workflow control step (OpenSky-style).
+
+        Returns (ok, error_message). Never injects input; only waits/checks state.
+        """
+        kind = control.get("kind")
+        if kind == "wait":
+            ms = max(0, min(15000, int(control.get("ms") or 0)))
+            await asyncio.sleep(ms / 1000.0)
+            return True, ""
+        name = str(control.get("name") or "").strip()
+        if not name:
+            return False, "workflow control step is missing a name"
+        deadline = self.clock.now() + (5.0 if kind == "wait_for" else 0.5)
+        want_state = control.get("state")
+        while True:
+            if self.killswitch.stopped:
+                return False, "stopped"
+            table = self.elements.for_frame(frame.width, frame.height) if self.elements else None
+            el, why = _find_named_element(table, name)
+            if el is not None and want_state:
+                ok, why_state = _element_state_matches(el, want_state)
+                if not ok:
+                    if kind == "expect_named":
+                        return False, why_state
+                    el, why = None, why_state
+            if kind in ("wait_for", "expect"):
+                if el is not None:
+                    return True, ""
+                if self.clock.now() >= deadline:
+                    if kind == "wait_for":
+                        return False, f"timed out waiting for control named {name!r}"
+                    return False, f"expected {want_state or 'named'} control {name!r}: {why}"
+            elif kind == "expect_named":
+                return (True, "") if el is not None else (
+                    False,
+                    f"expected control named {name!r}: {why}",
+                )
+            else:
+                return False, f"unknown workflow control: {kind}"
+            await asyncio.sleep(0.1)
+            frame = self.ring.newest() or frame
+
+    async def _recheck_conditions(self, pending: list[tuple[str, str | None]], frame) -> tuple[bool, str]:
+        """Re-verify `expect` conditions on the newest table right before the
+        next line injects input: a person can spend time on an approval and a
+        control can change while the gate runs (OpenSky recheckConditions,
+        workflows.js:250-264)."""
+        for name, state in pending:
+            frame = self.ring.newest() or frame
+            table = self.elements.for_frame(frame.width, frame.height) if self.elements else None
+            el, why = _find_named_element(table, name)
+            if el is None:
+                return False, f"before input: {why}"
+            if state:
+                ok, why_state = _element_state_matches(el, state)
+                if not ok:
+                    return False, f"before input: {why_state or f'{name!r} is no longer {state}'}"
+        return True, ""
     async def run(self, task: str) -> RunResult:
         """Run a task. Held keys and buttons are released however it ends,
         including a cancel (user stop, session closed) or an unexpected error."""
@@ -2278,6 +2522,11 @@ class Brain:
             self._stroke_capped = False
             self._turn_verbs = set()
             self._turn_actions, self._repeat_blocked = [], []
+            # The per-step no-repeat is within one turn (OpenSky's batch). A
+            # new plan may click the same spot again on purpose; the turn-level
+            # guard above already warns and then skips a third identical turn.
+            self._last_click = None
+            self._last_click_changes = None
             changes0 = getattr(self.ring, "changes", None)
             self._model_failed = False
             turn_task = asyncio.create_task(self._turn(turn))
@@ -2328,7 +2577,7 @@ class Brain:
             if self._done_summary is not None:
                 summary = self._done_summary
                 acted = self._last_mutating_cmd is not None
-                if (self.cfg.verify_done or acted) and await self._settle():
+                if (self.cfg.verify_done or acted) and await self._settle() == "unconfirmed":
                     # The done turn's own action changed nothing on screen
                     # (public #624): that is not done, whatever the summary says.
                     self.print("done refused: the last action changed nothing on screen")

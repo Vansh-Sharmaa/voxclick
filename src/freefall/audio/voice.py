@@ -98,6 +98,12 @@ class VoicePipeline:
     hints: list[str] = field(default_factory=list)
     # Optional wake phrase (comma-separated aliases); "" disables the gate.
     wake_word: str = ""
+    # Voice activity enhancement: adjust VAD thresholds based on background noise
+    vad_noise_adaptation: bool = True
+    # Minimum confidence for intent detection
+    intent_confidence: float = 0.8
+    # Seconds of silence before finalizing (overrides VAD hangover)
+    final_silence_ms: int | None = None
     # Optional brain.lang.LanguageLock: re-reads drifted transcripts in the
     # user's language. Duck-typed so audio/ never imports brain/ at module load.
     language_lock: Any = None
