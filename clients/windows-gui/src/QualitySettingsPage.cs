@@ -33,8 +33,8 @@ public sealed partial class QualitySettingsPage : Page
         header.Children.Add(_status);
 
         Content = SettingsUi.Page(
-            "Quality",
-            "Eval pass rates per suite, read-only. These are the suites and floors CI gates on, so a number here is a number that must hold.",
+            Loc.Get("qualitysettings.title"),
+            Loc.Get("qualitysettings.subtitle"),
             SettingsUi.Card("", null, header, _rows));
 
         _ = RunAsync();
@@ -45,7 +45,7 @@ public sealed partial class QualitySettingsPage : Page
     private async Task RunAsync()
     {
         _run.IsEnabled = false;
-        _status.Text = "Running the eval suites in the brain...";
+        _status.Text = Loc.Get("qualitysettings.running");
         _rows.Children.Clear();
         try
         {
@@ -53,12 +53,12 @@ public sealed partial class QualitySettingsPage : Page
             var reply = await BrainControl.CallAsync(_state.BrainUrl, "quality", timeoutMs: 120000);
             if (!reply.Ok)
             {
-                _status.Text = reply.Error ?? "The brain did not answer.";
+                _status.Text = reply.Error ?? Loc.Get("qualitysettings.noBrain");
                 return;
             }
 
             Render(reply.Value);
-            _status.Text = "Suites are the ones CI runs; floors are the minimum pass rates.";
+            _status.Text = Loc.Get("qualitysettings.note");
         }
         finally
         {
@@ -76,7 +76,8 @@ public sealed partial class QualitySettingsPage : Page
         var total = root.TryGetProperty("total", out var t) && t.ValueKind == JsonValueKind.Number ? t.GetInt32() : 0;
         var ok = root.TryGetProperty("ok", out var k) && k.ValueKind == JsonValueKind.True;
 
-        _status.Text = $"Overall {passed}/{total} ({overall:P0})" + (ok ? " · every floor holds." : " · BELOW FLOOR.");
+        _status.Text = Loc.Format("qualitysettings.overall", passed, total, overall.ToString("P0")) + " · "
+            + Loc.Get(ok ? "qualitysettings.allHold" : "qualitysettings.belowFloor");
         _status.Foreground = UiKit.Brush(ok ? "AppTextSecondaryBrush" : "AppTextPrimaryBrush");
         _status.FontWeight = ok ? Microsoft.UI.Text.FontWeights.Normal : Microsoft.UI.Text.FontWeights.SemiBold;
 
@@ -104,7 +105,7 @@ public sealed partial class QualitySettingsPage : Page
             });
             title.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run
             {
-                Text = $"  {sp}/{st}  {rate:P0}" + (floor > 0 ? $" (floor {floor:P0})" : ""),
+                Text = $"  {sp}/{st}  {rate:P0}" + (floor > 0 ? " " + Loc.Format("qualitysettings.floor", floor.ToString("P0")) : ""),
                 Foreground = UiKit.Brush("AppTextSecondaryBrush"),
             });
             row.Children.Add(title);
@@ -114,7 +115,7 @@ public sealed partial class QualitySettingsPage : Page
             {
                 foreach (var failure in failures.EnumerateArray())
                 {
-                    row.Children.Add(UiKit.Text("  failed: " + (failure.GetString() ?? ""), UiTextStyle.Caption, wrap: true));
+                    row.Children.Add(UiKit.Text(Loc.Get("qualitysettings.failed") + (failure.GetString() ?? ""), UiTextStyle.Caption, wrap: true));
                 }
             }
 

@@ -311,11 +311,13 @@ public sealed class AppState : INotifyPropertyChanged
     /// </summary>
     public ModelEndpoint CurrentModelEndpoint()
     {
-        var provider = _settingsManager.Get("Provider", Provider);
+        var provider = _settingsManager.Get("provider", "");
+        if (string.IsNullOrWhiteSpace(provider)) provider = _settingsManager.Get("Provider", Provider);
         if (string.IsNullOrWhiteSpace(provider)) provider = Provider;
-        var model = _settingsManager.Get("Model", Model);
+        var model = _settingsManager.Get("model", "");
+        if (string.IsNullOrWhiteSpace(model)) model = _settingsManager.Get("Model", Model);
         if (string.IsNullOrWhiteSpace(model)) model = Model;
-        var baseUrl = _settingsManager.Get("BaseUrl", _settingsManager.Get("baseUrl", ""));
+        var baseUrl = _settingsManager.Get("baseUrl", _settingsManager.Get("BaseUrl", ""));
         return ModelEndpoints.Resolve(
             provider, model, baseUrl,
             _settingsManager.Get("ApiKey", ""),
@@ -487,6 +489,34 @@ public sealed class AppState : INotifyPropertyChanged
         // The brain reads the model once at start, so a model change restarts
         // it just like a key or provider change (suppressed during LoadSettings).
         set { if (SetProperty(ref _model, value)) { _settingsManager.Set("model", value); BrainSettingsChanged(); } }
+    }
+
+    public void ApplyConnectionSettings(string provider, string model, bool reconnect = true, string? baseUrl = null)
+    {
+        provider = BrainLaunch.CanonicalProviderName(provider);
+        var nextModel = string.IsNullOrWhiteSpace(model)
+            ? BrainLaunch.DefaultModelForProvider(provider)
+            : model.Trim();
+        bool providerChanged, modelChanged, baseUrlChanged = false;
+        _suppressReconnect = true;
+        try
+        {
+            providerChanged = SetProperty(ref _provider, provider);
+            _settingsManager.Set("provider", provider);
+            modelChanged = SetProperty(ref _model, nextModel);
+            _settingsManager.Set("model", nextModel);
+            if (baseUrl != null)
+            {
+                var trimmed = baseUrl.Trim();
+                baseUrlChanged = !string.Equals(_settingsManager.Get("baseUrl", ""), trimmed, StringComparison.Ordinal);
+                _settingsManager.Set("baseUrl", trimmed);
+            }
+        }
+        finally
+        {
+            _suppressReconnect = false;
+        }
+        if (reconnect && (providerChanged || modelChanged || baseUrlChanged)) BrainSettingsChanged();
     }
 
     public bool DriveConsent
@@ -4506,9 +4536,9 @@ public sealed class AppState : INotifyPropertyChanged
     }
 
     // Workflow commands ("save workflow ...", "run workflow ...", "delete workflow ...",
-    // "list workflows") are owned by the brain (src/freefall/workflows.py) so the
+    // "list workflows") are owned by the brain (src/voxclick/workflows.py) so the
     // Windows app, the macOS app, the CLI and the model all share one store
-    // (~/.freefall/workflows.json) and every step passes the brain's safety gate.
+    // (~/.voxclick/workflows.json) and every step passes the brain's safety gate.
 
     internal static string CleanDictationText(string input)
     {
@@ -5918,6 +5948,7 @@ public sealed class AppState : INotifyPropertyChanged
         target.CmdId = source.CmdId;
         target.StepId = source.StepId;
         target.RunId = source.RunId;
+        target.TaskId = source.TaskId;
         target.Worker = source.Worker;
         target.AppName = source.AppName;
         target.Lane = source.Lane;
@@ -5955,7 +5986,9 @@ public sealed class AppState : INotifyPropertyChanged
 
     private void AttachStepToTask(StepRecord step)
     {
-        var task = _tasks.FirstOrDefault(IsTaskRunning) ?? _tasks.FirstOrDefault();
+        var task = !string.IsNullOrWhiteSpace(step.TaskId)
+            ? _tasks.FirstOrDefault(t => t.Id == step.TaskId)
+            : _tasks.FirstOrDefault(IsTaskRunning) ?? _tasks.FirstOrDefault();
         if (task == null) return;
         var existing = task.Steps.FirstOrDefault(s => s.Key == step.Key);
         if (existing != null)
@@ -6332,7 +6365,7 @@ public sealed class AppState : INotifyPropertyChanged
         var id = JsonString(data, "confirm_id");
         if (string.IsNullOrEmpty(id))
         {
-            RaiseNotice("Freefall asked for permission", "The request carried no id, so it was refused.");
+            RaiseNotice("VoxClick asked for permission", "The request carried no id, so it was refused.");
             return;
         }
 
@@ -6433,11 +6466,29 @@ public sealed class AppState : INotifyPropertyChanged
     {
         Mode = Enum.TryParse(_settingsManager.Get("mode"), out InputMode m) ? m : InputMode.Background;
         BrainUrl = _settingsManager.Get("brainUrl", BrainLaunch.DefaultBrainUrl);
+        // Canonical lowercase keys, with legacy capitalized keys accepted as
+        // read fallbacks so older saved settings keep working.
+        var legacyProvider = _settingsManager.Get("Provider", "");
+        var savedProvider = _settingsManager.Get("provider", "");
+        if (string.IsNullOrWhiteSpace(savedProvider)) savedProvider = legacyProvider;
+        if (string.IsNullOrWhiteSpace(savedProvider)) savedProvider = "OpenRouter";
+        savedProvider = BrainLaunch.CanonicalProviderName(savedProvider);
+        var legacyModel = _settingsManager.Get("Model", "");
+        var savedModel = _settingsManager.Get("model", "");
+        if (string.IsNullOrWhiteSpace(savedModel)) savedModel = legacyModel;
+        if (savedProvider == "OpenCode Zen" &&
+            savedModel is "big-pickle" or "gpt-5-nano" or "minimax-m2.5-free" or "kimi-k2.5-free")
+        {
+            savedModel = BrainLaunch.DefaultModelForProvider(savedProvider);
+        }
+        if (string.IsNullOrWhiteSpace(savedModel)) savedModel = BrainLaunch.DefaultModelForProvider(savedProvider);
+        var legacyBaseUrl = _settingsManager.Get("BaseUrl", "");
+        var savedBaseUrl = _settingsManager.Get("baseUrl", "");
+        if (string.IsNullOrWhiteSpace(savedBaseUrl)) savedBaseUrl = legacyBaseUrl;
+        if (!string.IsNullOrWhiteSpace(savedBaseUrl)) _settingsManager.Set("baseUrl", savedBaseUrl);
         // Read both before assigning Provider: its setter resets Model to the
         // provider default, which would otherwise clobber a saved custom model
         // (e.g. a 9Router/OpenAI-compatible model id with no preset default).
-        var savedProvider = _settingsManager.Get("provider", "OpenRouter");
-        var savedModel = _settingsManager.Get("model", BrainLaunch.DefaultModelForProvider("OpenRouter"));
         Provider = savedProvider;
         Model = savedModel;
         DriveConsent = _settingsManager.GetBool("driveConsent", false);
@@ -6446,7 +6497,7 @@ public sealed class AppState : INotifyPropertyChanged
         ShowBuddy = _settingsManager.GetBool("showBuddy", true);
         FollowCursor = _settingsManager.GetBool("followCursor", true);
         Speed = _settingsManager.GetDouble("speed", 0.5);
-        LetModelSeeFreefall = _settingsManager.GetBool("letModelSeeFreefall", true);
+        LetModelSeeVoxClick = _settingsManager.GetBool("letModelSeeVoxClick", true);
         DrawingOn = _settingsManager.GetBool("drawingOn", true);
         DrawingsVisible = _settingsManager.GetBool("drawingsVisible", true);
         CaptureMode = _settingsManager.Get("captureMode", "default");
@@ -6527,13 +6578,27 @@ public sealed class AppState : INotifyPropertyChanged
 
     public bool HasProviderKey(string provider)
     {
+        if (string.IsNullOrWhiteSpace(provider)) return false;
         var envVar = KeyEnvFor(provider);
+        if (string.IsNullOrWhiteSpace(envVar)) return false;
         return !string.IsNullOrEmpty(CredentialManager.Read(envVar) ?? Environment.GetEnvironmentVariable(envVar));
     }
 
     public static string KeyEnvFor(string provider)
     {
-        return provider.ToLower() switch
+        var p = (provider ?? "").Trim();
+        if (p.Length == 0) return "";
+        var upper = p.ToUpperInvariant();
+        // Already an account/env name (e.g. OPENAI_API_KEY, VOXCLICK_DEXTER_KEY).
+        if (upper.EndsWith("_API_KEY", StringComparison.Ordinal) ||
+            upper.EndsWith("_KEY", StringComparison.Ordinal) ||
+            upper.StartsWith("VOXCLICK_", StringComparison.Ordinal))
+        {
+            return upper;
+        }
+        var info = BrainLaunch.ProviderForName(p);
+        if (info != null) return info.KeyAccount ?? "";
+        return p.ToLowerInvariant() switch
         {
             "openai" => "OPENAI_API_KEY",
             "anthropic" => "ANTHROPIC_API_KEY",
@@ -6541,7 +6606,7 @@ public sealed class AppState : INotifyPropertyChanged
             "openrouter" => "OPENROUTER_API_KEY",
             "deepseek" => "DEEPSEEK_API_KEY",
             "vercel" => "AI_GATEWAY_API_KEY",
-            _ => provider.ToUpper() + "_API_KEY"
+            _ => upper.Replace('-', '_') + "_API_KEY"
         };
     }
 
@@ -6626,6 +6691,7 @@ public class TaskRecord
 
 public class StepRecord
 {
+    public string TaskId { get; set; } = "";
     public string Id { get; set; } = "";
     public string CmdId { get; set; } = "";
     public string StepId { get; set; } = "";
@@ -6720,6 +6786,7 @@ public class StepRecord
             CmdId = Scalar("cmd_id"),
             StepId = Str("step_id"),
             RunId = Str("run_id"),
+            TaskId = Scalar("task_id"),
             Text = text!,
             Line = Str("line"),
             Status = status,

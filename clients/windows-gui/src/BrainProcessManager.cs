@@ -90,15 +90,15 @@ public sealed class BrainProcessManager : IDisposable
         {
             psi.EnvironmentVariables["PYTHONPATH"] = BrainRuntime.PythonPathFor(runtime.ModuleRoot);
         }
-        psi.EnvironmentVariables["FREEFALL_APP_KEYS"] = string.Join(",", _state.KeyAccountsForBrain);
+        psi.EnvironmentVariables["VOXCLICK_APP_KEYS"] = string.Join(",", _state.KeyAccountsForBrain);
 
-        // Dynamic endpoint: the brain reads FREEFALL_<VENDOR>_BASE_URL, so a
+        // Dynamic endpoint: the brain reads VOXCLICK_<VENDOR>_BASE_URL, so a
         // user pointed Settings at 9Router/a custom server and the brain
         // follows without a second place to configure.
         var endpoint = _state.CurrentModelEndpoint();
         if (!string.IsNullOrWhiteSpace(endpoint.BaseUrl) && !string.IsNullOrWhiteSpace(endpoint.Vendor))
         {
-            var envName = "FREEFALL_" + endpoint.Vendor.ToUpperInvariant().Replace("-", "_") + "_BASE_URL";
+            var envName = "VOXCLICK_" + endpoint.Vendor.ToUpperInvariant().Replace("-", "_") + "_BASE_URL";
             psi.EnvironmentVariables[envName] = endpoint.BaseUrl;
         }
 

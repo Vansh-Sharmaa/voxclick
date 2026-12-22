@@ -4,10 +4,10 @@ import array
 import asyncio
 import math
 
-from freefall.audio import VoicePipeline, write_wav
-from freefall.audio.sources import wav_chunks
-from freefall.audio.wake import WakeGate, normalize_text, parse_phrases, strip_wake
-from freefall.config import Config, load_config
+from voxclick.audio import VoicePipeline, write_wav
+from voxclick.audio.sources import wav_chunks
+from voxclick.audio.wake import WakeGate, normalize_text, parse_phrases, strip_wake
+from voxclick.config import Config, load_config
 
 RATE = 16000
 
@@ -59,7 +59,7 @@ def test_wake_gate_object():
 
 
 def test_config_loads_wake_word(monkeypatch, tmp_path):
-    monkeypatch.setenv("FREEFALL_WAKE_WORD", "hey voxclick")
+    monkeypatch.setenv("VOXCLICK_WAKE_WORD", "hey voxclick")
     path = tmp_path / "empty.toml"
     path.write_text("", encoding="utf-8")
     cfg = load_config(path)

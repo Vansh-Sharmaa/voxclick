@@ -10,9 +10,9 @@ from types import SimpleNamespace
 import pytest
 from PIL import Image
 
-from freefall.config import Config
-from freefall.server.session import Session, decode_reference_image, region_crop
-from freefall.types import Frame
+from voxclick.config import Config
+from voxclick.server.session import Session, decode_reference_image, region_crop
+from voxclick.types import Frame
 
 
 def jpeg_bytes(w=128, h=96, color="white") -> bytes:
@@ -65,7 +65,7 @@ def test_region_crop_outside_the_frame_is_none():
 
 
 def test_region_maps_from_display_points_to_downscaled_frame_pixels():
-    from freefall.server.session import region_in_frame
+    from voxclick.server.session import region_in_frame
 
     displays = {1: {"id": 1, "width_pt": 2560, "height_pt": 1440, "scale": 1, "origin": [0, 0]}}
     f = Frame(jpeg=jpeg_bytes(1920, 1080), width=1920, height=1080, t=0.5, meta={"display": 1})
@@ -74,7 +74,7 @@ def test_region_maps_from_display_points_to_downscaled_frame_pixels():
 
 
 def test_region_maps_into_a_private_mode_crop():
-    from freefall.server.session import region_in_frame
+    from voxclick.server.session import region_in_frame
 
     displays = {1: {"id": 1, "width_pt": 1920, "height_pt": 1080, "scale": 1, "origin": [0, 0]}}
     # Private-mode frame: crop [100, 50, 800, 600] global points shown at 1600x1200.

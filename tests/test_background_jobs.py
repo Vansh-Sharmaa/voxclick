@@ -6,9 +6,9 @@ import asyncio
 
 from test_server import client, send, until
 
-from freefall.providers.fake import FakeProvider
-from freefall.server.session import parse_confirm_reply, split_background
-from freefall.shortcuts import ShortcutStore
+from voxclick.providers.fake import FakeProvider
+from voxclick.server.session import parse_confirm_reply, split_background
+from voxclick.shortcuts import ShortcutStore
 
 
 def test_split_background_prefix():
@@ -36,7 +36,7 @@ def test_background_task_runs_and_instant_command_runs_alongside(monkeypatch, tm
             await release.wait()
             yield 'done "background finished"'
 
-    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: Planner())
+    monkeypatch.setattr("voxclick.server.session.get_provider", lambda *_: Planner())
 
     async def run():
         async with client(confirmations=False) as (ws, s):
@@ -75,7 +75,7 @@ def test_background_completion_announces_and_stores_background_flag(monkeypatch,
         async def stream(self, *a, **kw):
             yield 'done "summarized"'
 
-    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: QuietPlanner())
+    monkeypatch.setattr("voxclick.server.session.get_provider", lambda *_: QuietPlanner())
 
     async def run():
         async with client(confirmations=False) as (ws, s):
@@ -98,7 +98,7 @@ def test_background_completion_announces_and_stores_background_flag(monkeypatch,
 
 def test_learned_shortcut_runs_before_the_model(monkeypatch, tmp_path):
     monkeypatch.setattr(
-        "freefall.server.session.get_provider",
+        "voxclick.server.session.get_provider",
         lambda *_: (_ for _ in ()).throw(AssertionError("model must not be called")),
     )
 
@@ -128,7 +128,7 @@ def test_voice_yes_resolves_pending_approval(monkeypatch, tmp_path):
             return self.text
 
     stt = STT()
-    monkeypatch.setattr("freefall.server.session.make_stt", lambda *a, **k: stt)
+    monkeypatch.setattr("voxclick.server.session.make_stt", lambda *a, **k: stt)
 
     async def run():
         async with client() as (ws, s):
@@ -151,11 +151,11 @@ def test_voice_yes_resolves_pending_approval(monkeypatch, tmp_path):
 
 
 def test_approval_timeout_cancels_and_says_so(tmp_path):
-    from freefall.commands import parse_line
-    from freefall.config import Config
-    from freefall.decide.fake import FakeDecider
-    from freefall.server.dispatch import WireGate
-    from freefall.server.session import Session
+    from voxclick.commands import parse_line
+    from voxclick.config import Config
+    from voxclick.decide.fake import FakeDecider
+    from voxclick.server.dispatch import WireGate
+    from voxclick.server.session import Session
 
     async def run():
         s = Session(Config(provider="fake", decider="fake", stt="fake:search"))

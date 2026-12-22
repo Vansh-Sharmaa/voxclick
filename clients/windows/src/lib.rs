@@ -1,7 +1,7 @@
-//! Freefall client for Windows.
+//! VoxClick client for Windows.
 //!
 //! The session, protocol, safety and privacy rules come from
-//! `freefall-client-core`. This crate adds the Windows backends:
+//! `voxclick-client-core`. This crate adds the Windows backends:
 //!
 //! - capture: Windows.Graphics.Capture. Full screen (the default): one
 //!   monitor item. Private mode (opt-in): one item per top-level window of
@@ -30,13 +30,13 @@ pub mod winlist;
 #[cfg(windows)]
 pub mod win;
 
-use freefall_client_core::fakes;
-use freefall_client_core::protocol::Mode;
-use freefall_client_core::runner::{self, Args, FAKE_TARGET, RunHooks};
-use freefall_client_core::serve::{self, ServeOptions, StartRequest};
-use freefall_client_core::transport::WsTransport;
+use voxclick_client_core::fakes;
+use voxclick_client_core::protocol::Mode;
+use voxclick_client_core::runner::{self, Args, FAKE_TARGET, RunHooks};
+use voxclick_client_core::serve::{self, ServeOptions, StartRequest};
+use voxclick_client_core::transport::WsTransport;
 
-pub const CLIENT_NAME: &str = "freefall-windows/0.2.0";
+pub const CLIENT_NAME: &str = "voxclick-windows/0.2.0";
 
 /// Shown before the first frame: what is shared, with whom, and how to stop.
 pub fn disclosure(a: &Args) -> String {
@@ -45,9 +45,9 @@ pub fn disclosure(a: &Args) -> String {
         None => "your full screen (display 1)".into(),
     };
     format!(
-        "Freefall is sharing {what} with the brain at {} until this run ends. \
+        "VoxClick is sharing {what} with the brain at {} until this run ends. \
          Windows draws a yellow border around what is shared. Press Esc twice to stop everything. \
-         Esc twice may not reach Freefall while a window running as administrator has focus; \
+         Esc twice may not reach VoxClick while a window running as administrator has focus; \
          click another window first, or close this terminal to stop.",
         a.brain
     )
@@ -83,7 +83,7 @@ pub fn main() -> i32 {
 /// GUI's `session.start`, so nothing here decides them.
 fn serve_engine(a: &Args) -> Result<(), String> {
     let fake = a.fake;
-    let host = move |start: &StartRequest| -> Result<(freefall_client_core::backend::Backends, RunHooks), String> {
+    let host = move |start: &StartRequest| -> Result<(voxclick_client_core::backend::Backends, RunHooks), String> {
         if fake {
             return Ok((
                 fakes::backends(start.private.as_ref().map(|_| FAKE_TARGET)).0,
@@ -101,7 +101,7 @@ fn serve_engine(a: &Args) -> Result<(), String> {
 }
 
 #[cfg(windows)]
-fn real_session(start: &StartRequest) -> Result<(freefall_client_core::backend::Backends, RunHooks), String> {
+fn real_session(start: &StartRequest) -> Result<(voxclick_client_core::backend::Backends, RunHooks), String> {
     win::init()?;
     let target = start.private.as_deref().map(win::find_target).transpose()?;
     let backends = win::backends(target, start.mode == Mode::Background)?;
@@ -118,7 +118,7 @@ fn real_session(start: &StartRequest) -> Result<(freefall_client_core::backend::
 }
 
 #[cfg(not(windows))]
-fn real_session(_: &StartRequest) -> Result<(freefall_client_core::backend::Backends, RunHooks), String> {
+fn real_session(_: &StartRequest) -> Result<(voxclick_client_core::backend::Backends, RunHooks), String> {
     Err("the real Windows backends run on Windows only; use --fake --serve here".into())
 }
 
@@ -126,7 +126,7 @@ fn real_session(_: &StartRequest) -> Result<(freefall_client_core::backend::Back
 fn real(a: &Args, output: impl FnMut(String)) -> Result<(), String> {
     win::init()?;
     let target = a.private.as_deref().map(win::find_target).transpose()?;
-    let backends = win::backends(target, a.mode == freefall_client_core::protocol::Mode::Background)?;
+    let backends = win::backends(target, a.mode == voxclick_client_core::protocol::Mode::Background)?;
     let monitor = win::monitor::Monitor::start()?;
     let hooks = RunHooks {
         // Unused without --private (full screen binds nothing).
@@ -184,6 +184,6 @@ mod tests {
         let drive = ["--fake".to_string(), "--mode".to_string(), "drive".to_string()];
         assert!(runner::parse_args(&drive).is_err());
         // The name the GUI sees in `hello.ok`.
-        assert_eq!(serve::hello_ok(CLIENT_NAME)["engine"], "freefall-windows/0.2.0");
+        assert_eq!(serve::hello_ok(CLIENT_NAME)["engine"], "voxclick-windows/0.2.0");
     }
 }

@@ -6,7 +6,7 @@ using System.Threading.Tasks;
 namespace VoxClick.Windows;
 
 /// <summary>
-/// The signed updater, through the brain's own <c>freefall update</c> command.
+/// The signed updater, through the brain's own <c>voxclick update</c> command.
 /// A check is one GET to GitHub; a download verifies the Ed25519-signed manifest
 /// and the installer's SHA-256 before the file is kept. Nothing here trusts a
 /// release that the brain's shipped update keys did not sign.

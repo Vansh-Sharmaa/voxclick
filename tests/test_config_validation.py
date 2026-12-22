@@ -9,27 +9,27 @@ from codecs import BOM_UTF8
 
 import pytest
 
-from freefall.config import ConfigError, load_config
+from voxclick.config import ConfigError, load_config
 
 
 def write(tmp_path, text: str):
-    path = tmp_path / "freefall.toml"
+    path = tmp_path / "voxclick.toml"
     path.write_text(text, encoding="utf-8")
     return path
 
 
 def test_utf8_config_from_windows_powershell(tmp_path, monkeypatch):
-    monkeypatch.delenv("FREEFALL_PROVIDER", raising=False)
-    path = tmp_path / "freefall.toml"
+    monkeypatch.delenv("VOXCLICK_PROVIDER", raising=False)
+    path = tmp_path / "voxclick.toml"
     path.write_bytes(BOM_UTF8 + b'provider = "fake:demo"\r\n')
     assert load_config(path).provider == "fake:demo"
 
 
 @pytest.mark.parametrize("body", [b"max_turns = [", b"# invalid UTF-8: \xff"])
 def test_invalid_config_after_utf8_bom_is_rejected(tmp_path, body):
-    path = tmp_path / "freefall.toml"
+    path = tmp_path / "voxclick.toml"
     path.write_bytes(BOM_UTF8 + body)
-    with pytest.raises(ConfigError, match="freefall.toml"):
+    with pytest.raises(ConfigError, match="voxclick.toml"):
         load_config(path)
 
 
@@ -82,7 +82,7 @@ def test_valid_values_still_load(tmp_path):
 
 
 def test_serve_flags_turn_off_brain_wake_gate_and_plans(tmp_path):
-    from freefall.cli import _config_from_args, build_parser
+    from voxclick.cli import _config_from_args, build_parser
 
     path = write(tmp_path, "")
     args = build_parser().parse_args(

@@ -1,0 +1,13 @@
+{
+  "voice_act_threshold": 0.7,
+  "voice_min_words": 4,
+  "vad_margin_db": 12.0,
+  "vad_min_db": -45.0,
+  "vad_start_ms": 90,
+  "vad_hangover_ms": 500,
+  "vad_noise_escape_ms": 750,
+  "vad_noise_escape_db": 10.0,
+  "vad_noise_steady_db": 6.0,
+  "vad_max_utterance_s": 20.0,
+  "stt_early": "auto"
+}

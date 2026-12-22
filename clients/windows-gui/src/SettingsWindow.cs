@@ -75,7 +75,7 @@ public sealed partial class SettingsWindow : Window
             Background = UiKit.Brush("AppBorderSubtleBrush"),
             VerticalAlignment = VerticalAlignment.Center,
         };
-        var sectionName = UiKit.Text("Settings", UiTextStyle.Secondary);
+        var sectionName = UiKit.Text(Loc.Get("settings.section"), UiTextStyle.Secondary);
         sectionName.VerticalAlignment = VerticalAlignment.Center;
         brand.Children.Add(badge);
         brand.Children.Add(brandName);
@@ -138,7 +138,7 @@ public sealed partial class SettingsWindow : Window
         footerButtons.Children.Add(cancelButton);
         footerButtons.Children.Add(saveButton);
 
-        var note = UiKit.Text("Changes save automatically.", UiTextStyle.Caption);
+        var note = UiKit.Text(Loc.Get("settings.autoSave"), UiTextStyle.Caption);
         note.VerticalAlignment = VerticalAlignment.Center;
 
         var footerGrid = new Grid
@@ -176,35 +176,35 @@ public sealed partial class SettingsWindow : Window
     {
         var stack = new StackPanel { Spacing = 2 };
 
-        AddGroup(stack, "Setup", new (string Label, string Tag, AppIconKind Icon)[]
+        AddGroup(stack, Loc.Get("settings.groupSetup"), new (string Label, string Tag, AppIconKind Icon)[]
         {
-            ("Connection", "ConnectionSettings", AppIconKind.Globe),
-            ("Models", "ModelsSettings", AppIconKind.Sliders),
-            ("Voice", "VoiceSettings", AppIconKind.Mic),
-            ("Preferences", "PreferencesSettings", AppIconKind.Settings),
-            ("General", "GeneralSettings", AppIconKind.Command),
+            (Loc.Get("settings.navConnection"), "ConnectionSettings", AppIconKind.Globe),
+            (Loc.Get("settings.navModels"), "ModelsSettings", AppIconKind.Sliders),
+            (Loc.Get("settings.navVoice"), "VoiceSettings", AppIconKind.Mic),
+            (Loc.Get("settings.navPreferences"), "PreferencesSettings", AppIconKind.Settings),
+            (Loc.Get("settings.navGeneral"), "GeneralSettings", AppIconKind.Command),
         });
-        AddGroup(stack, "Control", new (string Label, string Tag, AppIconKind Icon)[]
+        AddGroup(stack, Loc.Get("settings.groupControl"), new (string Label, string Tag, AppIconKind Icon)[]
         {
-            ("Permissions", "PermissionsSettings", AppIconKind.Shield),
-            ("Shortcuts", "ShortcutsSettings", AppIconKind.Keyboard),
-            ("Commands", "PersonalCommandsSettings", AppIconKind.Pointer),
-            ("Phone", "PhoneSettings", AppIconKind.Globe),
-            ("Practice", "PracticeSettings", AppIconKind.Play),
+            (Loc.Get("settings.navPermissions"), "PermissionsSettings", AppIconKind.Shield),
+            (Loc.Get("settings.navShortcuts"), "ShortcutsSettings", AppIconKind.Keyboard),
+            (Loc.Get("settings.navCommands"), "PersonalCommandsSettings", AppIconKind.Pointer),
+            (Loc.Get("settings.navPhone"), "PhoneSettings", AppIconKind.Globe),
+            (Loc.Get("settings.navPractice"), "PracticeSettings", AppIconKind.Play),
         });
-        AddGroup(stack, "Trust", new (string Label, string Tag, AppIconKind Icon)[]
+        AddGroup(stack, Loc.Get("settings.groupTrust"), new (string Label, string Tag, AppIconKind Icon)[]
         {
-            ("Safety", "SafetySettings", AppIconKind.Lock),
-            ("Privacy", "PrivacySettings", AppIconKind.Eye),
-            ("App Notes", "AppNotesSettings", AppIconKind.Folder),
-            ("Reminders", "RemindersSettings", AppIconKind.History),
-            ("Memory", "MemorySettings", AppIconKind.Search),
-            ("History", "HistorySettings", AppIconKind.History),
-            ("Quality", "QualitySettings", AppIconKind.Check),
+            (Loc.Get("settings.navSafety"), "SafetySettings", AppIconKind.Lock),
+            (Loc.Get("settings.navPrivacy"), "PrivacySettings", AppIconKind.Eye),
+            (Loc.Get("settings.navAppNotes"), "AppNotesSettings", AppIconKind.Folder),
+            (Loc.Get("settings.navReminders"), "RemindersSettings", AppIconKind.History),
+            (Loc.Get("settings.navMemory"), "MemorySettings", AppIconKind.Search),
+            (Loc.Get("settings.navHistory"), "HistorySettings", AppIconKind.History),
+            (Loc.Get("settings.navQuality"), "QualitySettings", AppIconKind.Check),
         });
-        AddGroup(stack, "System", new (string Label, string Tag, AppIconKind Icon)[]
+        AddGroup(stack, Loc.Get("settings.groupSystem"), new (string Label, string Tag, AppIconKind Icon)[]
         {
-            ("Advanced", "AdvancedSettings", AppIconKind.Monitor),
+            (Loc.Get("settings.navAdvanced"), "AdvancedSettings", AppIconKind.Monitor),
         });
 
         return stack;
@@ -294,7 +294,7 @@ public sealed partial class SettingsWindow : Window
     {
         UiKit.ConfigureWindow(
             this,
-            "VoxClick Settings",
+            Loc.Get("settings.title"),
             WindowWidthDip,
             WindowHeightDip,
             resizable: true,
@@ -486,42 +486,34 @@ public sealed partial class ConnectionSettingsPage : Page
         // is resolved dynamically (see ModelEndpoints.Resolve) from the
         // provider + Base URL + model + per-provider key below, so any
         // OpenAI-compatible server (9Router, Ollama, LM Studio, a custom
-        // URL…) works without a code change.
-        var providers = new[]
-        {
-            "Google Gemini",
-            "Gemini Live · Google AI Studio",
-            "OpenAI",
-            "Anthropic",
-            "OpenRouter",
-            "DeepSeek",
-            "Ollama (Local)",
-            "9Router (OpenAI-compatible)",
-            "OpenAI-compatible (custom)",
-            "LM Studio (local)",
-            "vLLM (local)"
-        };
-        string[] ModelsFor(string provider) => provider switch
-        {
-            "Google Gemini" => new[] { "gemini-3.1-flash-lite", "gemini-2.5-flash", "gemini-2.5-pro" },
-            "Gemini Live · Google AI Studio" => new[] { "gemini-4-live · Voice", "gemini-3.8-live · Voice" },
-            "OpenAI" => new[] { "gpt-4o", "gpt-4o-realtime", "gpt-6-luna" },
-            "Anthropic" => new[] { "claude-3-7-sonnet", "claude-haiku-5-5" },
-            "OpenRouter" => new[] { "anthropic/claude-haiku-5.5" },
-            _ => Array.Empty<string>(), // discovered from the endpoint, or typed
-        };
-        string KeyAccountFor(string provider) =>
-            BrainLaunch.ProviderForName(provider)?.KeyAccount ?? "GEMINI_API_KEY";
+        // URL…) works without a code change. The list comes from the shared
+        // providers.json so it cannot drift from the brain.
+        var providers = BrainLaunch.PlannerProviderNames.ToArray();
+        if (providers.Length == 0) providers = new[] { "OpenRouter" };
+        string[] ModelsFor(string provider) => BrainLaunch.ModelSuggestionsForProvider(provider).ToArray();
+        string? KeyAccountFor(string provider) => BrainLaunch.ProviderForName(provider)?.KeyAccount;
         string KeyFor(string provider)
         {
             var account = KeyAccountFor(provider);
-            return CredentialManager.Read(account)
-                ?? (account == "GEMINI_API_KEY" ? settings.Get("ApiKey", "") : "")
-                ?? "";
+            if (string.IsNullOrWhiteSpace(account)) return "";
+            var saved = CredentialManager.Read(account);
+            if (!string.IsNullOrWhiteSpace(saved)) return saved;
+            if (account == "GEMINI_API_KEY") return settings.Get("ApiKey", "");
+            return "";
+        }
+        string Setting(string lowerKey, string legacyKey)
+        {
+            var value = settings.Get(lowerKey, "");
+            return !string.IsNullOrWhiteSpace(value) ? value : settings.Get(legacyKey, "");
         }
 
-        var savedProvider = settings.Get("Provider", providers[0]);
-        if (!providers.Contains(savedProvider)) savedProvider = providers[0];
+        var savedProvider = Setting("provider", "Provider");
+        if (string.IsNullOrWhiteSpace(savedProvider)) savedProvider = "OpenRouter";
+        savedProvider = BrainLaunch.CanonicalProviderName(savedProvider);
+        if (!providers.Contains(savedProvider))
+        {
+            savedProvider = providers.Contains("OpenRouter") ? "OpenRouter" : providers[0];
+        }
         var providerCombo = SettingsUi.Combo(providers);
         providerCombo.SelectedItem = savedProvider;
 
@@ -531,108 +523,77 @@ public sealed partial class ConnectionSettingsPage : Page
 
         // Model: editable, so a router/local model id (oc-gpt, a combo, …)
         // can be typed or filled by discovery instead of fixed choices.
-        var savedModel = settings.Get("Model", "");
+        var savedModel = Setting("model", "Model");
+        if (savedProvider == "OpenCode Zen" &&
+            savedModel is "big-pickle" or "gpt-5-nano" or "minimax-m2.5-free" or "kimi-k2.5-free")
+        {
+            savedModel = BrainLaunch.DefaultModelForProvider(savedProvider);
+        }
+        if (string.IsNullOrWhiteSpace(savedModel)) savedModel = BrainLaunch.DefaultModelForProvider(savedProvider);
         var modelCombo = SettingsUi.Combo(ModelsFor(savedProvider));
         modelCombo.IsEditable = true;
-        if (ModelsFor(savedProvider).Contains(savedModel))
+        void FillModels(string provider, string? preferred)
         {
-            modelCombo.SelectedItem = savedModel;
+            var models = ModelsFor(provider);
+            var info = BrainLaunch.ProviderForName(provider);
+            var target = !string.IsNullOrWhiteSpace(preferred)
+                ? preferred!.Trim()
+                : !string.IsNullOrWhiteSpace(info?.DefaultModel) ? info!.DefaultModel : "";
+            modelCombo.Items.Clear();
+            foreach (var m in models) modelCombo.Items.Add(m);
+            if (target.Length > 0 && models.Contains(target))
+            {
+                modelCombo.SelectedItem = target;
+            }
+            else if (target.Length > 0)
+            {
+                modelCombo.Text = target;
+            }
+            else if (models.Length > 0)
+            {
+                modelCombo.SelectedItem = models[0];
+            }
+            else
+            {
+                modelCombo.Text = "";
+            }
         }
-        else if (!string.IsNullOrWhiteSpace(savedModel))
-        {
-            modelCombo.Text = savedModel;
-        }
-        else if (ModelsFor(savedProvider).Length > 0)
-        {
-            modelCombo.SelectedItem = ModelsFor(savedProvider)[0];
-        }
+        FillModels(savedProvider, savedModel);
 
         var baseUrlBox = UiKit.TextInput(
             "e.g. http://localhost:20128/v1 (9Router) — empty = provider default",
-            settings.Get("BaseUrl", ""));
+            Setting("baseUrl", "BaseUrl"));
 
         var presetBaseUrls = providers
-            .Select(p => BrainLaunch.ProviderForName(p)?.DefaultBaseUrl ?? "")
+            .Select(p => ModelEndpoints.NormalizeBaseUrl(BrainLaunch.ProviderForName(p)?.DefaultBaseUrl ?? ""))
             .Where(u => u.Length > 0).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        bool IsPresetOrEmptyBaseUrl(string? url)
+        {
+            var normalized = ModelEndpoints.NormalizeBaseUrl(url ?? "");
+            return normalized.Length == 0 || presetBaseUrls.Contains(normalized);
+        }
         var syncing = false;
         string CurrentModelText() =>
             (modelCombo.SelectedItem as string) ?? modelCombo.Text ?? "";
 
         providerCombo.SelectionChanged += (s, e) =>
         {
-            if (providerCombo.SelectedItem is not string val) return;
-            var mgr = (Application.Current as App)?.GetService<SettingsManager>()!;
-            mgr.Set("Provider", val);
-            if (_state != null) _state.Provider = val;
-
+            if (syncing || providerCombo.SelectedItem is not string val) return;
             syncing = true;
             try
             {
                 var info = BrainLaunch.ProviderForName(val);
                 keyBox.Password = KeyFor(val);
-                if (string.IsNullOrWhiteSpace(baseUrlBox.Text) || presetBaseUrls.Contains(baseUrlBox.Text.Trim()))
+                if (IsPresetOrEmptyBaseUrl(baseUrlBox.Text))
                 {
                     baseUrlBox.Text = info?.DefaultBaseUrl ?? "";
                 }
-                var known = ModelsFor(savedProvider);
-                var current = CurrentModelText();
-                var presetDefault = BrainLaunch.ProviderForName(savedProvider)?.DefaultModel ?? "";
-                if (current.Length == 0 || known.Contains(current) || current == presetDefault)
-                {
-                    modelCombo.Items.Clear();
-                    foreach (var m in ModelsFor(val)) modelCombo.Items.Add(m);
-                    if (!string.IsNullOrWhiteSpace(info?.DefaultModel) && ModelsFor(val).Contains(info.DefaultModel))
-                    {
-                        modelCombo.SelectedItem = info.DefaultModel;
-                    }
-                    else if (!string.IsNullOrWhiteSpace(info?.DefaultModel))
-                    {
-                        modelCombo.Text = info.DefaultModel;
-                    }
-                    else if (ModelsFor(val).Length > 0)
-                    {
-                        modelCombo.SelectedItem = ModelsFor(val)[0];
-                    }
-                    else
-                    {
-                        modelCombo.Text = "";
-                    }
-                }
+                FillModels(val, info?.DefaultModel);
             }
             finally
             {
                 syncing = false;
             }
-            savedProvider = val;
-        };
-
-        keyBox.PasswordChanged += (s, e) =>
-        {
-            if (syncing) return;
-            var mgr = (Application.Current as App)?.GetService<SettingsManager>()!;
-            mgr.Set("ApiKey", keyBox.Password);
-            var account = KeyAccountFor(providerCombo.SelectedItem as string ?? savedProvider);
-            if (!string.IsNullOrWhiteSpace(keyBox.Password))
-                CredentialManager.Write(account, keyBox.Password);
-        };
-
-        void SaveModel(string val)
-        {
-            ((Application.Current as App)?.GetService<SettingsManager>()!).Set("Model", val);
-            if (_state != null) _state.Model = val;
-        }
-        modelCombo.SelectionChanged += (s, e) =>
-        {
-            if (!syncing && modelCombo.SelectedItem is string val) SaveModel(val);
-        };
-        modelCombo.LostFocus += (s, e) =>
-        {
-            if (!syncing && !string.IsNullOrWhiteSpace(modelCombo.Text)) SaveModel(modelCombo.Text.Trim());
-        };
-
-        baseUrlBox.TextChanged += (s, e) =>
-        {
-            ((Application.Current as App)?.GetService<SettingsManager>()!).Set("BaseUrl", baseUrlBox.Text);
         };
 
         // Dynamic discovery: ask the configured endpoint for its models and
@@ -642,14 +603,14 @@ public sealed partial class ConnectionSettingsPage : Page
         {
             try
             {
-                discoverStatus.Text = "Discovering models…";
+                SetConnectionStatus(discoverStatus, "Discovering models…", pending: true);
                 var provider = providerCombo.SelectedItem as string ?? savedProvider;
-                var ep = ModelEndpoints.Resolve(provider, CurrentModelText(), baseUrlBox.Text,
-                    keyBox.Password, a => CredentialManager.Read(a),
-                    n => Environment.GetEnvironmentVariable(n));
+                var ep = ResolveFormEndpoint(keyBox.Password, provider, CurrentModelText(), baseUrlBox.Text);
                 if (ep.Protocol != ModelProtocol.OpenAICompatible)
                 {
-                    discoverStatus.Text = "Discovery needs an OpenAI-compatible endpoint — pick 9Router, OpenAI-compatible (custom), Ollama or LM Studio.";
+                    SetConnectionStatus(discoverStatus,
+                        "Discovery needs an OpenAI-compatible endpoint — pick 9Router, OpenAI-compatible (custom), Ollama, LM Studio, or OpenCode Zen.",
+                        error: true);
                     return;
                 }
                 var models = await ModelClient.DiscoverModelsAsync(ep.BaseUrl, ep.ApiKey, CancellationToken.None);
@@ -657,22 +618,47 @@ public sealed partial class ConnectionSettingsPage : Page
                 var offered = vision.Count > 0 ? vision : models.Select(m => m.Id).ToList();
                 if (offered.Count == 0)
                 {
-                    discoverStatus.Text = $"No models advertised by {ep.BaseUrl}. Type a model id instead.";
+                    SetConnectionStatus(discoverStatus, $"No models advertised by {ep.BaseUrl}. Type a model id instead.", error: true);
                     return;
                 }
                 modelCombo.Items.Clear();
                 foreach (var m in offered) modelCombo.Items.Add(m);
                 modelCombo.SelectedItem = offered.Contains(ep.Model) ? ep.Model : offered[0];
-                discoverStatus.Text = vision.Count > 0
-                    ? $"Found {vision.Count} vision model(s) at {ep.BaseUrl}."
-                    : $"Found {offered.Count} model(s) at {ep.BaseUrl} (none advertised as vision-capable — check the model can see images).";
+                SetConnectionStatus(discoverStatus, vision.Count > 0
+                    ? $"Found {vision.Count} vision model(s) at {ep.BaseUrl}. Click Test API to verify chat."
+                    : $"Found {offered.Count} model(s) at {ep.BaseUrl} (none advertised as vision-capable — check the model can see images).");
             }
             catch (Exception ex)
             {
-                discoverStatus.Text = $"Could not reach the endpoint: {ex.Message} Is 9Router (or your server) running?";
+                SetConnectionStatus(discoverStatus,
+                    $"Could not discover models: {ex.Message} Check that the server is running and the Base URL is correct.",
+                    error: true);
             }
         }
         var discoverButton = UiKit.SecondaryButton("Discover models", () => { _ = DiscoverAsync(); });
+
+        void SelectOpenCode()
+        {
+            var info = BrainLaunch.ProviderForName("OpenCode Zen") ?? BrainLaunch.ProviderForName("opencode");
+            var name = info?.Name ?? "OpenCode Zen";
+            var model = info?.DefaultModel ?? "mimo-v2.6-flash-free";
+            var baseUrl = info?.DefaultBaseUrl ?? "https://opencode.ai/inference/openai/v1";
+            syncing = true;
+            try
+            {
+                if (providers.Contains(name)) providerCombo.SelectedItem = name;
+                keyBox.Password = KeyFor(name);
+                baseUrlBox.Text = baseUrl;
+                FillModels(name, model);
+            }
+            finally
+            {
+                syncing = false;
+            }
+            SetConnectionStatus(discoverStatus,
+                "OpenCode Zen selected. Free models only work inside the OpenCode app; paste an OpenCode Go/paid API key, then click Test API or Save.");
+        }
+        var selectOpenCodeButton = UiKit.SecondaryButton("Select OpenCode Zen (key required)", () => SelectOpenCode(), AppIconKind.Check);
 
         // Language
         var languageOptions = new[] { "Auto-detect", "English", "Hinglish", "Hindi", "Spanish", "French", "German", "Japanese", "Chinese" };
@@ -710,11 +696,14 @@ public sealed partial class ConnectionSettingsPage : Page
 
         var providerSection = SettingsUi.Card(
             "Provider & model",
-            "Choose your AI provider, model and credentials. 9Router/custom endpoints use the Base URL below.",
+            "Choose your AI provider, model and credentials. Test API sends one tiny real chat request so you can see whether the model actually answers.",
             UiKit.Field("Provider", providerCombo),
-            UiKit.Field("API key", keyBox, "Saved per provider in Windows Credential Manager. Local servers (9Router, Ollama…) may not need one."),
+            UiKit.Field("API key", keyBox, "Saved per provider in Windows Credential Manager. OpenCode Zen free models only work inside the OpenCode app; external clients need an OpenCode Go/paid key. Local servers (9Router, Ollama…) may not need one."),
             UiKit.Field("Model", modelCombo, "Type any model id, or discover vision models from your endpoint."),
+            SettingsUi.SmallButton("Test API", async () => await TestApiKeyAsync(keyBox.Password, providerCombo.SelectedItem as string ?? savedProvider, CurrentModelText(), baseUrlBox.Text, this.XamlRoot, discoverStatus), AppIconKind.Refresh, primary: true),
+            SettingsUi.SmallButton(Loc.Get("common.save"), async () => await SaveApiKeyAsync(keyBox, providerCombo.SelectedItem as string ?? savedProvider, CurrentModelText(), baseUrlBox.Text, settings, this.XamlRoot, discoverStatus), AppIconKind.Check),
             discoverButton,
+            selectOpenCodeButton,
             discoverStatus);
 
         var endpointSection = SettingsUi.Card(
@@ -730,11 +719,235 @@ public sealed partial class ConnectionSettingsPage : Page
             SettingsUi.Row("Use local Whisper for voice", "Keeps speech-to-text on this PC.", whisperToggle, AppIconKind.Mic));
 
         Content = SettingsUi.Page(
-            "Connection",
-            "Connect VoxClick to a model provider and tune how the session runs.",
+            Loc.Get("settings.pageConnection"),
+            Loc.Get("settings.pageConnectionSubtitle"),
             providerSection,
             endpointSection,
             speechSection);
+
+        Loaded += async (_, _) =>
+        {
+            if (_autoTested || XamlRoot == null) return;
+            _autoTested = true;
+            await TestApiKeyAsync(
+                keyBox.Password,
+                providerCombo.SelectedItem as string ?? savedProvider,
+                CurrentModelText(),
+                baseUrlBox.Text,
+                XamlRoot,
+                discoverStatus,
+                showToast: false);
+        };
+    }
+
+    private bool _autoTested;
+
+    private static void SetConnectionStatus(TextBlock status, string message, bool error = false, bool pending = false)
+    {
+        status.Text = message;
+        status.Foreground = UiKit.Brush(error ? "AppTextPrimaryBrush" : pending ? "AppTextSecondaryBrush" : "AppTextSecondaryBrush");
+        status.FontWeight = error
+            ? Microsoft.UI.Text.FontWeights.SemiBold
+            : Microsoft.UI.Text.FontWeights.Normal;
+    }
+
+    private static bool SupportsHttpApiTest(ModelEndpoint endpoint) =>
+        endpoint.Protocol != ModelProtocol.Gemini ||
+        endpoint.Vendor.Equals("gemini", StringComparison.OrdinalIgnoreCase);
+
+    private static ModelEndpoint ResolveFormEndpoint(string? apiKey, string provider, string model, string? baseUrl)
+    {
+        var effectiveModel = string.IsNullOrWhiteSpace(model)
+            ? BrainLaunch.DefaultModelForProvider(provider)
+            : model.Trim();
+        return ModelEndpoints.Resolve(
+            provider,
+            effectiveModel,
+            baseUrl ?? "",
+            "",
+            account => !string.IsNullOrWhiteSpace(apiKey) ? apiKey!.Trim() : CredentialManager.Read(account),
+            name => Environment.GetEnvironmentVariable(name));
+    }
+
+    private async Task TestApiKeyAsync(string apiKey, string provider, string model, string baseUrl, Microsoft.UI.Xaml.XamlRoot xamlRoot, TextBlock? status = null, bool showToast = true)
+    {
+        try
+        {
+            var ep = ResolveFormEndpoint(apiKey, provider, model, baseUrl);
+            if (!SupportsHttpApiTest(ep))
+            {
+                var skip = $"{ep.Label} does not use an HTTP chat API test (it runs locally or through its own app).";
+                if (status != null) SetConnectionStatus(status, skip);
+                if (showToast) UiKit.ShowSuccess(skip, xamlRoot);
+                return;
+            }
+            var info = BrainLaunch.ProviderForName(provider);
+            var missingKey = ep.RequiresApiKey && string.IsNullOrWhiteSpace(ep.ApiKey) &&
+                info?.KeyAccount != null &&
+                !ep.Vendor.Equals("opencode", StringComparison.OrdinalIgnoreCase);
+            if (missingKey)
+            {
+                var hint = ep.Protocol == ModelProtocol.Gemini
+                    ? $"Paste a {ep.Label} API key first."
+                    : $"No API key saved for {ep.Label}. Paste your key above first.";
+                if (status != null) SetConnectionStatus(status, hint, error: true);
+                if (showToast) UiKit.ShowError(hint, xamlRoot);
+                return;
+            }
+            if (string.IsNullOrWhiteSpace(ep.Model))
+            {
+                const string noModel = "No model selected. Type or discover a model id first.";
+                if (status != null) SetConnectionStatus(status, noModel, error: true);
+                if (showToast) UiKit.ShowError(noModel, xamlRoot);
+                return;
+            }
+
+            if (status != null)
+            {
+                SetConnectionStatus(status, $"Testing a real API request with {ep.Label} ({ep.Model})…", pending: true);
+            }
+            var result = await ModelClient.TestConnectionAsync(ep, CancellationToken.None);
+            if (status != null)
+            {
+                SetConnectionStatus(status, result.Ok ? $"API OK: {result.Message}" : $"API test failed: {result.Message}", error: !result.Ok);
+            }
+            if (showToast)
+            {
+                if (result.Ok) UiKit.ShowSuccess(result.Message, xamlRoot);
+                else UiKit.ShowError(result.Message, xamlRoot);
+            }
+        }
+        catch (Exception ex)
+        {
+            var message = $"Could not test API: {ex.Message}";
+            if (status != null) SetConnectionStatus(status, message, error: true);
+            if (showToast) UiKit.ShowError(message, xamlRoot);
+        }
+    }
+
+    private async Task SaveApiKeyAsync(PasswordBox keyBox, string provider, string model, string baseUrl, SettingsManager settings, Microsoft.UI.Xaml.XamlRoot xamlRoot, TextBlock? status = null)
+    {
+        try
+        {
+            var enteredKey = (keyBox.Password ?? "").Trim();
+            var info = BrainLaunch.ProviderForName(provider);
+            var canonical = BrainLaunch.CanonicalProviderName(provider);
+            var account = info?.KeyAccount;
+            var nextModel = string.IsNullOrWhiteSpace(model)
+                ? info?.DefaultModel ?? BrainLaunch.DefaultModelForProvider(canonical)
+                : model.Trim();
+
+            var effectiveKey = enteredKey;
+            if (effectiveKey.Length == 0 && !string.IsNullOrWhiteSpace(account))
+            {
+                effectiveKey = (CredentialManager.Read(account) ?? "").Trim();
+                if (effectiveKey.Length == 0 && account == "GEMINI_API_KEY")
+                {
+                    effectiveKey = settings.Get("ApiKey", "").Trim();
+                }
+            }
+
+            var ep = ResolveFormEndpoint(effectiveKey, canonical, nextModel, baseUrl);
+            var keyRequired = account != null && ep.RequiresApiKey;
+            if (keyRequired && string.IsNullOrWhiteSpace(ep.ApiKey))
+            {
+                var message = ep.Vendor.Equals("opencode", StringComparison.OrdinalIgnoreCase)
+                    ? "Enter an OpenCode API key first. OpenCode Zen free models only work inside the OpenCode app; external clients need an OpenCode Go/paid key (opencode.ai)."
+                    : $"Paste a {ep.Label} API key first.";
+                if (status != null) SetConnectionStatus(status, message, error: true);
+                UiKit.ShowError(message, xamlRoot);
+                return;
+            }
+
+            var testable = SupportsHttpApiTest(ep);
+            ModelClient.ConnectionTestResult? test = null;
+            if (testable)
+            {
+                if (status != null)
+                {
+                    SetConnectionStatus(status, $"Testing API with {ep.Label} ({ep.Model}) before saving…", pending: true);
+                }
+                test = await ModelClient.TestConnectionAsync(ep, CancellationToken.None);
+                if (test.AuthRejected)
+                {
+                    var message = $"Not saved: {test.Message}";
+                    if (status != null) SetConnectionStatus(status, message, error: true);
+                    UiKit.ShowError(message, xamlRoot);
+                    return;
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(account) && !string.IsNullOrWhiteSpace(effectiveKey))
+            {
+                var existingKey = CredentialManager.Read(account);
+                if (!string.Equals(existingKey, effectiveKey, StringComparison.Ordinal) &&
+                    !CredentialManager.Write(account, effectiveKey))
+                {
+                    var message = $"Windows did not save {account}.";
+                    if (status != null) SetConnectionStatus(status, message, error: true);
+                    UiKit.ShowError(message, xamlRoot);
+                    return;
+                }
+            }
+
+            var trimmedBaseUrl = (baseUrl ?? "").Trim();
+            if (account == "GEMINI_API_KEY") settings.Set("ApiKey", "");
+
+            // Live apply: hand the key and provider to the running brain over
+            // its local control channel, so the next task uses them with no
+            // restart. Only reconnect when the live handoff did not succeed.
+            var applied = false;
+            if (_state != null)
+            {
+                var keyOk = true;
+                if (!string.IsNullOrWhiteSpace(account) && !string.IsNullOrWhiteSpace(effectiveKey))
+                {
+                    var keyReply = await BrainControl.CallAsync(_state.BrainUrl, "set_key", new { env = account, value = effectiveKey });
+                    keyOk = keyReply.Ok;
+                }
+                var spec = BrainLaunch.ProviderSpec(canonical, nextModel);
+                var providerReply = await BrainControl.CallAsync(_state.BrainUrl, "set_provider", new { provider = spec, base_url = trimmedBaseUrl });
+                applied = keyOk && providerReply.Ok;
+                _state.ApplyConnectionSettings(canonical, nextModel, reconnect: !applied, baseUrl: trimmedBaseUrl);
+            }
+            else
+            {
+                settings.Set("provider", canonical);
+                settings.Set("model", nextModel);
+                settings.Set("baseUrl", trimmedBaseUrl);
+            }
+            if (applied && enteredKey.Length > 0) keyBox.Password = "";
+
+            var brainNote = applied
+                ? "The brain is using it now."
+                : "VoxClick is reconnecting with the saved settings.";
+            string finalMessage;
+            bool finalOk;
+            if (!testable)
+            {
+                finalMessage = $"{ep.Label} saved. No HTTP chat API to test for this provider. {brainNote}";
+                finalOk = true;
+            }
+            else if (test != null && test.Ok)
+            {
+                finalMessage = $"{test.Message} Saved. {brainNote}";
+                finalOk = true;
+            }
+            else
+            {
+                finalMessage = $"Saved, but the real API test failed: {test?.Message ?? "unknown error"} {brainNote}";
+                finalOk = false;
+            }
+            if (status != null) SetConnectionStatus(status, finalMessage, error: !finalOk);
+            if (finalOk) UiKit.ShowSuccess(finalMessage, xamlRoot);
+            else UiKit.ShowError(finalMessage, xamlRoot);
+        }
+        catch (Exception ex)
+        {
+            var message = $"Could not save key: {ex.Message}";
+            if (status != null) SetConnectionStatus(status, message, error: true);
+            UiKit.ShowError(message, xamlRoot);
+        }
     }
 }
 
@@ -779,10 +992,8 @@ public sealed partial class PhoneSettingsPage : Page
         };
 
         var phoneSection = SettingsUi.Page(
-            "Phone",
-            "Configure the Android companion bridge. The hub is reachable on the LAN"
-            + " only when the brain is started with --phone-port N; otherwise it is"
-            + " loopback-only, reachable only from this machine.",
+            Loc.Get("settings.pagePhone"),
+            Loc.Get("settings.pagePhoneSubtitle"),
             SettingsUi.Row("Brain WebSocket URL", "", hubUrl, AppIconKind.Globe),
             SettingsUi.Row("Pair URL", "", pairUrl, AppIconKind.Globe),
             SettingsUi.Row("Confirm sensitive actions", null, sensitiveSwitch, AppIconKind.Check),
@@ -791,13 +1002,13 @@ public sealed partial class PhoneSettingsPage : Page
                 "Pair",
                 "Open the VoxClick Android app, choose Pair, and scan the QR code or"
                 + " type the pair URL above. The QR code is in the menu (Settings > Phone)"
-                + " or printed by the CLI: `freefall phone pair --json`.",
+                + " or printed by the CLI: `voxclick phone pair --json`.",
                 SettingsUi.SmallButton("Pair another phone", null, AppIconKind.Plus, primary: false),
                 SettingsUi.SmallButton("Rotate token", null, AppIconKind.ArrowRight, primary: false)));
 
         Content = SettingsUi.Page(
-            "Phone",
-            "Android companion: open Zomato on my phone, send messages, and report results.",
+            Loc.Get("settings.pagePhone"),
+            Loc.Get("settings.pagePhoneCompanionSubtitle"),
             phoneSection);
     }
 }
@@ -848,8 +1059,8 @@ public sealed partial class PermissionsSettingsPage : Page
             SettingsUi.Row("Share control names with the model", null, shareControlsToggle, AppIconKind.Screen));
 
         Content = SettingsUi.Page(
-            "Permissions",
-            "Audio input, microphone access and what VoxClick may inspect.",
+            Loc.Get("settings.pagePermissions"),
+            Loc.Get("settings.pagePermissionsSubtitle"),
             accessSection,
             BuildAudioInputSection());
 
@@ -1320,8 +1531,8 @@ public sealed partial class PreferencesSettingsPage : Page
             UiKit.Field("Custom instructions", instructionsBox));
 
         Content = SettingsUi.Page(
-            "Preferences",
-            "Startup, updates, voice behaviour and how VoxClick interacts with your desktop.",
+            Loc.Get("settings.pagePreferences"),
+            Loc.Get("settings.pagePreferencesSubtitle"),
             startupSection,
             voiceSection,
             plansSection,
@@ -1371,8 +1582,8 @@ public sealed partial class PracticeSettingsPage : Page
             status);
 
         Content = SettingsUi.Page(
-            "Practice",
-            "A safe sandbox for trying commands without touching other apps.",
+            Loc.Get("settings.pagePractice"),
+            Loc.Get("settings.pagePracticeSubtitle"),
             card);
     }
 }
@@ -1416,8 +1627,8 @@ public sealed partial class HistorySettingsPage : Page
 
         var historyCard = SettingsUi.Card("", null, searchBox, list);
         Content = SettingsUi.Page(
-            "History",
-            "Recent commands and how they finished.",
+            Loc.Get("settings.pageHistory"),
+            Loc.Get("settings.pageHistorySubtitle"),
             historyCard);
     }
 }
@@ -1460,8 +1671,8 @@ public sealed partial class AppNotesSettingsPage : Page
             notesBox);
 
         Content = SettingsUi.Page(
-            "App Notes",
-            "Per-app notes and context.",
+            Loc.Get("settings.pageAppNotes"),
+            Loc.Get("settings.pageAppNotesSubtitle"),
             card);
     }
 }
@@ -1491,7 +1702,7 @@ public sealed partial class RemindersSettingsPage : Page
         _taskCheck.Unchecked += (_, _) => _addTaskOptions.Visibility = Visibility.Collapsed;
         _addTaskOptions.Children.Add(_instructionBox);
 
-        var addButton = SettingsUi.SmallButton("Add", null, AppIconKind.Plus, primary: true);
+        var addButton = SettingsUi.SmallButton(Loc.Get("common.add"), null, AppIconKind.Plus, primary: true);
         addButton.Click += async (_, _) =>
         {
             var text = _textBox.Text?.Trim() ?? "";
@@ -1550,8 +1761,8 @@ public sealed partial class RemindersSettingsPage : Page
         addRow.Children.Add(_taskCheck);
 
         Content = SettingsUi.Page(
-            "Reminders & Schedules",
-            "Reminders fire without a model. Scheduled tasks ask the brain at due time, and approvals still apply.",
+            Loc.Get("settings.pageReminders"),
+            Loc.Get("settings.pageRemindersSubtitle"),
             SettingsUi.Card("Add", "Try \"every morning at 8\" or \"every weekday at 9\".", addRow, _addTaskOptions),
             SettingsUi.Card("Upcoming", "Edit text, time or task instruction, or delete an item.", _list));
     }
@@ -1611,8 +1822,8 @@ public sealed partial class RemindersSettingsPage : Page
         var editInstruction = UiKit.TextInput("Task instruction", item.Instruction);
         var editKind = new CheckBox { Content = "Run as task", IsChecked = item.Kind == "task" };
         var editPanel = new StackPanel { Spacing = 6, Visibility = Visibility.Collapsed };
-        var save = SettingsUi.SmallButton("Save", null, AppIconKind.Check, primary: true);
-        var cancel = SettingsUi.SmallButton("Cancel");
+        var save = SettingsUi.SmallButton(Loc.Get("common.save"), null, AppIconKind.Check, primary: true);
+        var cancel = SettingsUi.SmallButton(Loc.Get("common.cancel"));
         var editButtons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         editButtons.Children.Add(save);
         editButtons.Children.Add(cancel);
@@ -1656,7 +1867,7 @@ public sealed partial class RemindersSettingsPage : Page
             details.Visibility = Visibility.Visible;
         };
 
-        var edit = SettingsUi.SmallButton("Edit", null, AppIconKind.Sliders);
+        var edit = SettingsUi.SmallButton(Loc.Get("common.edit"), null, AppIconKind.Sliders);
         edit.VerticalAlignment = VerticalAlignment.Top;
         edit.Click += (_, _) =>
         {
@@ -1667,7 +1878,7 @@ public sealed partial class RemindersSettingsPage : Page
             editInstruction.Text = item.Instruction;
             editKind.IsChecked = item.Kind == "task";
         };
-        var delete = SettingsUi.SmallButton("Delete", null, AppIconKind.Trash);
+        var delete = SettingsUi.SmallButton(Loc.Get("common.delete"), null, AppIconKind.Trash);
         delete.VerticalAlignment = VerticalAlignment.Top;
         delete.Click += async (_, _) =>
         {
@@ -1788,8 +1999,8 @@ public sealed partial class MemorySettingsPage : Page
         _status.Opacity = 0.75;
 
         Content = SettingsUi.Page(
-            "Memory",
-            "Long-term facts VoxClick remembers across sessions. Answers always cite a source and abstain when memory is empty.",
+            Loc.Get("settings.pageMemory"),
+            Loc.Get("settings.pageMemorySubtitle"),
             SettingsUi.Card("Add a fact", "Stored locally in memory.db in the brain's data folder.", addRow, _status),
             SettingsUi.Card("Facts", "Active facts. Edit to replace a value (the old version stays in history).", _factsList),
             SettingsUi.Card("Proposals", "Facts suggested by tasks and sessions. They only answer after you accept them.", _proposalsList),
@@ -1860,8 +2071,8 @@ public sealed partial class MemorySettingsPage : Page
 
         var editBox = UiKit.TextInput("Corrected fact", fact.Content);
         var editPanel = new StackPanel { Spacing = 6, Visibility = Visibility.Collapsed };
-        var save = SettingsUi.SmallButton("Save", null, AppIconKind.Check, primary: true);
-        var cancel = SettingsUi.SmallButton("Cancel");
+        var save = SettingsUi.SmallButton(Loc.Get("common.save"), null, AppIconKind.Check, primary: true);
+        var cancel = SettingsUi.SmallButton(Loc.Get("common.cancel"));
         var editButtons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         editButtons.Children.Add(save);
         editButtons.Children.Add(cancel);
@@ -1882,7 +2093,7 @@ public sealed partial class MemorySettingsPage : Page
             content.Visibility = Visibility.Visible;
         };
 
-        var edit = SettingsUi.SmallButton("Edit", null, AppIconKind.Sliders);
+        var edit = SettingsUi.SmallButton(Loc.Get("common.edit"), null, AppIconKind.Sliders);
         edit.VerticalAlignment = VerticalAlignment.Center;
         edit.Click += (_, _) =>
         {
@@ -1891,7 +2102,7 @@ public sealed partial class MemorySettingsPage : Page
             editBox.Text = fact.Content;
             editBox.Focus(FocusState.Programmatic);
         };
-        var delete = SettingsUi.SmallButton("Delete", null, AppIconKind.Trash);
+        var delete = SettingsUi.SmallButton(Loc.Get("common.delete"), null, AppIconKind.Trash);
         delete.VerticalAlignment = VerticalAlignment.Center;
         delete.Click += async (_, _) =>
         {
@@ -2047,7 +2258,7 @@ public sealed partial class GeneralSettingsPage : Page
             SettingsUi.Divider(),
             CreateToggleSetting("Buddy follows cursor", "FollowCursor", null),
             SettingsUi.Divider(),
-            CreateToggleSetting("Let model see Freefall's own windows", "LetModelSeeFreefall", null),
+            CreateToggleSetting("Let model see VoxClick's own windows", "LetModelSeeVoxClick", null),
             SettingsUi.Divider(),
             CreateNumberSetting("Buddy speed", "Speed", 0.1, 2.0, 0.1));
 
@@ -2059,8 +2270,8 @@ public sealed partial class GeneralSettingsPage : Page
             CreateToggleSetting("Model sees drawings", "DrawingsVisible", null));
 
         Content = SettingsUi.Page(
-            "General",
-            "Startup, companion and guide-mode behaviour.",
+            Loc.Get("settings.pageGeneral"),
+            Loc.Get("settings.pageGeneralSubtitle"),
             startupSection,
             behaviorSection,
             drawingsSection);
@@ -2129,6 +2340,8 @@ public sealed partial class ModelsSettingsPage : Page
     private TextBox _customModelBox = null!;
     private Button _chatGptButton = null!;
     private TextBlock _keyStatusText = null!;
+    private TextBlock _apiStatusText = null!;
+    private bool _autoTested;
     private TextBlock _providerKeyLabel = null!;
     private PasswordBox _providerKeyBox = null!;
     private TextBlock _providerKeySaved = null!;
@@ -2143,13 +2356,17 @@ public sealed partial class ModelsSettingsPage : Page
     private void InitializeComponent()
     {
         _keyStatusText = UiKit.Text("", UiTextStyle.Caption, wrap: true);
+        _apiStatusText = UiKit.Text("Click Test API to send a real chat request with the selected provider and model.", UiTextStyle.Caption, wrap: true);
 
+        var testApiButton = SettingsUi.SmallButton("Test API", () => { _ = TestCurrentApiAsync(); }, AppIconKind.Refresh, primary: true);
         var providerSection = SettingsUi.Card(
             "Model Provider",
             "Choose the provider, model and optional custom model id.",
             UiKit.Field("Provider", CreateProviderCombo()),
             UiKit.Field("Model", CreateModelCombo()),
             UiKit.Field("Custom", CreateCustomModelBox()),
+            testApiButton,
+            _apiStatusText,
             _keyStatusText);
 
         // API keys, stored in Windows Credential Manager
@@ -2168,7 +2385,8 @@ public sealed partial class ModelsSettingsPage : Page
         var providerKeyRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = UiTokens.Space2 };
         providerKeyRow.Children.Add(_providerKeyLabel);
         providerKeyRow.Children.Add(_providerKeyBox);
-        providerKeyRow.Children.Add(SettingsUi.SmallButton("Save", () => SaveKey(_providerKeyLabel.Text, _providerKeyBox, _providerKeySaved), primary: true));
+        providerKeyRow.Children.Add(SettingsUi.SmallButton(Loc.Get("common.test"), () => TestKey(_providerKeyLabel.Text, _providerKeyBox, _providerKeySaved)));
+        providerKeyRow.Children.Add(SettingsUi.SmallButton(Loc.Get("common.save"), () => SaveKey(_providerKeyLabel.Text, _providerKeyBox, _providerKeySaved), primary: true));
 
         var openAiKeyLabel = UiKit.Text("OPENAI_API_KEY", UiTextStyle.MonoSmall);
         openAiKeyLabel.Width = 180;
@@ -2176,7 +2394,8 @@ public sealed partial class ModelsSettingsPage : Page
         var openAiKeyRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = UiTokens.Space2 };
         openAiKeyRow.Children.Add(openAiKeyLabel);
         openAiKeyRow.Children.Add(_openAiKeyBox);
-        openAiKeyRow.Children.Add(SettingsUi.SmallButton("Save", () => SaveKey("OPENAI_API_KEY", _openAiKeyBox, _openAiKeyStatus), primary: true));
+        openAiKeyRow.Children.Add(SettingsUi.SmallButton(Loc.Get("common.test"), () => TestKey("OPENAI_API_KEY", _openAiKeyBox, _openAiKeyStatus)));
+        openAiKeyRow.Children.Add(SettingsUi.SmallButton(Loc.Get("common.save"), () => SaveKey("OPENAI_API_KEY", _openAiKeyBox, _openAiKeyStatus), primary: true));
 
         var keysSection = SettingsUi.Card(
             "API Keys",
@@ -2198,16 +2417,23 @@ public sealed partial class ModelsSettingsPage : Page
         links.Children.Add(CreateLinkButton("Get OpenAI Key", "https://platform.openai.com/api-keys"));
         links.Children.Add(CreateLinkButton("Get Anthropic Key", "https://console.anthropic.com/"));
         links.Children.Add(CreateLinkButton("Get Gemini Key", "https://aistudio.google.com/apikey"));
+        links.Children.Add(CreateLinkButton("OpenCode Zen keys & docs", "https://opencode.ai/docs/zen/"));
         var infoSection = SettingsUi.Card(
             "Model Information",
             "VoxClick works with any model. One OpenRouter key gives you most models. OpenAI, Anthropic, and Gemini keys work directly.",
             links);
 
-        Loaded += (_, _) => UpdateKeyStatus();
+        Loaded += async (_, _) =>
+        {
+            UpdateKeyStatus();
+            if (_autoTested || XamlRoot == null) return;
+            _autoTested = true;
+            await TestCurrentApiAsync(showToast: false);
+        };
 
         Content = SettingsUi.Page(
-            "Models",
-            "Pick a model provider and manage API keys stored on this PC.",
+            Loc.Get("settings.pageModels"),
+            Loc.Get("settings.pageModelsSubtitle"),
             providerSection,
             keysSection,
             chatGptSection,
@@ -2216,9 +2442,9 @@ public sealed partial class ModelsSettingsPage : Page
 
     private UIElement CreateProviderCombo()
     {
-        _providerCombo = SettingsUi.Combo(
-            "OpenRouter", "OpenAI", "Anthropic", "Gemini", "DeepSeek", "Vercel",
-            "Ollama", "LM Studio", "vLLM", "ChatGPT", "Demo", "Local only (no key, no network)");
+        var names = BrainLaunch.PlannerProviderNames.ToArray();
+        if (names.Length == 0) names = new[] { "OpenRouter" };
+        _providerCombo = SettingsUi.Combo(names);
         _providerCombo.SelectedItem = "OpenRouter";
         _providerCombo.SetBinding(ComboBox.SelectedItemProperty, new Microsoft.UI.Xaml.Data.Binding
         {
@@ -2271,27 +2497,23 @@ public sealed partial class ModelsSettingsPage : Page
             {
                 state.Model = BrainLaunch.DefaultModelForProvider(provider);
                 UpdateKeyStatus();
+                if (_apiStatusText != null)
+                {
+                    SetModelStatus(_apiStatusText, "Provider changed. Click Test API to verify the selected model answers.");
+                }
             }
         }
     }
 
     private string[] GetModelsForProvider(string provider)
     {
+        var models = BrainLaunch.ModelSuggestionsForProvider(provider).ToArray();
+        if (models.Length > 0) return models;
         return provider switch
         {
-            "OpenRouter" => new[] { "anthropic/claude-haiku-5.5", "anthropic/claude-opus-5.5", "openai/gpt-6-luna", "google/gemini-3.1-flash-lite", "meta-llama/llama-3.1-405b" },
-            "OpenAI" => new[] { "gpt-6-luna", "gpt-5-turbo", "gpt-5", "o1-pro" },
-            "Anthropic" => new[] { "claude-haiku-5.5", "claude-opus-5.5", "claude-sonnet-5.5" },
-            "Gemini" => new[] { "gemini-3.1-flash-lite", "gemini-3.1-pro", "gemini-3.1-ultra" },
-            "DeepSeek" => new[] { "deepseek-flash", "deepseek-chat", "deepseek-coder" },
-            "Vercel" => new[] { "vercel/llama-3.1-70b", "vercel/llama-3.1-405b" },
-            "Ollama" => new[] { "llama3.1", "llama3.1:70b", "nemotron3.5" },
-            "LM Studio" => new[] { "local-model" },
-            "vLLM" => new[] { "local-model" },
-            "ChatGPT" => new[] { "chatgpt" },
             "Demo" => new[] { "demo" },
-            "Local only (no key, no network)" => new[] { "local" },
-            _ => new[] { "custom" }
+            "Local only" or "Local only (no key, no network)" => new[] { "local" },
+            _ => Array.Empty<string>(),
         };
     }
 
@@ -2307,13 +2529,24 @@ public sealed partial class ModelsSettingsPage : Page
             if (_providerKeyLabel != null) _providerKeyLabel.Text = providerInfo.KeyAccount;
             if (_keyStatusText != null)
             {
-                _keyStatusText.Text = hasKey
-                    ? $"Key for {providerInfo.Name} is saved in Windows Credential Manager."
-                    : $"No {providerInfo.KeyAccount} saved. Paste your {providerInfo.Name} key below and click Save.";
-                _keyStatusText.Foreground = UiKit.Brush(hasKey ? "AppTextSecondaryBrush" : "AppTextPrimaryBrush");
-                _keyStatusText.FontWeight = hasKey
-                    ? Microsoft.UI.Text.FontWeights.Normal
-                    : Microsoft.UI.Text.FontWeights.SemiBold;
+                if (hasKey)
+                {
+                    _keyStatusText.Text = $"Key for {providerInfo.Name} is saved in Windows Credential Manager. Click Test API to confirm the selected model answers.";
+                    _keyStatusText.Foreground = UiKit.Brush("AppTextSecondaryBrush");
+                    _keyStatusText.FontWeight = Microsoft.UI.Text.FontWeights.Normal;
+                }
+                else if (providerInfo.Name == "OpenCode Zen")
+                {
+                    _keyStatusText.Text = "No OPENCODE_API_KEY saved. OpenCode Zen free models only work inside the OpenCode app; external clients need an OpenCode Go/paid key (opencode.ai). Paste it below and click Save.";
+                    _keyStatusText.Foreground = UiKit.Brush("AppTextPrimaryBrush");
+                    _keyStatusText.FontWeight = Microsoft.UI.Text.FontWeights.SemiBold;
+                }
+                else
+                {
+                    _keyStatusText.Text = $"No {providerInfo.KeyAccount} saved. Paste your {providerInfo.Name} key below and click Save.";
+                    _keyStatusText.Foreground = UiKit.Brush("AppTextPrimaryBrush");
+                    _keyStatusText.FontWeight = Microsoft.UI.Text.FontWeights.SemiBold;
+                }
             }
         }
         else
@@ -2321,7 +2554,7 @@ public sealed partial class ModelsSettingsPage : Page
             if (_providerKeyLabel != null) _providerKeyLabel.Text = "No key needed";
             if (_keyStatusText != null)
             {
-                _keyStatusText.Text = $"{providerInfo?.Name ?? "This provider"} needs no API key (local or built-in).";
+                _keyStatusText.Text = $"{providerInfo?.Name ?? "This provider"} needs no API key (local or built-in). Click Test API to check whether it is reachable.";
                 _keyStatusText.Foreground = UiKit.Brush("AppTextSecondaryBrush");
                 _keyStatusText.FontWeight = Microsoft.UI.Text.FontWeights.Normal;
             }
@@ -2340,42 +2573,189 @@ public sealed partial class ModelsSettingsPage : Page
         }
     }
 
-    private async void SaveKey(string envVar, PasswordBox box, TextBlock status)
+    private static bool SupportsHttpApiTest(ModelEndpoint endpoint) =>
+        endpoint.Protocol != ModelProtocol.Gemini ||
+        endpoint.Vendor.Equals("gemini", StringComparison.OrdinalIgnoreCase);
+
+    private static void SetModelStatus(TextBlock status, string message, bool error = false, bool pending = false)
     {
+        status.Text = message;
+        status.Foreground = UiKit.Brush(error ? "AppTextPrimaryBrush" : "AppTextSecondaryBrush");
+        status.FontWeight = error
+            ? Microsoft.UI.Text.FontWeights.SemiBold
+            : Microsoft.UI.Text.FontWeights.Normal;
+    }
+
+    private static ModelEndpoint EndpointForKey(string envVar, string enteredKey)
+    {
+        var state = App.Current.GetService<AppState>();
+        var settings = App.Current.GetService<SettingsManager>();
+        var currentProvider = BrainLaunch.CanonicalProviderName(state?.Provider ?? "");
+        string provider;
+        string model;
+        string baseUrl;
+        if (envVar == "OPENAI_API_KEY" && !currentProvider.Equals("OpenAI", StringComparison.OrdinalIgnoreCase))
+        {
+            provider = "OpenAI";
+            model = BrainLaunch.DefaultModelForProvider(provider);
+            baseUrl = "";
+        }
+        else
+        {
+            provider = string.IsNullOrWhiteSpace(currentProvider) ? "OpenRouter" : currentProvider;
+            model = state?.Model ?? "";
+            baseUrl = settings?.Get("baseUrl", settings?.Get("BaseUrl", "") ?? "") ?? "";
+        }
+        return ModelEndpoints.Resolve(
+            provider,
+            model,
+            baseUrl,
+            "",
+            account => !string.IsNullOrWhiteSpace(enteredKey) ? enteredKey.Trim() : CredentialManager.Read(account),
+            name => Environment.GetEnvironmentVariable(name));
+    }
+
+    private async Task TestCurrentApiAsync(bool showToast = true)
+    {
+        var state = App.Current.GetService<AppState>();
+        if (state == null) return;
+        try
+        {
+            var ep = state.CurrentModelEndpoint();
+            if (!SupportsHttpApiTest(ep))
+            {
+                var skip = $"{ep.Label} does not use an HTTP chat API test (it runs locally or through its own app).";
+                SetModelStatus(_apiStatusText, skip);
+                if (showToast) UiKit.ShowSuccess(skip, XamlRoot);
+                return;
+            }
+            if (ep.RequiresApiKey && string.IsNullOrWhiteSpace(ep.ApiKey))
+            {
+                var message = ep.Vendor.Equals("opencode", StringComparison.OrdinalIgnoreCase)
+                    ? "No OPENCODE_API_KEY saved. OpenCode Zen free models only work inside the OpenCode app; external clients need an OpenCode Go/paid key (opencode.ai). Paste it below and Save, then Test API."
+                    : $"No API key saved for {ep.Label}. Paste the key below and Save first.";
+                SetModelStatus(_apiStatusText, message, error: true);
+                if (showToast) UiKit.ShowError(message, XamlRoot);
+                return;
+            }
+            if (string.IsNullOrWhiteSpace(ep.Model))
+            {
+                const string noModel = "No model selected. Type or pick a model first.";
+                SetModelStatus(_apiStatusText, noModel, error: true);
+                if (showToast) UiKit.ShowError(noModel, XamlRoot);
+                return;
+            }
+
+            SetModelStatus(_apiStatusText, $"Testing a real API request with {ep.Label} ({ep.Model})…", pending: true);
+            var result = await ModelClient.TestConnectionAsync(ep, CancellationToken.None);
+            SetModelStatus(_apiStatusText, result.Ok ? $"API OK: {result.Message}" : $"API test failed: {result.Message}", error: !result.Ok);
+            if (showToast)
+            {
+                if (result.Ok) UiKit.ShowSuccess(result.Message, XamlRoot);
+                else UiKit.ShowError(result.Message, XamlRoot);
+            }
+        }
+        catch (Exception ex)
+        {
+            var message = $"Could not test API: {ex.Message}";
+            SetModelStatus(_apiStatusText, message, error: true);
+            if (showToast) UiKit.ShowError(message, XamlRoot);
+        }
+    }
+
+    private async void TestKey(string envVar, PasswordBox box, TextBlock status)
+    {
+        if (string.IsNullOrWhiteSpace(envVar) || envVar == "No key needed")
+        {
+            SetModelStatus(status, "This provider needs no API key; use Test API above.");
+            return;
+        }
         var key = box.Password.Trim();
         if (key.Length == 0)
         {
-            status.Text = "Paste a key first.";
-            status.Foreground = UiKit.Brush("AppTextPrimaryBrush");
-            status.FontWeight = Microsoft.UI.Text.FontWeights.SemiBold;
+            SetModelStatus(status, "Paste a key first.", error: true);
             return;
         }
 
-        status.Text = $"Checking {envVar} with the provider...";
-        status.Foreground = UiKit.Brush("AppTextSecondaryBrush");
-        status.FontWeight = Microsoft.UI.Text.FontWeights.Normal;
-        var probe = await KeyProbe.TestAsync(envVar, key);
-        if (!probe.Save)
+        var ep = EndpointForKey(envVar, key);
+        if (!SupportsHttpApiTest(ep))
         {
-            status.Text = $"Not saved: {probe.Message}";
-            status.Foreground = UiKit.Brush("AppTextPrimaryBrush");
-            status.FontWeight = Microsoft.UI.Text.FontWeights.SemiBold;
+            SetModelStatus(status, $"{ep.Label} does not use an HTTP chat API test.");
             return;
+        }
+        SetModelStatus(status, $"Testing real API with {ep.Label} ({ep.Model})…", pending: true);
+        ModelClient.ConnectionTestResult result;
+        try
+        {
+            result = await ModelClient.TestConnectionAsync(ep, CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            SetModelStatus(status, $"Could not test API: {ex.Message}", error: true);
+            return;
+        }
+        SetModelStatus(status, result.Ok ? $"OK: {result.Message}" : $"API test failed: {result.Message}", error: !result.Ok);
+    }
+
+    private async void SaveKey(string envVar, PasswordBox box, TextBlock status)
+    {
+        if (string.IsNullOrWhiteSpace(envVar) || envVar == "No key needed")
+        {
+            SetModelStatus(status, "This provider needs no API key; use Save in Settings > Connection to apply the provider.");
+            return;
+        }
+        var key = box.Password.Trim();
+        if (key.Length == 0)
+        {
+            SetModelStatus(status, "Paste a key first.", error: true);
+            return;
+        }
+
+        var ep = EndpointForKey(envVar, key);
+        ModelClient.ConnectionTestResult? test = null;
+        if (SupportsHttpApiTest(ep))
+        {
+            SetModelStatus(status, $"Testing real API with {ep.Label} ({ep.Model}) before saving…", pending: true);
+            test = await ModelClient.TestConnectionAsync(ep, CancellationToken.None);
+            if (test.AuthRejected)
+            {
+                SetModelStatus(status, $"Not saved: {test.Message}", error: true);
+                return;
+            }
         }
 
         if (!CredentialManager.Write(envVar, key))
         {
-            status.Text = $"Windows did not save {envVar}.";
-            status.Foreground = UiKit.Brush("AppTextPrimaryBrush");
-            status.FontWeight = Microsoft.UI.Text.FontWeights.SemiBold;
+            SetModelStatus(status, $"Windows did not save {envVar}.", error: true);
             return;
         }
 
         box.Password = "";
-        status.Text = $"{envVar} {probe.Message} Restarting the brain to use it...";
-        status.Foreground = UiKit.Brush("AppTextSecondaryBrush");
-        status.FontWeight = Microsoft.UI.Text.FontWeights.Normal;
-        App.Current.GetService<AppState>()?.ApplyKeyChange();
+        SetModelStatus(status, $"{envVar} saved. Applying it to the brain…", pending: true);
+
+        // Live apply: hand the key to the running brain over its local
+        // control channel. If it is not running (or is an older build without
+        // the op), reconnect as before so the brain starts with the key.
+        var state = App.Current.GetService<AppState>();
+        var applied = false;
+        if (state != null)
+        {
+            var reply = await BrainControl.CallAsync(state.BrainUrl, "set_key", new { env = envVar, value = key });
+            applied = reply.Ok;
+        }
+
+        var testOk = test?.Ok ?? true;
+        var testNote = test == null ? "" : test.Ok ? $" {test.Message}" : $" Real API test failed: {test.Message}";
+        if (applied)
+        {
+            SetModelStatus(status, $"{envVar} saved.{testNote} The brain is using it now.", error: !testOk);
+        }
+        else
+        {
+            SetModelStatus(status, $"{envVar} saved.{testNote} Restarting the brain to use it…", error: !testOk);
+            state?.ApplyKeyChange();
+        }
+
         UpdateKeyStatus();
     }
 
@@ -2516,8 +2896,8 @@ public sealed partial class VoiceSettingsPage : Page
             modelsStatus);
 
         Content = SettingsUi.Page(
-            "Voice",
-            "Choose how VoxClick hears you and speaks back.",
+            Loc.Get("settings.pageVoice"),
+            Loc.Get("settings.pageVoiceSubtitle"),
             sttSection,
             spokenSection,
             modelsSection);
@@ -2761,8 +3141,8 @@ public sealed partial class SafetySettingsPage : Page
             CreateComboSetting("Pointer tolerance", "PointerTolerance", new[] { "Standard", "Assistive (gamepad/head pointer)" })));
 
         Content = SettingsUi.Page(
-            "Safety",
-            "Approval rules, countdowns and limits that stay active in every mode.",
+            Loc.Get("settings.pageSafety"),
+            Loc.Get("settings.pageSafetySubtitle"),
             sections.ToArray());
     }
 
@@ -2832,7 +3212,7 @@ public sealed partial class PrivacySettingsPage : Page
             "Capture Mode",
             "Decide whether VoxClick can see the whole desktop or only one app in Private mode.",
             UiKit.Field(
-                "What Freefall captures",
+                "What VoxClick captures",
                 new RadioButtons
                 {
                     ItemsSource = new[] { "Full screen (all displays)", "Single app (Private mode)" },
@@ -2864,8 +3244,8 @@ public sealed partial class PrivacySettingsPage : Page
             reviewButton);
 
         Content = SettingsUi.Page(
-            "Privacy",
-            "Control what VoxClick captures and shares.",
+            Loc.Get("settings.pagePrivacy"),
+            Loc.Get("settings.pagePrivacySubtitle"),
             captureSection,
             sharingSection,
             BuildMemorySection(),
@@ -3035,8 +3415,8 @@ public sealed partial class ShortcutsSettingsPage : Page
             learnedStatus));
 
         Content = SettingsUi.Page(
-            "Shortcuts",
-            "Global keys that work from any app.",
+            Loc.Get("settings.pageShortcuts"),
+            Loc.Get("settings.pageShortcutsSubtitle"),
             sections.ToArray());
 
         Loaded += async (_, _) => await RefreshLearnedAsync(learnedList, learnedStatus);
@@ -3125,7 +3505,7 @@ public sealed partial class ShortcutsSettingsPage : Page
             info.Children.Add(UiKit.Text($"{item.Uses} use{(item.Uses == 1 ? "" : "s")}", UiTextStyle.Caption));
             Grid.SetColumn(info, 0);
 
-            var delete = SettingsUi.SmallButton("Delete", null, AppIconKind.Trash);
+            var delete = SettingsUi.SmallButton(Loc.Get("common.delete"), null, AppIconKind.Trash);
             delete.VerticalAlignment = VerticalAlignment.Center;
             var template = item.Template;
             delete.Click += async (_, _) =>
@@ -3197,7 +3577,7 @@ public sealed partial class ShortcutsSettingsPage : Page
         Grid.SetColumn(valueBox, 1);
         grid.Children.Add(valueBox);
 
-        var btn = SettingsUi.SmallButton("Change");
+        var btn = SettingsUi.SmallButton(Loc.Get("common.change"));
         btn.Click += (s, e) => OpenPicker(propertyName, label);
         Grid.SetColumn(btn, 2);
         grid.Children.Add(btn);
@@ -3253,11 +3633,11 @@ public sealed partial class AdvancedSettingsPage : Page
 
         var connectionSection = SettingsUi.Card(
             "Brain Connection",
-            "WebSocket URL for the Freefall brain server.",
+            "WebSocket URL for the VoxClick brain server.",
             UiKit.Field("Brain URL", brainBox));
 
         var envText = UiKit.Text(
-            "Set FREEFALL_POINTER=dexter and FREEFALL_DEXTER_URL=ws://host:port/ws",
+            "Set VOXCLICK_POINTER=dexter and VOXCLICK_DEXTER_URL=ws://host:port/ws",
             UiTextStyle.MonoSmall,
             wrap: true);
         var pointerSection = SettingsUi.Card(
@@ -3288,8 +3668,8 @@ public sealed partial class AdvancedSettingsPage : Page
             resetButton);
 
         Content = SettingsUi.Page(
-            "Advanced",
-            "Network endpoints and reset controls for troubleshooting.",
+            Loc.Get("settings.pageAdvanced"),
+            Loc.Get("settings.pageAdvancedSubtitle"),
             connectionSection,
             pointerSection,
             liveSection,

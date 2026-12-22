@@ -1,6 +1,6 @@
-//! Freefall's safety gate in Rust (Rust brain phase 1).
+//! VoxClick's safety gate in Rust (Rust brain phase 1).
 //!
-//! This crate holds the parts of `freefall/safety/gate.py` that are pure
+//! This crate holds the parts of `voxclick/safety/gate.py` that are pure
 //! rules: the hard deny rules on typed text, the always-confirm key
 //! combinations, and which commands get a risk check. The Python gate stays
 //! the reference: `tests/parity.rs` runs every input the Python test suite

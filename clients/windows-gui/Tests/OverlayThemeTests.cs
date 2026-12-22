@@ -2,10 +2,10 @@ using System;
 using System.Drawing;
 using FluentAssertions;
 using Xunit;
-using Freefall.Windows;
-using Freefall.Windows.UI;
+using VoxClick.Windows;
+using VoxClick.Windows.UI;
 
-namespace Freefall.Windows.Tests;
+namespace VoxClick.Windows.Tests;
 
 public class OverlayThemeTests
 {

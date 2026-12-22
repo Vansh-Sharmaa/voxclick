@@ -8,7 +8,7 @@
 //!
 //! Wire: newline-delimited UTF-8 JSON objects, one per line, both ways. The
 //! engine listens on 127.0.0.1 with an ephemeral port and writes
-//! `%LOCALAPPDATA%\Freefall\engine.json` (or `%TEMP%`) with the port, a token
+//! `%LOCALAPPDATA%\VoxClick\engine.json` (or `%TEMP%`) with the port, a token
 //! and its pid, which it deletes on exit. The GUI's first line must be
 //! `{"type":"hello","token":"…"}`; anything else closes the connection.
 //!
@@ -685,7 +685,7 @@ pub fn new_token() -> String {
 }
 
 /// Candidate directories for `engine.json`, in the order the GUI looks for it:
-/// `%LOCALAPPDATA%\Freefall`, then `%TEMP%\Freefall` and `%TMP%\Freefall`.
+/// `%LOCALAPPDATA%\VoxClick`, then `%TEMP%\VoxClick` and `%TMP%\VoxClick`.
 /// Last resort is the directory this executable lives in: a locked-down
 /// profile (or a sandbox) can deny both user-data and temp while the app's own
 /// folder is still writable. The GUI mirrors this list in `HandshakePaths`.
@@ -695,7 +695,7 @@ pub fn engine_dirs() -> Vec<PathBuf> {
         if let Ok(dir) = std::env::var(var)
             && !dir.is_empty()
         {
-            let candidate = PathBuf::from(dir).join("Freefall");
+            let candidate = PathBuf::from(dir).join("VoxClick");
             if !dirs.contains(&candidate) {
                 dirs.push(candidate);
             }
@@ -916,10 +916,10 @@ mod tests {
 
     #[test]
     fn only_a_hello_with_the_token_is_answered() {
-        let ok = handshake("freefall-windows/0.2.0", "abc", r#"{"type":"hello","token":"abc"}"#).unwrap();
+        let ok = handshake("voxclick-windows/0.2.0", "abc", r#"{"type":"hello","token":"abc"}"#).unwrap();
         let v: Value = serde_json::from_str(&ok).unwrap();
         assert_eq!(v["type"], json!("hello.ok"));
-        assert_eq!(v["engine"], json!("freefall-windows/0.2.0"));
+        assert_eq!(v["engine"], json!("voxclick-windows/0.2.0"));
         assert_eq!(v["protocol"], json!(1));
         assert_eq!(v["capabilities"], json!(ENGINE_CAPABILITIES));
         assert!(handshake("e", "abc", r#"{"type":"hello","token":"wrong"}"#).is_err());

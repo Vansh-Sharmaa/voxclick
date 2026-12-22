@@ -10,10 +10,10 @@ import asyncio
 
 import pytest
 
-from freefall.act.executor import ExecResult
-from freefall.config import Config
-from freefall.decide import get_decider
-from freefall.point.dexter import PointResult
+from voxclick.act.executor import ExecResult
+from voxclick.config import Config
+from voxclick.decide import get_decider
+from voxclick.point.dexter import PointResult
 
 from test_brain import make
 

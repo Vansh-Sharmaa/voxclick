@@ -5,7 +5,7 @@ using System.Threading.Tasks;
 using FluentAssertions;
 using Xunit;
 
-namespace Freefall.Windows.Tests;
+namespace VoxClick.Windows.Tests;
 
 // Temporary runtime verification of the COM UIA interop: creates a real
 // Win32 window with a real Save button and locates it.

@@ -6,9 +6,9 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from freefall import audio, cli
-from freefall.config import Config
-from freefall.decide import Answer
+from voxclick import audio, cli
+from voxclick.config import Config
+from voxclick.decide import Answer
 
 SPEECH = "private speech"
 

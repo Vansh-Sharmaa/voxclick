@@ -5,18 +5,18 @@ from __future__ import annotations
 import asyncio
 import time
 
-from freefall.act.executor import Executor
-from freefall.act.quartz import DryRunBackend
-from freefall.brain import Brain, BrainConfig
-from freefall.brain.prompt import build_context
-from freefall.capture.ring import FrameRing
-from freefall.clock import SessionClock
-from freefall.decide.fake import FakeDecider
-from freefall.providers.fake import FakeProvider
-from freefall.safety.gate import SafetyGate
-from freefall.safety.killswitch import KillSwitch
-from freefall.tasks.recovery import DONE, FAILED, RECENT_WINDOW_S, SKIPPED, STARTED, RunJournal
-from freefall.types import DisplayGeometry, Frame
+from voxclick.act.executor import Executor
+from voxclick.act.quartz import DryRunBackend
+from voxclick.brain import Brain, BrainConfig
+from voxclick.brain.prompt import build_context
+from voxclick.capture.ring import FrameRing
+from voxclick.clock import SessionClock
+from voxclick.decide.fake import FakeDecider
+from voxclick.providers.fake import FakeProvider
+from voxclick.safety.gate import SafetyGate
+from voxclick.safety.killswitch import KillSwitch
+from voxclick.tasks.recovery import DONE, FAILED, RECENT_WINDOW_S, SKIPPED, STARTED, RunJournal
+from voxclick.types import DisplayGeometry, Frame
 
 DISPLAY = DisplayGeometry(1, 0, 0, 1512, 982, 2.0)
 

@@ -6,7 +6,7 @@ import asyncio
 
 import pytest
 
-from freefall.tasks.scheduler import (
+from voxclick.tasks.scheduler import (
     ROLES,
     AgentContext,
     PlanError,
@@ -223,7 +223,7 @@ def test_scheduler_injects_dependency_outputs_and_renders_placeholders():
     async def execute(step, context):
         seen[step.id] = dict(context.inputs_for(step))
         if step.id == "a":
-            return "top repo: freefall"
+            return "top repo: voxclick"
         return context.render(step.instruction or step.line, step)
 
     steps = [
@@ -232,8 +232,8 @@ def test_scheduler_injects_dependency_outputs_and_renders_placeholders():
     ]
     report = asyncio.run(Scheduler().run(steps, execute))
     assert report.ok
-    assert seen["b"] == {"a": "top repo: freefall"}
-    assert report.results["b"].value == "say top repo: freefall"
+    assert seen["b"] == {"a": "top repo: voxclick"}
+    assert report.results["b"].value == "say top repo: voxclick"
     assert seen["a"] == {}
 
 

@@ -5,10 +5,10 @@ import array
 import asyncio
 import math
 
-from freefall.audio import VoicePipeline, write_wav
-from freefall.audio.sources import wav_chunks
-from freefall.audio.stt import transcribe_pinned
-from freefall.brain.lang import (
+from voxclick.audio import VoicePipeline, write_wav
+from voxclick.audio.sources import wav_chunks
+from voxclick.audio.stt import transcribe_pinned
+from voxclick.brain.lang import (
     LanguageLock,
     allowed,
     conform,
@@ -17,7 +17,7 @@ from freefall.brain.lang import (
     primary,
     reply_ok,
 )
-from freefall.config import Config
+from voxclick.config import Config
 
 RATE = 16000
 
@@ -114,16 +114,16 @@ def test_voice_pipeline_rereads_drifted_transcript(tmp_path):
 def _brain_with_lock(script, lock, **cfg):
     import asyncio  # noqa: F401
 
-    from freefall.act.executor import Executor
-    from freefall.act.quartz import DryRunBackend
-    from freefall.brain import Brain, BrainConfig
-    from freefall.capture.ring import FrameRing
-    from freefall.clock import SessionClock
-    from freefall.decide.fake import FakeDecider
-    from freefall.providers.fake import FakeProvider
-    from freefall.safety.gate import SafetyGate
-    from freefall.safety.killswitch import KillSwitch
-    from freefall.types import DisplayGeometry, Frame
+    from voxclick.act.executor import Executor
+    from voxclick.act.quartz import DryRunBackend
+    from voxclick.brain import Brain, BrainConfig
+    from voxclick.capture.ring import FrameRing
+    from voxclick.clock import SessionClock
+    from voxclick.decide.fake import FakeDecider
+    from voxclick.providers.fake import FakeProvider
+    from voxclick.safety.gate import SafetyGate
+    from voxclick.safety.killswitch import KillSwitch
+    from voxclick.types import DisplayGeometry, Frame
 
     clock = SessionClock()
     ring = FrameRing()
@@ -150,7 +150,7 @@ def _brain_with_lock(script, lock, **cfg):
 def test_brain_rewrites_wrong_script_reply_immediately():
     import asyncio
 
-    from freefall.brain.lang import LanguageLock
+    from voxclick.brain.lang import LanguageLock
 
     lock = LanguageLock(["hi-IN"], "hi-IN")
     brain, provider = _brain_with_lock(
@@ -168,7 +168,7 @@ def test_brain_rewrites_wrong_script_reply_immediately():
 def test_brain_keeps_reply_and_gives_feedback_when_rewrite_unavailable():
     import asyncio
 
-    from freefall.brain.lang import LanguageLock
+    from voxclick.brain.lang import LanguageLock
 
     lock = LanguageLock(["hi-IN"], "hi-IN")
     brain, provider = _brain_with_lock(
@@ -184,7 +184,7 @@ def test_brain_keeps_reply_and_gives_feedback_when_rewrite_unavailable():
 def test_brain_leaves_latin_reply_alone_without_rewrite_call():
     import asyncio
 
-    from freefall.brain.lang import LanguageLock
+    from voxclick.brain.lang import LanguageLock
 
     lock = LanguageLock(["hi-IN"], "hi-IN")
     brain, provider = _brain_with_lock(['say "Hello there"\ndone "ok"\n'], lock, language="hi")

@@ -1,8 +1,8 @@
 using FluentAssertions;
-using Freefall.Windows;
+using VoxClick.Windows;
 using Xunit;
 
-namespace Freefall.Windows.Tests;
+namespace VoxClick.Windows.Tests;
 
 public class ActionPolicyTests
 {

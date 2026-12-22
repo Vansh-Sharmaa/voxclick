@@ -3,11 +3,11 @@ using System.Collections.Generic;
 using System.IO;
 using System.Text.Json;
 using FluentAssertions;
-using Freefall.Windows;
-using Freefall.Windows.UI;
+using VoxClick.Windows;
+using VoxClick.Windows.UI;
 using Xunit;
 
-namespace Freefall.Windows.Tests;
+namespace VoxClick.Windows.Tests;
 
 public class ActivityFeedTests
 {
@@ -28,6 +28,7 @@ public class ActivityFeedTests
         step.Ok.Should().BeTrue();
         step.StepId.Should().Be("b");
         step.RunId.Should().Be("r1");
+        step.TaskId.Should().Be("42");
         step.Worker.Should().Be("operator");
         step.AppName.Should().Be("Gmail");
         step.Lane.Should().Be("operator");
@@ -89,7 +90,7 @@ public class ActivityFeedTests
     [Fact]
     public void RunHistoryStore_round_trips_upserts_and_redacts()
     {
-        var path = Path.Combine(Path.GetTempPath(), $"freefall-history-{Guid.NewGuid():N}.json");
+        var path = Path.Combine(Path.GetTempPath(), $"voxclick-history-{Guid.NewGuid():N}.json");
         try
         {
             var store = new RunHistoryStore(path);

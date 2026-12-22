@@ -5,9 +5,9 @@ using System.Linq;
 using System.Text;
 using FluentAssertions;
 using Xunit;
-using Freefall.Windows;
+using VoxClick.Windows;
 
-namespace Freefall.Windows.Tests;
+namespace VoxClick.Windows.Tests;
 
 /// <summary>A deterministic clip of synthetic speech bursts and pauses, in 80 ms units.</summary>
 internal sealed class ScriptedClip

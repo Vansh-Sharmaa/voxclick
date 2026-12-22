@@ -1,7 +1,7 @@
 """The read-only dashboard (P2 #9): one loopback page over data the brain
 already keeps. Nothing on it writes: every route answers GET, the page only
-reads /views.json, and the panels are the same shapes `freefall today`,
-`freefall turns` and `freefall quality` print.
+reads /views.json, and the panels are the same shapes `voxclick today`,
+`voxclick turns` and `voxclick quality` print.
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ import urllib.request
 
 import pytest
 
-from freefall import dashboard
+from voxclick import dashboard
 
 
 def _cfg(tmp_path):

@@ -1,22 +1,22 @@
 """Saved workflows: named, parameterized sequences of command lines shared
-across the brain server, the CLI and the apps (src/freefall/workflows.py)."""
+across the brain server, the CLI and the apps (src/voxclick/workflows.py)."""
 
 import asyncio
 import json
 
 import pytest
 
-from freefall.act.executor import Executor
-from freefall.act.quartz import DryRunBackend
-from freefall.brain import Brain, BrainConfig
-from freefall.capture.ring import FrameRing
-from freefall.clock import SessionClock
-from freefall.decide.fake import FakeDecider
-from freefall.providers.fake import FakeProvider
-from freefall.safety.gate import SafetyGate
-from freefall.safety.killswitch import KillSwitch
-from freefall.types import DisplayGeometry, Frame
-from freefall.workflows import (
+from voxclick.act.executor import Executor
+from voxclick.act.quartz import DryRunBackend
+from voxclick.brain import Brain, BrainConfig
+from voxclick.capture.ring import FrameRing
+from voxclick.clock import SessionClock
+from voxclick.decide.fake import FakeDecider
+from voxclick.providers.fake import FakeProvider
+from voxclick.safety.gate import SafetyGate
+from voxclick.safety.killswitch import KillSwitch
+from voxclick.types import DisplayGeometry, Frame
+from voxclick.workflows import (
     WorkflowError,
     WorkflowStore,
     expand_body,
@@ -91,7 +91,7 @@ def test_parse_command_leaves_normal_requests_alone():
 
 
 def test_workflow_control_steps_validate_and_parse():
-    from freefall.workflows import workflow_control, validate_step
+    from voxclick.workflows import workflow_control, validate_step
 
     # accepted as valid workflow steps (harness-layer controls)
     for step in [
@@ -117,7 +117,7 @@ def test_workflow_control_steps_validate_and_parse():
 
 
 def test_workflow_wait_for_takes_a_state_prefix():
-    from freefall.workflows import validate_step, workflow_control
+    from voxclick.workflows import validate_step, workflow_control
 
     # OpenSky 0.9.7 parses the state word on `wait for` exactly as on `expect`.
     assert workflow_control("wait for selected Page 1") == {
@@ -142,10 +142,10 @@ def test_workflow_wait_for_takes_a_state_prefix():
 
 
 def test_cli_workflow_subcommands(tmp_path, monkeypatch, capsys):
-    from freefall.cli import main
+    from voxclick.cli import main
 
-    monkeypatch.setenv("FREEFALL_DATA_DIR", str(tmp_path))
-    monkeypatch.delenv("FREEFALL_APPROVAL_MODE", raising=False)
+    monkeypatch.setenv("VOXCLICK_DATA_DIR", str(tmp_path))
+    monkeypatch.delenv("VOXCLICK_APPROVAL_MODE", raising=False)
     assert main(["workflow", "save", "search", 'press cmd+l; type "{{arg}}"']) == 0
     assert "saved" in capsys.readouterr().out
     assert main(["workflow", "list", "--json"]) == 0
@@ -191,7 +191,7 @@ def test_brain_run_lines_executes_without_a_model(monkeypatch):
 
 
 def _table(els, size=(1280, 831), table="t1"):
-    from freefall.elements import parse_table
+    from voxclick.elements import parse_table
 
     return parse_table(dict(table=table, frame_seq=1, frame=list(size), elements=els))
 
@@ -203,7 +203,7 @@ def _el(n, role, **kw):
 
 
 def test_find_named_element_requires_a_single_match():
-    from freefall.brain.loop import _find_named_element
+    from voxclick.brain.loop import _find_named_element
 
     one = _table([_el(1, "AXButton", title="Send"), _el(2, "AXButton", title="Cancel")])
     el, why = _find_named_element(one, "send")
@@ -244,7 +244,7 @@ class _FlipStore:
 
 
 def test_expect_is_rechecked_before_the_next_input(monkeypatch):
-    from freefall.elements import ElementStore
+    from voxclick.elements import ElementStore
 
     checked = _table([_el(1, "AXCheckBox", title="Send", checked=True)])
     unchecked = _table([_el(1, "AXCheckBox", title="Send", checked=False)], table="t2")

@@ -17,10 +17,10 @@ import asyncio
 
 import pytest
 
-from freefall.brain.loop import ActionTiming
-from freefall.commands import parse_line
-from freefall.decide.local import risky
-from freefall.elements import parse_table
+from voxclick.brain.loop import ActionTiming
+from voxclick.commands import parse_line
+from voxclick.decide.local import risky
+from voxclick.elements import parse_table
 
 from test_brain import make
 from test_elements import payload

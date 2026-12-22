@@ -2,14 +2,14 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using FluentAssertions;
-using Freefall.Windows;
+using VoxClick.Windows;
 using Xunit;
 
-namespace Freefall.Windows.Tests;
+namespace VoxClick.Windows.Tests;
 
 public class BrainRuntimeTests : IDisposable
 {
-    private readonly string _root = Path.Combine(Path.GetTempPath(), "freefall-tests-" + Guid.NewGuid().ToString("N"));
+    private readonly string _root = Path.Combine(Path.GetTempPath(), "voxclick-tests-" + Guid.NewGuid().ToString("N"));
 
     public BrainRuntimeTests()
     {
@@ -56,7 +56,7 @@ public class BrainRuntimeTests : IDisposable
     [Fact]
     public void FindSourceRoot_WalksUpToTheCheckout()
     {
-        File("src", "freefall", "__init__.py");
+        File("src", "voxclick", "__init__.py");
         var deep = Dir("clients", "windows-gui", "bin", "publish");
 
         BrainRuntime.FindSourceRoot(deep).Should().Be(Path.GetFullPath(_root));
@@ -83,7 +83,7 @@ public class BrainRuntimeTests : IDisposable
     [Fact]
     public void Resolve_UsesTheBundledPythonWithTheCheckoutRoot()
     {
-        File("src", "freefall", "__init__.py");
+        File("src", "voxclick", "__init__.py");
         var gui = Dir("gui");
         var python = File("brain", "python", "python.exe");
 
@@ -124,14 +124,14 @@ public class BrainRuntimeTests : IDisposable
         var runtime = new BrainRuntimeInfo("python", null);
 
         runtime.Arguments("127.0.0.1", 8765, "openrouter:anthropic/claude-haiku-5.5")
-            .Should().Be("-B -m freefall.cli serve --host 127.0.0.1 --port 8765 --provider \"openrouter:anthropic/claude-haiku-5.5\"");
+            .Should().Be("-B -m voxclick.cli serve --host 127.0.0.1 --port 8765 --provider \"openrouter:anthropic/claude-haiku-5.5\"");
     }
 
     [Fact]
     public void Arguments_UseTheCheckoutAsWorkingDirectory()
     {
         new BrainRuntimeInfo(@"C:\brain\python\python.exe", null).WorkingDirectory.Should().Be(@"C:\brain\python");
-        new BrainRuntimeInfo("python", @"C:\src\freefall").WorkingDirectory.Should().Be(@"C:\src\freefall");
+        new BrainRuntimeInfo("python", @"C:\src\voxclick").WorkingDirectory.Should().Be(@"C:\src\voxclick");
     }
 }
 

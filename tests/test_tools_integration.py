@@ -11,19 +11,19 @@ from pathlib import Path
 
 import httpx
 
-from freefall.act.executor import Executor
-from freefall.act.quartz import DryRunBackend
-from freefall.brain import Brain, BrainConfig
-from freefall.capture.ring import FrameRing
-from freefall.clock import SessionClock
-from freefall.config import Config
-from freefall.decide.fake import FakeDecider
-from freefall.providers.fake import FakeProvider
-from freefall.safety.gate import SafetyGate
-from freefall.safety.killswitch import KillSwitch
-from freefall.server.session import Session
-from freefall.tools import ToolBelt, ToolRequest, ToolSettings
-from freefall.types import DisplayGeometry, Frame
+from voxclick.act.executor import Executor
+from voxclick.act.quartz import DryRunBackend
+from voxclick.brain import Brain, BrainConfig
+from voxclick.capture.ring import FrameRing
+from voxclick.clock import SessionClock
+from voxclick.config import Config
+from voxclick.decide.fake import FakeDecider
+from voxclick.providers.fake import FakeProvider
+from voxclick.safety.gate import SafetyGate
+from voxclick.safety.killswitch import KillSwitch
+from voxclick.server.session import Session
+from voxclick.tools import ToolBelt, ToolRequest, ToolSettings
+from voxclick.types import DisplayGeometry, Frame
 
 DISPLAY = DisplayGeometry(1, 0, 0, 1512, 982, 2.0)
 
@@ -113,7 +113,7 @@ def test_plan_mail_worker_requires_approval_before_sending():
         "worker": "mail",
         "instruction": "send email to boss@work.example subject Report body The deck is ready",
     }
-    from freefall.memory import MemoryStore
+    from voxclick.memory import MemoryStore
 
     memory = MemoryStore(Path(tempfile.mkdtemp()) / "memory.db")
     memory.upsert_entity(type="person", canonical_name="Boss", identifiers={"email": "boss@work.example"})
@@ -156,7 +156,7 @@ def test_plan_tool_step_without_toolbelt_is_refused():
 
 
 def test_prompt_mentions_tool_workers():
-    from freefall.brain.prompt import system_prompt
+    from voxclick.brain.prompt import system_prompt
 
     prompt = system_prompt(plans=True)
     for worker in ("research", "mail", "calendar", "untrusted-data"):

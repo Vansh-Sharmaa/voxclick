@@ -34,7 +34,7 @@ public sealed class RegionPickerWindow : Window
         _bounds = Microsoft.UI.Windowing.DisplayArea.Primary?.OuterBounds
                   ?? new RectInt32(0, 0, 1920, 1080);
 
-        Title = "Select a region";
+        Title = Loc.Get("regionpicker.title");
         SystemBackdrop = null;
 
         if (AppWindow.Presenter is Microsoft.UI.Windowing.OverlappedPresenter presenter)
@@ -105,8 +105,8 @@ public sealed class RegionPickerWindow : Window
         };
         _canvas.Children.Add(_selection);
 
-        var title = UiKit.Text("Select a region", UiTextStyle.BodyStrong);
-        var hint = UiKit.Text("Drag to capture. Esc or right-click cancels.", UiTextStyle.Caption);
+        var title = UiKit.Text(Loc.Get("regionpicker.title"), UiTextStyle.BodyStrong);
+        var hint = UiKit.Text(Loc.Get("regionpicker.hint"), UiTextStyle.Caption);
         var copy = new StackPanel
         {
             Spacing = 1,
@@ -126,7 +126,7 @@ public sealed class RegionPickerWindow : Window
         var escKey = UiKit.Keycap("Esc");
         escKey.VerticalAlignment = VerticalAlignment.Center;
 
-        _cancelButton = UiKit.GhostButton("Cancel", () => ClosePicker(null));
+        _cancelButton = UiKit.GhostButton(Loc.Get("common.cancel"), () => ClosePicker(null));
         _cancelButton.Padding = new Thickness(10, 5, 10, 5);
         _cancelButton.MinHeight = 30;
 

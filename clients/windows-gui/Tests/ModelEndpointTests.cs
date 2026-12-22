@@ -3,9 +3,9 @@ using System.Collections.Generic;
 using System.Text.Json;
 using Xunit;
 using FluentAssertions;
-using Freefall.Windows;
+using VoxClick.Windows;
 
-namespace Freefall.Windows.Tests;
+namespace VoxClick.Windows.Tests;
 
 public class ModelEndpointTests
 {
@@ -155,5 +155,94 @@ public class ModelEndpointTests
             .Should().Be("openai-compatible:oc-gpt");
         BrainLaunch.BrainKeyAccounts("9Router (OpenAI-compatible)", "")
             .Should().Contain("OPENAI_COMPATIBLE_API_KEY");
+    }
+
+    [Fact]
+    public void OpenCodeZen_RequiresOwnKey_UsesModernEndpointAndDefaultModel()
+    {
+        var ep = Resolve("OpenCode Zen", "", "");
+        ep.Protocol.Should().Be(ModelProtocol.OpenAICompatible);
+        ep.Vendor.Should().Be("opencode");
+        ep.BaseUrl.Should().Be("https://opencode.ai/inference/openai/v1");
+        ep.Model.Should().Be("mimo-v2.6-flash-free");
+        ep.RequiresApiKey.Should().BeTrue();
+        ep.Usable.Should().BeFalse();
+        ep.UnusableReason.Should().Contain("API key");
+
+        var keyed = Resolve("OpenCode Zen", "", "",
+            secrets: new Dictionary<string, string> { ["OPENCODE_API_KEY"] = "oc-key" });
+        keyed.ApiKey.Should().Be("oc-key");
+        keyed.Usable.Should().BeTrue();
+    }
+
+    [Fact]
+    public void OpenCodeZen_DoesNotReceiveLegacyGeminiKey()
+    {
+        var ep = ModelEndpoints.Resolve("OpenCode Zen", "", "", "gemini-legacy-key",
+            _ => null, _ => null);
+        ep.Vendor.Should().Be("opencode");
+        ep.ApiKey.Should().BeEmpty();
+        ep.Usable.Should().BeFalse();
+    }
+
+    [Fact]
+    public void OpenCodeAliases_AndLegacyUrls_ResolveToModernEndpoint()
+    {
+        foreach (var name in new[] { "opencode", "opencode-zen", "zen", "OpenCode (Free)", "opencode zen" })
+        {
+            var ep = Resolve(name, "mimo-v2.6-flash-free", "");
+            ep.Vendor.Should().Be("opencode");
+            ep.BaseUrl.Should().Be("https://opencode.ai/inference/openai/v1");
+            ep.RequiresApiKey.Should().BeTrue();
+        }
+        ModelEndpoints.NormalizeBaseUrl("https://opencode.ai/zen/v1/")
+            .Should().Be("https://opencode.ai/inference/openai/v1");
+        ModelEndpoints.NormalizeBaseUrl("https://opencode.ai/inference/v1")
+            .Should().Be("https://opencode.ai/inference/openai/v1");
+    }
+
+    [Fact]
+    public void ParseModels_ReadsOpenCodeModalitiesInput()
+    {
+        var models = ModelEndpoints.ParseModels("""
+            {"data":[
+              {"id":"mimo-v2.6-flash-free","modalities":{"input":["text","image","audio"]}},
+              {"id":"deepseek-v4.1-flash-free","modalities":{"input":["text"]}},
+              {"id":"big-pickle","modalities":{"input":["text","image/png"]}}]}
+            """);
+        models.Should().HaveCount(3);
+        models[0].Vision.Should().BeTrue();
+        models[0].AudioInput.Should().BeTrue();
+        models[1].Vision.Should().BeFalse();
+        models[1].AudioInput.Should().BeFalse();
+        models[2].Vision.Should().BeTrue();
+    }
+
+    [Fact]
+    public void Anthropic_ResolvesNativeProtocol_AndTranslatesMessages()
+    {
+        var ep = Resolve("Anthropic", "claude-sonnet-4-5", "",
+            secrets: new Dictionary<string, string> { ["ANTHROPIC_API_KEY"] = "ak" });
+        ep.Protocol.Should().Be(ModelProtocol.Anthropic);
+        ep.Vendor.Should().Be("anthropic");
+        ep.Usable.Should().BeTrue();
+
+        var gemini = """
+            {"systemInstruction":{"parts":[{"text":"SYS"}]},
+             "contents":[{"role":"user","parts":[
+               {"text":"hello"},
+               {"inlineData":{"mimeType":"image/png","data":"IMG"}}]}],
+             "generationConfig":{"temperature":0.1,"maxOutputTokens":64}}
+            """;
+        var json = ModelEndpoints.ToAnthropicMessagesPayload(ep, gemini);
+        using var doc = JsonDocument.Parse(json);
+        var root = doc.RootElement;
+        root.GetProperty("model").GetString().Should().Be("claude-sonnet-4-5");
+        root.GetProperty("system").GetString().Should().Be("SYS");
+        root.GetProperty("max_tokens").GetInt32().Should().Be(64);
+        var content = root.GetProperty("messages")[0].GetProperty("content");
+        content[0].GetProperty("type").GetString().Should().Be("text");
+        content[1].GetProperty("type").GetString().Should().Be("image");
+        content[1].GetProperty("source").GetProperty("media_type").GetString().Should().Be("image/png");
     }
 }

@@ -15,12 +15,12 @@ import pytest
 
 from brain_host import as_brain_host
 
-from freefall.commands import parse_line
-from freefall.config import Config
-from freefall.decide.fake import FakeDecider
-from freefall.safety.gate import SafetyGate
-from freefall.server.dispatch import WireGate
-from freefall.server.session import Session
+from voxclick.commands import parse_line
+from voxclick.config import Config
+from voxclick.decide.fake import FakeDecider
+from voxclick.safety.gate import SafetyGate
+from voxclick.server.dispatch import WireGate
+from voxclick.server.session import Session
 
 MAC_SPLITS = [
     # public #332's own cases

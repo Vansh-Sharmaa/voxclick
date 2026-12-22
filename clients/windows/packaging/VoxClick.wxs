@@ -1,5 +1,5 @@
 <!--
-  Freefall for Windows: the client binary, the GUI app, and the bundled brain (a standalone
+  VoxClick for Windows: the client binary, the GUI app, and the bundled brain (a standalone
   CPython with the brain and its pinned dependencies). WiX Toolset 5, built by
   build-msi.ps1, which stages the files and passes the two variables below.
   Per-machine install into Program Files; bin\ goes on PATH.
@@ -7,54 +7,54 @@
 
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <Package
-      Name="Freefall"
-      Manufacturer="Freefall"
+      Name="VoxClick"
+      Manufacturer="VoxClick"
       Version="$(var.Version)"
       UpgradeCode="8CE23E8A-4ACA-422D-93C7-FC73103F1D20"
       Scope="perMachine"
       Compressed="yes">
-    <MajorUpgrade DowngradeErrorMessage="A newer version of Freefall is already installed." />
+    <MajorUpgrade DowngradeErrorMessage="A newer version of VoxClick is already installed." />
     <MediaTemplate EmbedCab="yes" />
 
     <StandardDirectory Id="ProgramFiles64Folder">
-      <Directory Id="INSTALLFOLDER" Name="Freefall" />
+      <Directory Id="INSTALLFOLDER" Name="VoxClick" />
     </StandardDirectory>
 
-    <!-- Everything build-msi.ps1 staged: bin\, brain\, freefall-brain.cmd, LICENSE, gui\ -->
+    <!-- Everything build-msi.ps1 staged: bin\, brain\, voxclick-brain.cmd, LICENSE, gui\ -->
     <ComponentGroup Id="Staged" Directory="INSTALLFOLDER">
       <Files Include="$(var.StageDir)\**" />
     </ComponentGroup>
 
     <!-- Start Menu shortcuts -->
     <DirectoryRef Id="ProgramMenuFolder">
-      <Directory Id="FreefallStartMenu" Name="Freefall" />
+      <Directory Id="VoxClickStartMenu" Name="VoxClick" />
     </DirectoryRef>
 
-    <ComponentGroup Id="Shortcuts" Directory="FreefallStartMenu">
+    <ComponentGroup Id="Shortcuts" Directory="VoxClickStartMenu">
       <Component Id="GuiShortcut" Guid="A1B2C3D4-E5F6-7890-ABCD-EF1234567890">
-        <Shortcut Id="FreefallGui" Name="Freefall" Description="Freefall Voice &amp; Screen Agent" Target="[INSTALLFOLDER]gui\Freefall.exe" WorkingDirectory="INSTALLFOLDER" />
-        <RemoveFolder Id="FreefallStartMenu" On="uninstall" />
-        <RegistryValue Root="HKCU" Key="Software\Freefall" Name="installed" Type="integer" Value="1" KeyPath="yes" />
+        <Shortcut Id="VoxClickGui" Name="VoxClick" Description="VoxClick Voice &amp; Screen Agent" Target="[INSTALLFOLDER]gui\VoxClick.exe" WorkingDirectory="INSTALLFOLDER" />
+        <RemoveFolder Id="VoxClickStartMenu" On="uninstall" />
+        <RegistryValue Root="HKCU" Key="Software\VoxClick" Name="installed" Type="integer" Value="1" KeyPath="yes" />
       </Component>
       <Component Id="CliShortcut" Guid="B2C3D4E5-F6A7-8901-BCDE-F23456789012">
-        <Shortcut Id="FreefallCli" Name="Freefall CLI" Description="Freefall Command Line Interface" Target="[INSTALLFOLDER]bin\freefall-windows.exe" WorkingDirectory="INSTALLFOLDER" />
+        <Shortcut Id="VoxClickCli" Name="VoxClick CLI" Description="VoxClick Command Line Interface" Target="[INSTALLFOLDER]bin\voxclick-windows.exe" WorkingDirectory="INSTALLFOLDER" />
       </Component>
       <Component Id="BrainShortcut" Guid="C3D4E5F6-A7B8-9012-CDEF-345678901234">
-        <Shortcut Id="FreefallBrain" Name="Freefall Brain" Description="Start the Freefall brain server" Target="[INSTALLFOLDER]freefall-brain.cmd" WorkingDirectory="INSTALLFOLDER" />
+        <Shortcut Id="VoxClickBrain" Name="VoxClick Brain" Description="Start the VoxClick brain server" Target="[INSTALLFOLDER]voxclick-brain.cmd" WorkingDirectory="INSTALLFOLDER" />
       </Component>
       <!-- "Start VoxClick at login" (Clients/StartupRegistration.cs) writes this
            HKCU Run entry; uninstall must not leave it pointing at a deleted exe. -->
       <Component Id="LoginStartupCleanup" Guid="D4E5F6A7-B8C9-0123-DEF4-567890123456">
-        <RegistryValue Root="HKCU" Key="Software\Freefall" Name="loginStartupCleanup" Type="integer" Value="1" KeyPath="yes" />
+        <RegistryValue Root="HKCU" Key="Software\VoxClick" Name="loginStartupCleanup" Type="integer" Value="1" KeyPath="yes" />
         <RemoveRegistryValue Root="HKCU" Key="Software\Microsoft\Windows\CurrentVersion\Run" Name="VoxClick" />
       </Component>
     </ComponentGroup>
 
     <Component Id="PathEntry" Directory="INSTALLFOLDER" Guid="5B0D6E43-2C55-4B7A-9E0E-4C1E8F0B9A21">
-      <Environment Id="FreefallPath" Name="PATH" Value="[INSTALLFOLDER]bin" Permanent="no" Part="last" Action="set" System="yes" />
+      <Environment Id="VoxClickPath" Name="PATH" Value="[INSTALLFOLDER]bin" Permanent="no" Part="last" Action="set" System="yes" />
     </Component>
 
-    <Feature Id="Main" Title="Freefall" Level="1">
+    <Feature Id="Main" Title="VoxClick" Level="1">
       <ComponentGroupRef Id="Staged" />
       <ComponentRef Id="PathEntry" />
       <ComponentGroupRef Id="Shortcuts" />

@@ -5,8 +5,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from freefall import cli
-from freefall.config import Config
+from voxclick import cli
+from voxclick.config import Config
 
 
 @pytest.fixture
@@ -23,7 +23,7 @@ def doctor(monkeypatch, capsys):
     monkeypatch.setattr(cli, "doctor_notes", lambda cfg: ["a note"])
     for check in ("pointer_check", "voice_check", "chatgpt_plan_check"):
         monkeypatch.setattr(cli, check, lambda cfg: ("ok", None))
-    from freefall.capture import displays
+    from voxclick.capture import displays
 
     monkeypatch.setattr(displays, "list_displays", lambda: [])
     monkeypatch.setattr(displays, "cursor_position", lambda: (0, 0))
@@ -69,7 +69,7 @@ def test_doctor_text_output_is_unchanged(doctor, capsys):
     # Without --json the human report still prints.
     assert cli.main(["doctor"]) == 0
     out = capsys.readouterr().out
-    assert "freefall" in out and "Permissions" in out and "To fix" not in out
+    assert "voxclick" in out and "Permissions" in out and "To fix" not in out
 
 
 def test_bench_capture_json(monkeypatch, capsys):
@@ -82,7 +82,7 @@ def test_bench_capture_json(monkeypatch, capsys):
         def grab(self, display, max_edge):
             return FakeImage()
 
-    from freefall.capture import backends, displays, gate
+    from voxclick.capture import backends, displays, gate
 
     monkeypatch.setattr(cli, "_config_from_args", lambda args: Config())
     monkeypatch.setattr(displays, "pick_display", lambda d: object())
@@ -107,7 +107,7 @@ def test_bench_json_accepts_a_path_for_live(monkeypatch, tmp_path):
         seen["json"] = args.json
         return 0
 
-    from freefall import bench_live
+    from voxclick import bench_live
 
     monkeypatch.setattr(bench_live, "bench_live", fake_live)
     monkeypatch.setattr(cli, "_config_from_args", lambda args: Config())

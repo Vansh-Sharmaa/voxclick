@@ -10,12 +10,12 @@ namespace VoxClick.Windows;
 
 /// <summary>
 /// Launches VoxClick-windows.exe --serve as a child process and waits for the
-/// handshake file it writes. The engine tries %LOCALAPPDATA%\Freefall, %TEMP%
+/// handshake file it writes. The engine tries %LOCALAPPDATA%\VoxClick, %TEMP%
 /// and finally its own directory; all three are checked here.
 /// </summary>
 public sealed class EngineProcessManager : IDisposable
 {
-    private const string EngineFileName = "voxclick-windows.exe";
+    private static readonly string[] EngineFileNames = { "voxclick-windows.exe", "voxclick-windows.exe" };
     private static readonly TimeSpan StartupTimeout = TimeSpan.FromSeconds(20);
     private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(100);
     private const int TailLines = 12;
@@ -52,18 +52,34 @@ public sealed class EngineProcessManager : IDisposable
                      Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)
                  })
         {
-            if (!string.IsNullOrWhiteSpace(root))
+            if (string.IsNullOrWhiteSpace(root))
             {
-                paths.Add(Path.Combine(root, "VoxClick", "engine.json"));
+                continue;
+            }
+
+            foreach (var appDir in new[] { "VoxClick", "VoxClick" })
+            {
+                var path = Path.Combine(root, appDir, "engine.json");
+                if (!paths.Contains(path))
+                {
+                    paths.Add(path);
+                }
             }
         }
 
-        // The engine falls back to %TEMP%\Freefall when there is no local app
+        // The engine falls back to %TEMP%\VoxClick when there is no local app
         // data directory.
         var temp = Path.GetTempPath();
         if (!string.IsNullOrEmpty(temp))
         {
-            paths.Add(Path.Combine(temp, "VoxClick", "engine.json"));
+            foreach (var appDir in new[] { "VoxClick", "VoxClick" })
+            {
+                var path = Path.Combine(temp, appDir, "engine.json");
+                if (!paths.Contains(path))
+                {
+                    paths.Add(path);
+                }
+            }
         }
 
         // Last resort in the engine (clients/core/src/serve.rs): a directory
@@ -83,22 +99,25 @@ public sealed class EngineProcessManager : IDisposable
     }
 
     /// <summary>
-    /// FREEFALL_ENGINE, then ..\bin next to the GUI exe (the MSI layout), then
+    /// VOXCLICK_ENGINE, then ..\bin next to the GUI exe (the MSI layout), then
     /// clients\target\release and clients\target\debug under the repo root.
     /// </summary>
     public static string? LocateBinary()
     {
-        var fromEnvironment = Environment.GetEnvironmentVariable("FREEFALL_ENGINE");
+        var fromEnvironment = Environment.GetEnvironmentVariable("VOXCLICK_ENGINE");
         if (!string.IsNullOrWhiteSpace(fromEnvironment) && File.Exists(fromEnvironment))
         {
             return Path.GetFullPath(fromEnvironment);
         }
 
         var baseDirectory = AppContext.BaseDirectory;
-        var packaged = Path.GetFullPath(Path.Combine(baseDirectory, "..", "bin", EngineFileName));
-        if (File.Exists(packaged))
+        foreach (var name in EngineFileNames)
         {
-            return packaged;
+            var packaged = Path.GetFullPath(Path.Combine(baseDirectory, "..", "bin", name));
+            if (File.Exists(packaged))
+            {
+                return packaged;
+            }
         }
 
         var repoRoot = FindRepoRoot(baseDirectory);
@@ -106,10 +125,13 @@ public sealed class EngineProcessManager : IDisposable
         {
             foreach (var profile in new[] { "release", "debug" })
             {
-                var candidate = Path.Combine(repoRoot, "clients", "target", profile, EngineFileName);
-                if (File.Exists(candidate))
+                foreach (var name in EngineFileNames)
                 {
-                    return candidate;
+                    var candidate = Path.Combine(repoRoot, "clients", "target", profile, name);
+                    if (File.Exists(candidate))
+                    {
+                        return candidate;
+                    }
                 }
             }
         }
@@ -168,7 +190,7 @@ public sealed class EngineProcessManager : IDisposable
 
         var binary = LocateBinary()
             ?? throw new FileNotFoundException(
-                $"{EngineFileName} was not found. Set FREEFALL_ENGINE to its path, or build it with cargo.");
+                $"{string.Join(" or ", EngineFileNames)} was not found. Set VOXCLICK_ENGINE to its path, or build it with cargo.");
 
         // A handshake file left by an engine that is gone would make us wait on
         // a port nobody listens on.

@@ -7,9 +7,9 @@ using System.Threading;
 using System.Threading.Tasks;
 using FluentAssertions;
 using Xunit;
-using Freefall.Windows;
+using VoxClick.Windows;
 
-namespace Freefall.Windows.Tests;
+namespace VoxClick.Windows.Tests;
 
 public class PhaseABTests
 {

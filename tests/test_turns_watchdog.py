@@ -12,7 +12,7 @@ import json
 
 import pytest
 
-from freefall.turns import Turn, TurnLog
+from voxclick.turns import Turn, TurnLog
 
 
 def test_a_turn_is_recorded_as_start_and_end(tmp_path):
@@ -65,8 +65,8 @@ def test_recent_skips_a_half_written_line(tmp_path):
 
 
 def test_session_turn_begin_and_end(tmp_path, monkeypatch):
-    from freefall.config import Config
-    from freefall.server.session import Session
+    from voxclick.config import Config
+    from voxclick.server.session import Session
 
     cfg = Config(data_dir=str(tmp_path))
     s = Session(cfg)
@@ -80,8 +80,8 @@ def test_session_turn_begin_and_end(tmp_path, monkeypatch):
 
 
 def test_turn_end_without_a_begin_is_harmless(tmp_path):
-    from freefall.config import Config
-    from freefall.server.session import Session
+    from voxclick.config import Config
+    from voxclick.server.session import Session
 
     s = Session(Config(data_dir=str(tmp_path)))
     t = s.tasks.add("something", activate=True)
@@ -100,7 +100,7 @@ class _Loop:
 def test_watchdog_dumps_stacks_and_exits_when_the_loop_is_wedged(tmp_path, monkeypatch):
     from concurrent.futures import Future
 
-    from freefall import watchdog
+    from voxclick import watchdog
 
     exited: list[int] = []
     monkeypatch.setattr(watchdog.os, "_exit", lambda code: exited.append(code))
@@ -124,7 +124,7 @@ def test_watchdog_dumps_stacks_and_exits_when_the_loop_is_wedged(tmp_path, monke
 def test_watchdog_leaves_a_healthy_loop_alone(tmp_path, monkeypatch):
     from concurrent.futures import Future
 
-    from freefall import watchdog
+    from voxclick import watchdog
 
     exited: list[int] = []
     monkeypatch.setattr(watchdog.os, "_exit", lambda code: exited.append(code))
@@ -148,7 +148,7 @@ def test_watchdog_leaves_a_healthy_loop_alone(tmp_path, monkeypatch):
 
 
 def test_watchdog_stops_cleanly_before_the_grace_period(tmp_path, monkeypatch):
-    from freefall import watchdog
+    from voxclick import watchdog
 
     monkeypatch.setattr(watchdog.os, "_exit", lambda code: pytest.fail("exited during grace"))
     dog = watchdog.LoopWatchdog(_Loop(), tmp_path, interval_s=0.01, deadline_s=0.01, grace_s=0.2)

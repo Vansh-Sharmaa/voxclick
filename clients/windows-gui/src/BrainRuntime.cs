@@ -32,7 +32,7 @@ public sealed record BrainRuntimeInfo(string Python, string? ModuleRoot)
 
 /// <summary>
 /// Finds the Python that can run the brain, in the order the app should trust:
-/// one named by FREEFALL_PYTHON, the one the MSI ships beside the app
+/// one named by VOXCLICK_PYTHON, the one the MSI ships beside the app
 /// (..\brain\python\python.exe), then the first Python on PATH that can
 /// actually import the brain. A Python that cannot import it used to be
 /// started anyway and then reported as a 30 second timeout; it is now skipped.

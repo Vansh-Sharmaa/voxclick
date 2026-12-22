@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 from unittest.mock import AsyncMock
 
-from freefall.brain.multi import looks_compound, parse_split, split_prompt
+from voxclick.brain.multi import looks_compound, parse_split, split_prompt
 
 
 def test_compound_sentences_are_detected():
@@ -59,8 +59,8 @@ class _Provider:
 
 
 def _session(tmp_path, reply):
-    from freefall.config import Config
-    from freefall.server.session import Session
+    from voxclick.config import Config
+    from voxclick.server.session import Session
 
     s = Session(Config(provider="fake:script", decider="fake", data_dir=str(tmp_path)))
     s.emit = AsyncMock()
@@ -93,8 +93,8 @@ def test_a_provider_that_fails_falls_back_to_the_planner(tmp_path):
 
 
 def test_compound_sentence_runs_each_part_through_start(tmp_path):
-    from freefall.config import Config
-    from freefall.server.session import Session
+    from voxclick.config import Config
+    from voxclick.server.session import Session
 
     s = Session(Config(provider="fake:script", decider="fake", data_dir=str(tmp_path)))
     s.emit = AsyncMock()

@@ -3,7 +3,7 @@
 import json
 from pathlib import Path
 
-from freefall import cli
+from voxclick import cli
 
 
 def test_print_config_all_clients(capsys):
@@ -41,4 +41,4 @@ def test_skill_file_exists_and_documents_setup():
     assert text.startswith("---\nname: voxclick")
     assert "doctor --json" in text
     assert "mcp --print-config" in text
-    assert "freefall_observe" in text
+    assert "voxclick_observe" in text

@@ -1,9 +1,9 @@
 using System.Collections.Generic;
 using FluentAssertions;
 using Xunit;
-using Freefall.Windows;
+using VoxClick.Windows;
 
-namespace Freefall.Windows.Tests;
+namespace VoxClick.Windows.Tests;
 
 public class WindowLayoutTests
 {

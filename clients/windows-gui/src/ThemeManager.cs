@@ -6,7 +6,7 @@ using Microsoft.UI.Xaml.Media;
 using Microsoft.Win32;
 using Windows.UI.ViewManagement;
 
-namespace Freefall.Windows.UI;
+namespace VoxClick.Windows.UI;
 
 /// <summary>
 /// Applies the monochrome VoxClick theme to registered windows and exposes

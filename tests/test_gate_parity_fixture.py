@@ -22,8 +22,8 @@ from pathlib import Path
 
 from brain_host import as_brain_host
 
-from freefall.commands import Command
-from freefall.safety import gate as g
+from voxclick.commands import Command
+from voxclick.safety import gate as g
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / "clients/brain/gate/tests/fixtures/gate_cases.json"

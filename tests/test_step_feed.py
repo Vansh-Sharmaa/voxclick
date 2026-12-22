@@ -2,11 +2,11 @@
 
 import asyncio
 
-from freefall.brain.steps import MAX_STEPS, StepFeed, label_for
-from freefall.commands import parse_line
-from freefall.capture.ring import FrameRing
-from freefall.clock import SessionClock
-from freefall.types import Frame
+from voxclick.brain.steps import MAX_STEPS, StepFeed, label_for
+from voxclick.commands import parse_line
+from voxclick.capture.ring import FrameRing
+from voxclick.clock import SessionClock
+from voxclick.types import Frame
 
 
 def cmd(line):
@@ -43,6 +43,8 @@ def test_feed_is_bounded_and_numbered():
     assert [s["index"] for s in snap] == [3, 4, 5]
     assert snap[-1]["label"] == "Click"
     assert snap[-1]["cmd_id"] == 4
+    owned = feed.add(cmd("click 1 1"), task_id=42)
+    assert owned.as_dict()["task_id"] == 42
     feed.clear()
     assert feed.snapshot() == []
     assert feed.add(cmd("click 1 1")).index == 1
@@ -57,6 +59,7 @@ class FeedSession:
         self.frame = Frame(b"\xff\xd8jpeg", 1280, 831, self.clock.now(), display=0)
         self.ring.push(self.frame)
         self.mode, self.local, self.cmd_id = "background", False, "c_1"
+        self.current = type("Task", (), {"id": 42})()
         self.cfg = type("Cfg", (), {"risk_threshold": 1.0, "risk_fast_path": False})()
         self.scripted_ok = lambda mode: True
         self.emit_events = []
@@ -79,7 +82,7 @@ class FeedSession:
 
 
 def test_wire_sink_emits_a_labelled_step_after_ack():
-    from freefall.server.dispatch import WireSink
+    from voxclick.server.dispatch import WireSink
 
     session = FeedSession()
     sink = WireSink(session)
@@ -93,10 +96,11 @@ def test_wire_sink_emits_a_labelled_step_after_ack():
     assert steps[0]["verb"] == "open"
     assert steps[0]["line"] == 'open "Notepad"'
     assert steps[0]["index"] == 1
+    assert steps[0]["task_id"] == 42
 
 def test_plan_step_emits_running_then_finished_lifecycle():
-    from freefall.brain.steps import STEP_CONTEXT
-    from freefall.server.dispatch import WireSink
+    from voxclick.brain.steps import STEP_CONTEXT
+    from voxclick.server.dispatch import WireSink
 
     session = FeedSession()
     sink = WireSink(session)
@@ -127,6 +131,7 @@ def test_plan_step_emits_running_then_finished_lifecycle():
     assert steps[0]["lane"] == "operator"
     assert steps[0]["parallel"] is True
     assert steps[0]["run_id"] == "r1"
+    assert steps[0]["task_id"] == 42
     assert steps[0]["app"] == "Gmail"
     assert steps[1]["cmd_id"] == session.cmd_id
     assert steps[1]["duration_ms"] == 12.5

@@ -282,7 +282,7 @@ public sealed class SystemTrayManager : IDisposable
             style = CS_HREDRAW | CS_VREDRAW,
             lpfnWndProc = Marshal.GetFunctionPointerForDelegate(_wndProc),
             hInstance = Process.GetCurrentProcess().Handle,
-            lpszClassName = "FreefallTrayWindow",
+            lpszClassName = "VoxClickTrayWindow",
             hCursor = LoadCursor(IntPtr.Zero, (IntPtr)32512), // IDC_ARROW
             hbrBackground = (IntPtr)5, // COLOR_WINDOW
         };
@@ -291,8 +291,8 @@ public sealed class SystemTrayManager : IDisposable
 
         _hWnd = CreateWindowEx(
             WS_EX_TOOLWINDOW,
-            "FreefallTrayWindow",
-            "Freefall Tray",
+            "VoxClickTrayWindow",
+            "VoxClick Tray",
             0,
             0, 0, 0, 0,
             IntPtr.Zero,
@@ -480,13 +480,13 @@ public sealed class SystemTrayManager : IDisposable
         var menu = CreatePopupMenu();
         
         // Add menu items
-        AppendMenu(menu, MF_STRING, 1001, "Open VoxClick");
+        AppendMenu(menu, MF_STRING, 1001, Loc.Get("tray.open"));
         AppendMenu(menu, MF_SEPARATOR, 0, null);
-        AppendMenu(menu, MF_STRING, 1004, "Today...");
-        AppendMenu(menu, MF_STRING, 1005, "Apps...");
-        AppendMenu(menu, MF_STRING, 1002, "Settings...");
+        AppendMenu(menu, MF_STRING, 1004, Loc.Get("tray.today"));
+        AppendMenu(menu, MF_STRING, 1005, Loc.Get("tray.apps"));
+        AppendMenu(menu, MF_STRING, 1002, Loc.Get("tray.settings"));
         AppendMenu(menu, MF_SEPARATOR, 0, null);
-        AppendMenu(menu, MF_STRING, 1003, "Quit VoxClick");
+        AppendMenu(menu, MF_STRING, 1003, Loc.Get("tray.quit"));
 
         // Show menu and take the choice from the return value
         SetForegroundWindow(_hWnd);
@@ -564,7 +564,7 @@ public sealed class SystemTrayManager : IDisposable
 
         if (_wndProc != null)
         {
-            UnregisterClass("FreefallTrayWindow", Process.GetCurrentProcess().Handle);
+            UnregisterClass("VoxClickTrayWindow", Process.GetCurrentProcess().Handle);
         }
     }
 

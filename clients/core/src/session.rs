@@ -6,6 +6,7 @@
 //! client without UI, Esc twice stops everything.
 
 use std::collections::VecDeque;
+use std::hash::{Hash, Hasher};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -23,7 +24,7 @@ use crate::transport::{Incoming, Transport};
 
 #[derive(Debug, Clone)]
 pub struct ClientConfig {
-    /// `client` in session.create, e.g. "freefall-windows/0.1".
+    /// `client` in session.create, e.g. "voxclick-windows/0.1".
     pub client_name: String,
     pub mode: Mode,
     pub scope: CaptureScope,
@@ -73,6 +74,8 @@ pub struct Client<T: Transport> {
     pub session: Option<String>,
     seq: u32,
     frames: VecDeque<(u32, Mapping)>,
+    scene_revision: u32,
+    last_scene_hash: Option<u64>,
     guard: FrameGuard,
     tables: VecDeque<(String, Vec<AxElement>)>,
     last_table: Option<(Vec<AxElement>, [u32; 2])>,
@@ -108,6 +111,8 @@ impl<T: Transport> Client<T> {
             session: None,
             seq: 0,
             frames: VecDeque::new(),
+            scene_revision: 0,
+            last_scene_hash: None,
             guard,
             tables: VecDeque::new(),
             last_table: None,
@@ -258,6 +263,13 @@ impl<T: Transport> Client<T> {
         }
         self.seq += 1;
         let seq = self.seq;
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        frame.jpeg.hash(&mut hasher);
+        let scene_hash = hasher.finish();
+        if self.last_scene_hash != Some(scene_hash) {
+            self.scene_revision += 1;
+            self.last_scene_hash = Some(scene_hash);
+        }
         let size = [frame.width, frame.height];
         self.t
             .send_binary(media::encode(MediaKind::ScreenFrame, self.now(), seq, &frame.jpeg))?;
@@ -272,6 +284,8 @@ impl<T: Transport> Client<T> {
             region: private.then_some(plan.region),
             windows: plan.windows,
             captured: Some(captured),
+            observation_id: Some(format!("obs-{seq}")),
+            scene_revision: Some(self.scene_revision),
         };
         self.send(ev::FRAME_META, &meta)?;
         self.frames.push_back((
@@ -498,6 +512,47 @@ impl<T: Transport> Client<T> {
         }
     }
 
+    /// Stale-frame fencing: a command may only act on the observation and
+    /// scene revision it was planned on (when the brain sends them).
+    fn check_fence(&self, c: &WireCommand, seq: u32) -> Result<(), String> {
+        if let Some(obs) = &c.observation_id
+            && obs != &format!("obs-{seq}")
+        {
+            return Err("stale_target".into());
+        }
+        if let Some(rev) = c.scene_revision
+            && rev > self.scene_revision
+        {
+            return Err("stale_target".into());
+        }
+        Ok(())
+    }
+
+    fn check_known_fence(&self, c: &WireCommand) -> Result<(), String> {
+        if let Some(obs) = &c.observation_id
+            && !self.frames.iter().any(|(seq, _)| obs == &format!("obs-{seq}"))
+        {
+            return Err("stale_target".into());
+        }
+        if let Some(rev) = c.scene_revision
+            && rev > self.scene_revision
+        {
+            return Err("stale_target".into());
+        }
+        Ok(())
+    }
+
+    fn check_target_rect(&self, c: &WireCommand, mapping: &Mapping) -> Result<(), String> {
+        let Some(target) = &c.target else {
+            return Ok(());
+        };
+        let [w, h] = mapping.frame;
+        if target.x < 0.0 || target.y < 0.0 || target.x >= f64::from(w) || target.y >= f64::from(h) {
+            return Err("stale_target".into());
+        }
+        Ok(())
+    }
+
     fn run(&mut self, c: &WireCommand) -> Result<Value, String> {
         if self.stopped {
             return Err("bad_command: stopped by the user".into());
@@ -532,6 +587,8 @@ impl<T: Transport> Client<T> {
             .find(|(s, _)| *s == seq)
             .map(|(_, m)| *m)
             .ok_or("no_frame_mapping")?;
+        self.check_fence(c, seq)?;
+        self.check_target_rect(c, &mapping)?;
         let events = plan::plan(&line, &mapping)?;
         if self.cfg.mode == Mode::DryRun {
             let planned: Vec<String> = events.iter().map(ToString::to_string).collect();
@@ -620,6 +677,7 @@ impl<T: Transport> Client<T> {
     }
 
     fn run_element(&mut self, c: &WireCommand, line: &Line) -> Result<Value, String> {
+        self.check_known_fence(c)?;
         let target = self.binding().ok_or("no_target_app")?;
         let r = c.element.as_ref().ok_or("bad_command: element line without a table")?;
         let n = match line {

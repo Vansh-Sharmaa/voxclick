@@ -4,9 +4,9 @@ frame and asks a model about a stale plan only when the table changed."""
 
 import asyncio
 
-from freefall.decide.fake import FakeDecider
-from freefall.elements import ElementStore
-from freefall.types import Frame
+from voxclick.decide.fake import FakeDecider
+from voxclick.elements import ElementStore
+from voxclick.types import Frame
 from test_brain import DISPLAY, make
 
 W, H = 1280, 831

@@ -9,15 +9,15 @@ use std::rc::Rc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use freefall_client_core::fakes::{self, FakeHandles};
-use freefall_client_core::media::{self, MediaKind};
-use freefall_client_core::privacy::TargetBinding;
-use freefall_client_core::runner::RunHooks;
-use freefall_client_core::safety::{UserEvent, UserEventKind};
-use freefall_client_core::serve::{
+use voxclick_client_core::fakes::{self, FakeHandles};
+use voxclick_client_core::media::{self, MediaKind};
+use voxclick_client_core::privacy::TargetBinding;
+use voxclick_client_core::runner::RunHooks;
+use voxclick_client_core::safety::{UserEvent, UserEventKind};
+use voxclick_client_core::serve::{
     ENGINE_CAPABILITIES, Engine, ServeOptions, StartRequest, engine_dirs, serve, write_first_writable,
 };
-use freefall_client_core::transport::{Incoming, MemTransport, Transport, mem_pair};
+use voxclick_client_core::transport::{Incoming, MemTransport, Transport, mem_pair};
 use serde_json::{Value, json};
 
 const APP: TargetBinding = TargetBinding {
@@ -111,7 +111,7 @@ impl Rig {
     fn start(&mut self, mode: &str, private: Option<&str>, consent: bool) {
         self.brain.say(
             "session.created",
-            json!({"session": "s_1", "brain": "freefall/0.2", "provider": "fake:demo", "decider": "local", "voice_local": false}),
+            json!({"session": "s_1", "brain": "voxclick/0.2", "provider": "fake:demo", "decider": "local", "voice_local": false}),
         );
         self.send(&json!({
             "type": "session.start", "brain": BRAIN, "mode": mode,
@@ -145,7 +145,7 @@ fn rig() -> Rig {
         Ok((backends, hooks))
     });
     let engine = Engine::new(
-        "freefall-windows/0.2.0",
+        "voxclick-windows/0.2.0",
         connect,
         host,
         Box::new(move |line: &str| sink.borrow_mut().push(serde_json::from_str(line).unwrap())),
@@ -174,7 +174,7 @@ fn a_session_starts_reports_itself_and_stops() {
     let create = r.brain.expect("session.create");
     r.brain.drain();
     assert_eq!(create["mode"], json!("dry-run"));
-    assert_eq!(create["client"], json!("freefall-windows/0.2.0"));
+    assert_eq!(create["client"], json!("voxclick-windows/0.2.0"));
     // What the GUI asked for, plus what the engine really implements.
     let caps: Vec<&str> = create["capabilities"]
         .as_array()
@@ -186,7 +186,7 @@ fn a_session_starts_reports_itself_and_stops() {
 
     let created = r.one("session.created");
     assert_eq!(created["session"], json!("s_1"));
-    assert_eq!(created["brain"], json!("freefall/0.2"));
+    assert_eq!(created["brain"], json!("voxclick/0.2"));
     assert_eq!(created["provider"], json!("fake:demo"));
     assert_eq!(created["decider"], json!("local"));
     assert_eq!(created["voice_local"], json!(false));
@@ -264,7 +264,7 @@ fn session_settings_and_one_shot_context_reach_the_brain() {
     let mut r = rig();
     r.brain.say(
         "session.created",
-        json!({"session": "s_1", "brain": "freefall/0.2", "provider": "fake:demo"}),
+        json!({"session": "s_1", "brain": "voxclick/0.2", "provider": "fake:demo"}),
     );
     r.send(
         &json!({
@@ -360,14 +360,14 @@ fn voice_in_is_framed_as_media_kind_two_and_ended() {
 
     r.send(r#"{"type":"audio.start"}"#);
     let pcm: Vec<u8> = vec![1, 2, 3, 4, 5, 6];
-    r.send(&json!({"type": "audio.chunk", "pcm": freefall_client_core::base64::encode(&pcm)}).to_string());
+    r.send(&json!({"type": "audio.chunk", "pcm": voxclick_client_core::base64::encode(&pcm)}).to_string());
     let (kind, frame) = r.brain.next();
     assert_eq!(kind, "media");
     assert_eq!(frame["kind"], json!(2), "audio in is media kind 2");
     assert_eq!(frame["seq"], json!(0));
     assert_eq!(frame["payload"], json!(pcm));
 
-    r.send(&json!({"type": "audio.chunk", "pcm": freefall_client_core::base64::encode(&pcm)}).to_string());
+    r.send(&json!({"type": "audio.chunk", "pcm": voxclick_client_core::base64::encode(&pcm)}).to_string());
     assert_eq!(r.brain.next().1["seq"], json!(1), "chunks count on their own");
 
     r.send(r#"{"type":"audio.end"}"#);
@@ -391,7 +391,7 @@ fn the_agents_voice_becomes_audio_out() {
     r.engine.tick();
     assert_eq!(
         r.one("audio.out")["pcm"],
-        json!(freefall_client_core::base64::encode(&pcm))
+        json!(voxclick_client_core::base64::encode(&pcm))
     );
 }
 
@@ -625,7 +625,7 @@ fn the_socket_handshakes_and_closes_on_a_wrong_token() {
         BufReader::new(&right).read_line(&mut line).unwrap();
         let hello: Value = serde_json::from_str(&line).unwrap();
         assert_eq!(hello["type"], json!("hello.ok"));
-        assert_eq!(hello["engine"], json!("freefall-windows/0.2.0"));
+        assert_eq!(hello["engine"], json!("voxclick-windows/0.2.0"));
         assert_eq!(hello["protocol"], json!(1));
         assert_eq!(hello["capabilities"], json!(ENGINE_CAPABILITIES));
         writeln!(right, r#"{{"type":"shutdown"}}"#).unwrap();
@@ -633,7 +633,7 @@ fn the_socket_handshakes_and_closes_on_a_wrong_token() {
     });
 
     serve(
-        "freefall-windows/0.2.0",
+        "voxclick-windows/0.2.0",
         &ServeOptions {
             engine_file: Some(file.clone()),
         },

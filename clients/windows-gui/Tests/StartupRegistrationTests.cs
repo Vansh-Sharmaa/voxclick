@@ -5,7 +5,7 @@ using FluentAssertions;
 using Microsoft.Win32;
 using Xunit;
 
-namespace Freefall.Windows.Tests;
+namespace VoxClick.Windows.Tests;
 
 public sealed class StartupRegistrationTests
 {

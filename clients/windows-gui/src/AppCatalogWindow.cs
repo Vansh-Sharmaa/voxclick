@@ -36,10 +36,10 @@ public sealed partial class AppCatalogWindow : Window
 
         _windowsStatus = UiKit.Text("", UiTextStyle.Caption, wrap: true);
         _appsStatus = UiKit.Text("", UiTextStyle.Caption, wrap: true);
-        _filter = UiKit.TextInput("Filter apps...");
+        _filter = UiKit.TextInput(Loc.Get("appcatalog.filter"));
         _filter.TextChanged += (_, _) => RenderApps();
 
-        var refresh = SettingsUi.SmallButton("Refresh", Reload, AppIconKind.Refresh);
+        var refresh = SettingsUi.SmallButton(Loc.Get("common.refresh"), Reload, AppIconKind.Refresh);
 
         var header = new Grid
         {
@@ -51,9 +51,9 @@ public sealed partial class AppCatalogWindow : Window
             },
         };
         var heading = new StackPanel { Spacing = 4 };
-        heading.Children.Add(UiKit.Text("Apps", UiTextStyle.Title));
+        heading.Children.Add(UiKit.Text(Loc.Get("appcatalog.heading"), UiTextStyle.Title));
         heading.Children.Add(UiKit.Text(
-            "Open windows you can bring back, and the apps installed for this user.",
+            Loc.Get("appcatalog.subtitle"),
             UiTextStyle.Secondary,
             wrap: true));
         Grid.SetColumn(heading, 0);
@@ -65,9 +65,9 @@ public sealed partial class AppCatalogWindow : Window
         var content = new StackPanel { Spacing = 16 };
         content.Children.Add(header);
         content.Children.Add(UiKit.Card(UiKit.Section(
-            "Open windows", null, _windowsStatus, _windowsList)));
+            Loc.Get("appcatalog.windows"), null, _windowsStatus, _windowsList)));
         content.Children.Add(UiKit.Card(UiKit.Section(
-            "Installed apps", null, _filter, _appsStatus, _appsList)));
+            Loc.Get("appcatalog.installed"), null, _filter, _appsStatus, _appsList)));
 
         var scroll = new ScrollViewer
         {
@@ -100,22 +100,22 @@ public sealed partial class AppCatalogWindow : Window
         }
         catch (Exception exc)
         {
-            _windowsStatus.Text = "Could not list windows: " + exc.Message;
+            _windowsStatus.Text = Loc.Get("appcatalog.listError") + exc.Message;
             return;
         }
 
-        _windowsStatus.Text = windows.Count == 0 ? "No open windows." : $"{windows.Count} open";
+        _windowsStatus.Text = windows.Count == 0 ? Loc.Get("appcatalog.noWindows") : Loc.Format("appcatalog.openCount", windows.Count);
         foreach (var window in windows.Take(MaxRows))
         {
             var labels = new StackPanel { Spacing = 1 };
             var title = UiKit.Text(window.Title, UiTextStyle.Body);
             title.TextTrimming = TextTrimming.CharacterEllipsis;
             labels.Children.Add(title);
-            var meta = window.Process + (window.Minimized ? " · minimized" : "");
+            var meta = window.Process + (window.Minimized ? " · " + Loc.Get("appcatalog.minimized") : "");
             labels.Children.Add(UiKit.Text(meta, UiTextStyle.Caption));
 
             var bring = SettingsUi.SmallButton(
-                window.Minimized ? "Restore" : "Bring to front",
+                window.Minimized ? Loc.Get("appcatalog.restore") : Loc.Get("appcatalog.bringFront"),
                 () =>
                 {
                     if (WindowFocus.Focus(window.Hwnd)) RenderWindows();
@@ -144,13 +144,13 @@ public sealed partial class AppCatalogWindow : Window
         _appsList.Children.Clear();
         var shown = AppCatalog.Filter(_apps, _filter.Text);
         _appsStatus.Text = _apps.Count == 0
-            ? "No Start Menu apps were found."
+            ? Loc.Get("appcatalog.noApps")
             : shown.Count == _apps.Count
-                ? $"{_apps.Count} apps"
-                : $"{shown.Count} of {_apps.Count} apps";
+                ? Loc.Format("appcatalog.appCount", _apps.Count)
+                : Loc.Format("appcatalog.appCountFiltered", shown.Count, _apps.Count);
         foreach (var app in shown.Take(MaxRows))
         {
-            var open = SettingsUi.SmallButton("Open", () => AppCatalog.Launch(app));
+            var open = SettingsUi.SmallButton(Loc.Get("common.open"), () => AppCatalog.Launch(app));
             open.MinWidth = 64;
             var row = new Grid
             {

@@ -1,0 +1,8 @@
+{
+  "about": "Models that passed the VoxClick benchmark (item 395). voxclick models marks them 'tested with VoxClick'. Add an id only after it passes the benchmark.",
+  "updated": "2026-12-15",
+  "models": {
+    "openrouter": [],
+    "vercel": []
+  }
+}

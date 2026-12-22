@@ -28,13 +28,13 @@ public sealed class PersonalCommandsSettingsPage : Page
 
     private void InitializeComponent()
     {
-        _nameBox = UiKit.TextInput("Name (e.g. Start work setup)");
+        _nameBox = UiKit.TextInput(Loc.Get("personalcommands.namePlaceholder"));
         _phrasesBox = UiKit.TextInput(
-            "Phrases, one per line (e.g. start my work setup)",
+            Loc.Get("personalcommands.phrasesPlaceholder"),
             multiline: true,
             minHeight: 72);
         _stepsBox = UiKit.TextInput(
-            "One step per line:\nopen brave\nopen code\nfocus code\nshell Get-Date\nsay Ready\nkey ctrl+s\ntype hello\nwait 500",
+            Loc.Get("personalcommands.stepsPlaceholder"),
             multiline: true,
             minHeight: 124);
         _stepsBox.Height = 140;
@@ -50,20 +50,20 @@ public sealed class PersonalCommandsSettingsPage : Page
         buttons.Children.Add(clearButton);
 
         var editorCard = SettingsUi.Card(
-            "Add or edit a command",
+            Loc.Get("personalcommands.editorCard"),
             null,
-            UiKit.Field("Name", _nameBox),
-            UiKit.Field("Spoken phrases (one per line)", _phrasesBox),
-            UiKit.Field("Steps (one per line: open, shell, focus, key, type, say, wait)", _stepsBox),
+            UiKit.Field(Loc.Get("personalcommands.name"), _nameBox),
+            UiKit.Field(Loc.Get("personalcommands.phrases"), _phrasesBox),
+            UiKit.Field(Loc.Get("personalcommands.steps"), _stepsBox),
             buttons,
             _status);
 
         _list = new StackPanel { Spacing = 8 };
-        var listCard = SettingsUi.Card("Saved commands", null, _list);
+        var listCard = SettingsUi.Card(Loc.Get("personalcommands.savedCard"), null, _list);
 
         Content = SettingsUi.Page(
-            "Personal Voice Commands",
-            "Bind a spoken phrase (e.g. \"start my work setup\") to a multi-app launch or a script. Phrases run locally in under 15 ms with no model call.",
+            Loc.Get("personalcommands.title"),
+            Loc.Get("personalcommands.subtitle"),
             editorCard,
             listCard);
 
@@ -84,7 +84,7 @@ public sealed class PersonalCommandsSettingsPage : Page
         _list.Children.Clear();
         if (_store.Commands.Count == 0)
         {
-            _list.Children.Add(UiKit.Text("No personal commands yet. Add one above.", UiTextStyle.Secondary, wrap: true));
+            _list.Children.Add(UiKit.Text(Loc.Get("personalcommands.empty"), UiTextStyle.Secondary, wrap: true));
             return;
         }
 
@@ -102,9 +102,9 @@ public sealed class PersonalCommandsSettingsPage : Page
 
             var info = new StackPanel { Spacing = 3 };
             info.Children.Add(UiKit.Text(command.Name, UiTextStyle.BodyStrong, wrap: true));
-            info.Children.Add(UiKit.Text("Phrases: " + string.Join(", ", command.Phrases), UiTextStyle.Caption, wrap: true));
+            info.Children.Add(UiKit.Text(Loc.Get("personalcommands.phrasesPrefix") + string.Join(", ", command.Phrases), UiTextStyle.Caption, wrap: true));
             info.Children.Add(UiKit.Text(
-                "Steps: " + string.Join(" → ", command.Steps.Select(PersonalCommandStore.FormatStep)),
+                Loc.Get("personalcommands.stepsPrefix") + string.Join(" → ", command.Steps.Select(PersonalCommandStore.FormatStep)),
                 UiTextStyle.Caption,
                 wrap: true));
             Grid.SetColumn(info, 0);
@@ -116,9 +116,9 @@ public sealed class PersonalCommandsSettingsPage : Page
                 VerticalAlignment = VerticalAlignment.Center,
             };
             var current = command;
-            var edit = SettingsUi.SmallButton("Edit");
+            var edit = SettingsUi.SmallButton(Loc.Get("common.edit"));
             edit.Click += (_, _) => LoadEditor(current);
-            var delete = SettingsUi.SmallButton("Delete", null, AppIconKind.Trash);
+            var delete = SettingsUi.SmallButton(Loc.Get("common.delete"), null, AppIconKind.Trash);
             delete.Click += (_, _) =>
             {
                 _store.Remove(current.Id);
@@ -153,7 +153,7 @@ public sealed class PersonalCommandsSettingsPage : Page
         _nameBox.Text = command.Name;
         _phrasesBox.Text = string.Join("\n", command.Phrases);
         _stepsBox.Text = string.Join("\n", command.Steps.Select(PersonalCommandStore.FormatStep));
-        SetStatus($"Editing \"{command.Name}\".");
+        SetStatus(Loc.Format("personalcommands.editing", command.Name));
     }
 
     private void ClearEditor(bool keepStatus = false)
@@ -185,17 +185,17 @@ public sealed class PersonalCommandsSettingsPage : Page
 
         if (phrases.Count == 0)
         {
-            SetStatus("Add at least one spoken phrase.", warning: true);
+            SetStatus(Loc.Get("personalcommands.needPhrase"), warning: true);
             return;
         }
         if (steps.Count == 0)
         {
-            SetStatus("Add at least one valid step.", warning: true);
+            SetStatus(Loc.Get("personalcommands.needStep"), warning: true);
             return;
         }
         if (badLines.Count > 0)
         {
-            SetStatus($"Unknown step: \"{badLines[0]}\". Use open, shell, focus, key, type, say or wait.", warning: true);
+            SetStatus(Loc.Format("personalcommands.badStep", badLines[0]), warning: true);
             return;
         }
 
@@ -208,12 +208,12 @@ public sealed class PersonalCommandsSettingsPage : Page
         });
         if (saved == null)
         {
-            SetStatus("Could not save that command (check the limits).", warning: true);
+            SetStatus(Loc.Get("personalcommands.saveFailed"), warning: true);
             return;
         }
 
         ClearEditor(keepStatus: true);
-        SetStatus($"Saved \"{saved.Name}\".");
+        SetStatus(Loc.Format("personalcommands.saved", saved.Name));
         RefreshList();
     }
 }

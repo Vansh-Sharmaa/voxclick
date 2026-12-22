@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "urn:freefall:protocol:v1",
-  "title": "Freefall client-brain protocol v1",
+  "$id": "urn:voxclick:protocol:v1",
+  "title": "VoxClick client-brain protocol v1",
   "description": "One WebSocket per session. Text frames carry one JSON envelope each and validate against this schema. Binary frames carry media (see x-media). Every client (macOS, Windows, Linux) and the brain are checked against this file by tests.",
   "x-version": 1,
   "x-endpoint": {
@@ -925,7 +925,7 @@
       },
       "examples": [
         {
-          "client": "Freefall.app/0.2",
+          "client": "VoxClick.app/0.2",
           "displays": [
             {
               "id": 1,
@@ -1655,6 +1655,15 @@
         "captured": {
           "type": "number",
           "description": "When the frame's pixels were captured, on the same client clock as the frame's ts and a command result's at (never later than ts). The brain counts a frame captured after an input's at as showing that input, even when it arrives before the acknowledgement, and never one captured before. Without it the brain counts frames that arrive after the acknowledgement."
+        },
+        "observation_id": {
+          "type": "string",
+          "description": "Stable identity of this observation (for example obs-17); commands and approvals echo it for stale-frame fencing."
+        },
+        "scene_revision": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Monotonic counter of scene changes on the client."
         }
       },
       "examples": [
@@ -1961,7 +1970,7 @@
       "examples": [
         {
           "session": "s_1",
-          "brain": "freefall/0.2",
+          "brain": "voxclick/0.2",
           "provider": "fake:demo",
           "decider": "local",
           "voice_local": false
@@ -2113,6 +2122,15 @@
               "minimum": 1
             }
           }
+        },
+        "observation_id": {
+          "type": "string",
+          "description": "Identity of the observation this command was planned on."
+        },
+        "scene_revision": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Scene revision the command was planned on."
         },
         "ax_only": {
           "description": "Only with an element line that took the safety gate's fast path: act through AX only. If the element refuses AX focus, refuse the line with `ax_focus_failed` instead of clicking or typing at its centre; the brain checks it the normal way and sends it again without this flag.",
@@ -2270,6 +2288,62 @@
         },
         "countdown_s": {
           "type": "number"
+        },
+        "observation_id": {
+          "type": "string",
+          "description": "Identity of the observation the user is approving."
+        },
+        "scene_revision": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Scene revision the user is approving."
+        },
+        "target": {
+          "type": "object",
+          "required": [
+            "x",
+            "y"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "x": {
+              "type": "number"
+            },
+            "y": {
+              "type": "number"
+            },
+            "display": {
+              "$ref": "#/$defs/DisplayId"
+            }
+          }
+        },
+        "target_rect": {
+          "type": "object",
+          "required": [
+            "x",
+            "y",
+            "w",
+            "h"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "x": {
+              "type": "number"
+            },
+            "y": {
+              "type": "number"
+            },
+            "w": {
+              "type": "number"
+            },
+            "h": {
+              "type": "number"
+            }
+          }
+        },
+        "target_label": {
+          "type": "string",
+          "description": "Exact target label shown to the user (for example button \"Delete selected\")."
         }
       },
       "examples": [
@@ -2419,6 +2493,9 @@
         },
         "run_id": {
           "type": "string"
+        },
+        "task_id": {
+          "type": ["integer", "string"]
         }
       },
       "examples": [

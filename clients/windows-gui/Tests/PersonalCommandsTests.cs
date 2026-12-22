@@ -3,9 +3,9 @@ using System.Collections.Generic;
 using System.IO;
 using FluentAssertions;
 using Xunit;
-using Freefall.Windows;
+using VoxClick.Windows;
 
-namespace Freefall.Windows.Tests;
+namespace VoxClick.Windows.Tests;
 
 public class PersonalCommandsTests : IDisposable
 {

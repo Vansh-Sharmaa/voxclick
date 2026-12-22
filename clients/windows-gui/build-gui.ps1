@@ -20,10 +20,10 @@ $ErrorActionPreference = "Stop"
 Set-StrictMode -Version Latest
 
 $Here = $PSScriptRoot
-$ProjectFile = Join-Path $Here "Freefall.Windows.csproj"
+$ProjectFile = Join-Path $Here "VoxClick.Windows.csproj"
 $OutDir = Join-Path $Here $OutputPath
 
-Write-Host "Building Freefall Windows GUI ($Configuration)..." -ForegroundColor Cyan
+Write-Host "Building VoxClick Windows GUI ($Configuration)..." -ForegroundColor Cyan
 
 if (-not (Test-Path $ProjectFile)) {
     throw "Project file not found: $ProjectFile"

@@ -5,15 +5,15 @@ import array
 import asyncio
 import math
 
-from freefall.audio import VoicePipeline
-from freefall.audio.utterance import (
+from voxclick.audio import VoicePipeline
+from voxclick.audio.utterance import (
     clean_transcript,
     echoes_hints,
     implausible,
     sanitize_transcript,
 )
-from freefall.audio.sources import resample, wav_chunks
-from freefall.audio import write_wav
+from voxclick.audio.sources import resample, wav_chunks
+from voxclick.audio import write_wav
 
 RATE = 16000
 

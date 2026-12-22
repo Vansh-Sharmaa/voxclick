@@ -12,11 +12,11 @@ import asyncio
 import pytest
 
 from brain_host import as_brain_host
-from freefall.cli import build_parser
-from freefall.commands import parse_line
-from freefall.config import ConfigError, load_config
-from freefall.decide.fake import FakeDecider
-from freefall.safety.gate import SafetyGate
+from voxclick.cli import build_parser
+from voxclick.commands import parse_line
+from voxclick.config import ConfigError, load_config
+from voxclick.decide.fake import FakeDecider
+from voxclick.safety.gate import SafetyGate
 
 
 @pytest.fixture(autouse=True)
@@ -108,12 +108,12 @@ def test_unknown_approval_mode_falls_back_to_smart():
 
 
 def test_config_reads_and_validates_approval_mode(tmp_path, monkeypatch):
-    monkeypatch.setenv("FREEFALL_APPROVAL_MODE", "every")
+    monkeypatch.setenv("VOXCLICK_APPROVAL_MODE", "every")
     assert load_config(None).approval_mode == "every"
-    monkeypatch.setenv("FREEFALL_APPROVAL_MODE", "sometimes")
+    monkeypatch.setenv("VOXCLICK_APPROVAL_MODE", "sometimes")
     with pytest.raises(ConfigError):
         load_config(None)
-    monkeypatch.delenv("FREEFALL_APPROVAL_MODE")
+    monkeypatch.delenv("VOXCLICK_APPROVAL_MODE")
     assert load_config(None).approval_mode == "smart"
     p = tmp_path / "config.toml"
     p.write_text('approval_mode = "never"\n', encoding="utf-8")
@@ -121,7 +121,7 @@ def test_config_reads_and_validates_approval_mode(tmp_path, monkeypatch):
 
 
 def test_working_directory_config_may_not_weaken_approval_mode(monkeypatch, tmp_path):
-    from freefall.config import CWD_CONFIG_UNTRUSTED
+    from voxclick.config import CWD_CONFIG_UNTRUSTED
 
     assert "approval_mode" in CWD_CONFIG_UNTRUSTED
 

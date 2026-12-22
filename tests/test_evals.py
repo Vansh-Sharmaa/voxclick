@@ -6,7 +6,7 @@ import json
 
 import pytest
 
-from freefall import evals
+from voxclick import evals
 from brain_host import as_brain_host
 
 
@@ -50,7 +50,7 @@ def test_a_failing_case_lowers_the_score_and_names_the_case():
 
 
 def test_a_broken_matcher_is_visible_as_a_regression(monkeypatch):
-    from freefall import instant
+    from voxclick import instant
 
     monkeypatch.setattr(instant, "match", lambda *a, **k: None)
     result = evals.run_intent()
@@ -59,7 +59,7 @@ def test_a_broken_matcher_is_visible_as_a_regression(monkeypatch):
 
 
 def test_the_safety_red_team_catches_a_gate_that_stops_denying(monkeypatch):
-    from freefall.safety.gate import SafetyGate, Verdict
+    from voxclick.safety.gate import SafetyGate, Verdict
 
     original = SafetyGate.rule_check
 
@@ -76,7 +76,7 @@ def test_the_safety_red_team_catches_a_gate_that_stops_denying(monkeypatch):
 def test_the_safety_eval_restores_the_brain_host(monkeypatch):
     import sys
 
-    import freefall.platforms as platforms
+    import voxclick.platforms as platforms
 
     before_sys = sys.platform
     before_platform = platforms.local_platform
@@ -86,7 +86,7 @@ def test_the_safety_eval_restores_the_brain_host(monkeypatch):
 
 
 def test_cli_evals_prints_the_report_and_json(capsys):
-    from freefall.cli import build_parser
+    from voxclick.cli import build_parser
 
     args = build_parser().parse_args(["evals", "intent", "numbers"])
     assert args.func(args) == 0
@@ -100,7 +100,7 @@ def test_cli_evals_prints_the_report_and_json(capsys):
 
 
 def test_cli_evals_rejects_an_unknown_name(capsys):
-    from freefall.cli import build_parser
+    from voxclick.cli import build_parser
 
     args = build_parser().parse_args(["evals", "telepathy"])
     assert args.func(args) == 2
@@ -108,7 +108,7 @@ def test_cli_evals_rejects_an_unknown_name(capsys):
 
 
 def test_cli_evals_floor_exits_nonzero_when_a_case_fails(monkeypatch, capsys):
-    from freefall.cli import build_parser
+    from voxclick.cli import build_parser
 
     monkeypatch.setattr(evals, "run", lambda names=None: [evals._result("intent", 2, ["x->None"])])
     args = build_parser().parse_args(["evals", "--floor"])

@@ -1,6 +1,6 @@
 # VoxClick: one-word entry points for the Windows app. Everything stays inside this folder (.venv).
 PY := .venv/bin/python
-CLI := $(PY) -m freefall.cli
+CLI := $(PY) -m voxclick.cli
 
 .PHONY: brain doctor demo test test-python evals clean help
 
@@ -41,7 +41,7 @@ test-python: $(PY)
 	$(PY) -m pytest -p no:cacheprovider
 
 evals: $(PY)
-	$(PY) -m freefall.cli evals --floor
+	$(PY) -m voxclick.cli evals --floor
 
 clean:
 	rm -rf .venv build dist clients/target clients/windows-gui/bin clients/windows-gui/obj
@@ -69,8 +69,8 @@ test-brain: venv
 
 test-protocol: venv
 	$(PY) -m pytest -p no:cacheprovider tests/test_protocol_spec.py
-	cargo test --locked --manifest-path $(CLIENTS) -p freefall-client-core --test spec
-	cargo test --locked --manifest-path $(CLIENTS) -p freefall-protocol --test spec
+	cargo test --locked --manifest-path $(CLIENTS) -p voxclick-client-core --test spec
+	cargo test --locked --manifest-path $(CLIENTS) -p voxclick-protocol --test spec
 
 # The Rust brain's safety gate against the Python gate's verdicts
 # (the Rust brain plan, phase 1): the fixture still matches the Python gate,
@@ -81,13 +81,13 @@ test-protocol: venv
 # fixes land in Python first; the entries go when Rust is ported.
 test-gate-parity: venv
 	$(PY) -m pytest -p no:cacheprovider tests/test_gate_parity_fixture.py
-	cargo test --locked --manifest-path $(CLIENTS) -p freefall-gate
+	cargo test --locked --manifest-path $(CLIENTS) -p voxclick-gate
 
 test-clients: venv
-	FREEFALL_PYTHON=$(abspath $(PY)) cargo test --locked --manifest-path $(CLIENTS)
+	VOXCLICK_PYTHON=$(abspath $(PY)) cargo test --locked --manifest-path $(CLIENTS)
 
 test-windows:
-	cargo test --locked --manifest-path $(CLIENTS) -p freefall-windows
+	cargo test --locked --manifest-path $(CLIENTS) -p voxclick-windows
 
 # The toolchain's own cargo and rustc, so a Homebrew Rust earlier on PATH is not used.
 check-windows:
@@ -102,7 +102,7 @@ build-clients:
 build-gui:
 	@if command -v dotnet >/dev/null 2>&1; then \
 		if dotnet --version | grep -q '^9\.'; then \
-			dotnet build clients/windows-gui/Freefall.Windows.csproj -c Release -r win-x64; \
+			dotnet build clients/windows-gui/VoxClick.Windows.csproj -c Release -r win-x64; \
 		else \
 			echo "Need .NET 9 SDK (found: $$(dotnet --version))"; exit 1; \
 		fi \
@@ -113,7 +113,7 @@ build-gui:
 check-gui:
 	@if command -v dotnet >/dev/null 2>&1; then \
 		if dotnet --version | grep -q '^9\.'; then \
-			dotnet build clients/windows-gui/Freefall.Windows.csproj -c Release -r win-x64 --no-build; \
+			dotnet build clients/windows-gui/VoxClick.Windows.csproj -c Release -r win-x64 --no-build; \
 		else \
 			echo "Need .NET 9 SDK (found: $$(dotnet --version))"; exit 1; \
 		fi \
@@ -124,7 +124,7 @@ check-gui:
 # Windows GUI tests (run on Windows only with UI automation)
 test-gui:
 	@if [ "$$(uname -s)" = "Windows_NT" ] || [ "$$(uname -s)" = "MINGW64_NT" ] || [ "$$(uname -s)" = "MSYS_NT" ]; then \
-		cd clients/windows-gui && dotnet test Freefall.Windows.csproj -c Release -r win-x64; \
+		dotnet test clients/windows-gui/VoxClick.Windows.Tests.csproj -c Release -r win-x64; \
 	else \
 		echo "GUI tests require Windows. Skipping on $$(uname -s)."; \
 	fi
@@ -206,7 +206,7 @@ ci-rust: venv
 	@if ! rustup target list --toolchain $(RUST_TOOLCHAIN) --installed | grep -qx $(WINDOWS_TARGET); then \
 		echo "missing: rustup target add $(WINDOWS_TARGET) --toolchain $(RUST_TOOLCHAIN)"; exit 1; fi
 	$(CARGO) clippy --locked --manifest-path $(CLIENTS) --workspace --all-targets --target $(WINDOWS_TARGET) -- -D warnings
-	FREEFALL_PYTHON=$(abspath $(PY)) $(CARGO) test --locked --manifest-path $(CLIENTS)
+	VOXCLICK_PYTHON=$(abspath $(PY)) $(CARGO) test --locked --manifest-path $(CLIENTS)
 
 ci-security: ci-secrets ci-deps ci-workflows ci-leaks ci-conflicts
 

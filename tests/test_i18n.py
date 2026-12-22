@@ -11,10 +11,10 @@ from brain_host import as_brain_host
 from test_instant import NoNetwork, ack, frame, send, until
 from ws_test_server import socket_dir, ws_connection
 
-from freefall import instant
-from freefall.brain.prompt import _language_hint
-from freefall.config import Config, ConfigError, load_config
-from freefall.server import Hub
+from voxclick import instant
+from voxclick.brain.prompt import _language_hint
+from voxclick.config import Config, ConfigError, load_config
+from voxclick.server import Hub
 
 
 # ------------------------------------------------------------------ phrases
@@ -126,19 +126,19 @@ def test_unknown_localized_text_still_goes_to_the_model():
 
 # ------------------------------------------------------------------ config
 def test_config_language_is_normalized(tmp_path):
-    path = tmp_path / "freefall.toml"
+    path = tmp_path / "voxclick.toml"
     path.write_text('language = "pt-BR"\n', encoding="utf-8")
     assert load_config(path).language == "pt"
 
 
 def test_config_language_auto_is_empty(tmp_path):
-    path = tmp_path / "freefall.toml"
+    path = tmp_path / "voxclick.toml"
     path.write_text('language = "auto"\n', encoding="utf-8")
     assert load_config(path).language == ""
 
 
 def test_config_language_invalid_is_rejected(tmp_path):
-    path = tmp_path / "freefall.toml"
+    path = tmp_path / "voxclick.toml"
     path.write_text('language = "english please"\n', encoding="utf-8")
     with pytest.raises(ConfigError, match="language"):
         load_config(path)
@@ -196,7 +196,7 @@ def test_session_language_and_localized_command_without_a_model(monkeypatch):
 
 
 def test_session_rejects_unknown_language():
-    from freefall.audio.stt import normalize_language
+    from voxclick.audio.stt import normalize_language
 
     with pytest.raises(ValueError):
         normalize_language("not a language")

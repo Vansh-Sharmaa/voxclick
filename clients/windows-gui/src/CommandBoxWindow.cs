@@ -16,19 +16,19 @@ public sealed partial class CommandBoxWindow : Window
     private const int WindowWidth = 720;
     private const int WindowHeight = 560;
 
-    private static readonly (InputMode Mode, string Label)[] ModeOptions =
+    private static (InputMode Mode, string Label)[] ModeOptions => new[]
     {
-        (InputMode.DryRun, "Dry run"),
-        (InputMode.Background, "Background"),
-        (InputMode.Drive, "Drive"),
-        (InputMode.Guide, "Guide"),
+        (InputMode.DryRun, Loc.Get("commandbox.modeDryRunName")),
+        (InputMode.Background, Loc.Get("commandbox.modeBackgroundName")),
+        (InputMode.Drive, Loc.Get("commandbox.modeDriveName")),
+        (InputMode.Guide, Loc.Get("commandbox.modeGuideName")),
     };
 
-    private static readonly string[] ExampleCommands =
+    private static string[] ExampleCommands => new[]
     {
-        "Summarize what's on my screen",
-        "Open Notepad and type hello",
-        "Click the first search result",
+        Loc.Get("commandbox.exampleOne"),
+        Loc.Get("commandbox.exampleTwo"),
+        Loc.Get("commandbox.exampleThree"),
     };
 
     private readonly AppState _state;
@@ -132,7 +132,7 @@ public sealed partial class CommandBoxWindow : Window
             Fill = UiKit.Brush("AppTextMutedBrush"),
             VerticalAlignment = VerticalAlignment.Center,
         };
-        _buddyText = UiKit.Text("Ready", UiTextStyle.Meta);
+        _buddyText = UiKit.Text(Loc.Get("commandbox.ready"), UiTextStyle.Meta);
         _buddyText.VerticalAlignment = VerticalAlignment.Center;
         _buddyText.MaxWidth = 360;
         var statusLine = new StackPanel
@@ -161,7 +161,7 @@ public sealed partial class CommandBoxWindow : Window
         // ---- Composer card --------------------------------------------
         _inputBox = new TextBox
         {
-            PlaceholderText = "Ask VoxClick...",
+            PlaceholderText = Loc.Get("commandbox.placeholder"),
             FontSize = 16,
             FontFamily = new FontFamily(UiTokens.FontTextFamily),
             Foreground = UiKit.Brush("AppTextPrimaryBrush"),
@@ -220,7 +220,7 @@ public sealed partial class CommandBoxWindow : Window
             Child = segmentPanel,
         };
 
-        _modeHint = UiKit.Text("Takes over the mouse and keyboard to finish the task.", UiTextStyle.Caption, wrap: true);
+        _modeHint = UiKit.Text(Loc.Get("commandbox.modeDrive"), UiTextStyle.Caption, wrap: true);
 
         _contextHost = new StackPanel
         {
@@ -231,12 +231,12 @@ public sealed partial class CommandBoxWindow : Window
 
         var regionButton = UiKit.IconButton(
             AppIconKind.Region,
-            "Select a screen region for the next request",
+            Loc.Get("commandbox.region"),
             PickRegion,
             32);
         var referenceButton = UiKit.IconButton(
             AppIconKind.Image,
-            "Attach a reference image to the next request",
+            Loc.Get("commandbox.image"),
             () => _ = PickReferenceAsync(),
             32);
 
@@ -257,13 +257,13 @@ public sealed partial class CommandBoxWindow : Window
             "AppAccentTextBrush", "AppAccentTextBrush",
             "Transparent", "Transparent", "Transparent",
             bordered: false);
-        ToolTipService.SetToolTip(_micButton, $"Voice ({_state.Companion.Talk.Display})");
+        ToolTipService.SetToolTip(_micButton, Loc.Format("commandbox.voiceTip", _state.Companion.Talk.Display));
         _micButton.Click += (_, _) => StartLocalVoice();
 
-        _sendButton = UiKit.SecondaryButton("Send", SendCommand, AppIconKind.Send);
+        _sendButton = UiKit.SecondaryButton(Loc.Get("commandbox.send"), SendCommand, AppIconKind.Send);
         _sendButton.MinHeight = 36;
         _sendButton.Padding = new Thickness(14, 7, 14, 7);
-        ToolTipService.SetToolTip(_sendButton, "Send (Enter)");
+        ToolTipService.SetToolTip(_sendButton, Loc.Get("commandbox.sendTip"));
 
         var actionRow = new Grid
         {
@@ -319,8 +319,8 @@ public sealed partial class CommandBoxWindow : Window
                 new ColumnDefinition { Width = GridLength.Auto },
             },
         };
-        timelineHeader.Children.Add(UiKit.Text("Activity", UiTextStyle.CardTitle));
-        var activityHint = UiKit.Text("Recent and running", UiTextStyle.Caption);
+        timelineHeader.Children.Add(UiKit.Text(Loc.Get("commandbox.activity"), UiTextStyle.CardTitle));
+        var activityHint = UiKit.Text(Loc.Get("commandbox.activityHint"), UiTextStyle.Caption);
         activityHint.VerticalAlignment = VerticalAlignment.Center;
         _activityHint = activityHint;
         var headerActions = new StackPanel
@@ -330,11 +330,11 @@ public sealed partial class CommandBoxWindow : Window
             VerticalAlignment = VerticalAlignment.Center,
         };
         headerActions.Children.Add(activityHint);
-        var historyButton = UiKit.IconButton(AppIconKind.History, "Run history", OpenHistory, 28);
+        var historyButton = UiKit.IconButton(AppIconKind.History, Loc.Get("commandbox.history"), OpenHistory, 28);
         headerActions.Children.Add(historyButton);
-        var todayButton = UiKit.IconButton(AppIconKind.Sun, "Today", OpenToday, 28);
+        var todayButton = UiKit.IconButton(AppIconKind.Sun, Loc.Get("commandbox.today"), OpenToday, 28);
         headerActions.Children.Add(todayButton);
-        var appsButton = UiKit.IconButton(AppIconKind.Folder, "Apps", OpenApps, 28);
+        var appsButton = UiKit.IconButton(AppIconKind.Folder, Loc.Get("commandbox.apps"), OpenApps, 28);
         headerActions.Children.Add(appsButton);
         Grid.SetColumn(headerActions, 1);
         timelineHeader.Children.Add(headerActions);
@@ -387,7 +387,7 @@ public sealed partial class CommandBoxWindow : Window
             Fill = UiKit.Brush("AppTextMutedBrush"),
             VerticalAlignment = VerticalAlignment.Center,
         };
-        var statusText = UiKit.Text("Not connected", UiTextStyle.Meta);
+        var statusText = UiKit.Text(Loc.Get("commandbox.notConnected"), UiTextStyle.Meta);
         statusText.Foreground = UiKit.Brush("AppTextMutedBrush");
         statusText.VerticalAlignment = VerticalAlignment.Center;
         statusText.SetBinding(TextBlock.TextProperty, new Microsoft.UI.Xaml.Data.Binding
@@ -433,7 +433,7 @@ public sealed partial class CommandBoxWindow : Window
 
         _approvalChip = new Button
         {
-            Content = "Approval: smart",
+            Content = Loc.Get("commandbox.approvalSmart"),
             FontSize = UiTokens.FontMeta,
             Padding = new Thickness(10, 4, 10, 4),
             MinHeight = 0,
@@ -445,7 +445,7 @@ public sealed partial class CommandBoxWindow : Window
             "AppSurfaceRaisedBrush", "AppSurfaceHoverBrush", "AppSurfaceSunkenBrush",
             "AppTextSecondaryBrush", "AppTextPrimaryBrush",
             "AppBorderSubtleBrush", "AppBorderStrongBrush", "AppBorderStrongBrush");
-        ToolTipService.SetToolTip(_approvalChip, "Click to switch approval mode: smart -> every -> never");
+        ToolTipService.SetToolTip(_approvalChip, Loc.Get("commandbox.approvalTip"));
         _approvalChip.Click += (_, _) => CycleApprovalMode();
 
         var shortcutHint = new StackPanel
@@ -604,7 +604,7 @@ public sealed partial class CommandBoxWindow : Window
         }
         else
         {
-            _inputBox.PlaceholderText = "Ask VoxClick...";
+            _inputBox.PlaceholderText = Loc.Get("commandbox.placeholder");
         }
 
         UpdateModeUi();
@@ -644,10 +644,10 @@ public sealed partial class CommandBoxWindow : Window
 
         _modeHint.Text = _state.Mode switch
         {
-            InputMode.DryRun => "Shows what VoxClick would do without touching your screen.",
-            InputMode.Background => "Runs quietly in the background without stealing focus.",
-            InputMode.Drive => "Takes over the mouse and keyboard to finish the task.",
-            InputMode.Guide => "Points to the next step and waits for you.",
+            InputMode.DryRun => Loc.Get("commandbox.modeDryRun"),
+            InputMode.Background => Loc.Get("commandbox.modeBackground"),
+            InputMode.Drive => Loc.Get("commandbox.modeDrive"),
+            InputMode.Guide => Loc.Get("commandbox.modeGuide"),
             _ => string.Empty,
         };
     }
@@ -675,9 +675,9 @@ public sealed partial class CommandBoxWindow : Window
     {
         _approvalChip.Content = _state.ApprovalMode switch
         {
-            "every" => "Approval: every action",
-            "never" => "Approval: never ask",
-            _ => "Approval: smart"
+            "every" => Loc.Get("commandbox.approvalEvery"),
+            "never" => Loc.Get("commandbox.approvalNever"),
+            _ => Loc.Get("commandbox.approvalSmart")
         };
     }
 
@@ -701,7 +701,7 @@ public sealed partial class CommandBoxWindow : Window
             UiKit.Brush("AppAccentTextBrush"));
         ToolTipService.SetToolTip(
             _micButton,
-            recording ? "Stop listening (Ctrl+Space)" : $"Voice ({_state.Companion.Talk.Display})");
+            recording ? Loc.Format("commandbox.stopListening", "Ctrl+Space") : Loc.Format("commandbox.voiceTip", _state.Companion.Talk.Display));
     }
 
     private void UpdateStepsUi()
@@ -915,12 +915,12 @@ public sealed partial class CommandBoxWindow : Window
         if (_confirmCountdown == null) return;
         _confirmCountdown.Text = _confirmRemaining > 0
             ? $"{Math.Ceiling(_confirmRemaining):F0}s"
-            : "No answer cancels it.";
+            : Loc.Get("confirm.noAnswer");
     }
 
     private FrameworkElement BuildConfirmCard(ConfirmPrompt prompt)
     {
-        var title = UiKit.Text("Permission needed", UiTextStyle.BodyStrong);
+        var title = UiKit.Text(Loc.Get("commandbox.permissionNeeded"), UiTextStyle.BodyStrong);
         _confirmCountdown = UiKit.Text("", UiTextStyle.Caption);
         _confirmCountdown.VerticalAlignment = VerticalAlignment.Center;
         var header = new Grid
@@ -937,12 +937,12 @@ public sealed partial class CommandBoxWindow : Window
         header.Children.Add(_confirmCountdown);
 
         var summary = UiKit.Text(prompt.Summary, UiTextStyle.Body, wrap: true);
-        var no = SettingsUi.SmallButton("No", () =>
+        var no = SettingsUi.SmallButton(Loc.Get("common.no"), () =>
         {
             _state.AnswerConfirm(prompt.Id, false);
             UpdateUI();
         });
-        var yes = SettingsUi.SmallButton("Yes", () =>
+        var yes = SettingsUi.SmallButton(Loc.Get("common.yes"), () =>
         {
             _state.AnswerConfirm(prompt.Id, true);
             UpdateUI();
@@ -973,9 +973,9 @@ public sealed partial class CommandBoxWindow : Window
     private FrameworkElement BuildRecoveryCard(RecoveryCardRecord card)
     {
         var title = UiKit.Text(
-            card.AutoResumed ? "Restarted task resumed" : "Previous task recovered",
+            card.AutoResumed ? Loc.Get("commandbox.restarted") : Loc.Get("commandbox.recovered"),
             UiTextStyle.BodyStrong);
-        var dismiss = SettingsUi.SmallButton("Dismiss", () =>
+        var dismiss = SettingsUi.SmallButton(Loc.Get("common.dismiss"), () =>
         {
             _state.DismissRecovery();
             UpdateUI();
@@ -1002,14 +1002,14 @@ public sealed partial class CommandBoxWindow : Window
         if (card.Resume.Count > 0)
         {
             stack.Children.Add(UiKit.Text(
-                "Resumed safely: " + string.Join(", ", card.Resume.Select(s => s.Action + " " + s.StepId)),
+                Loc.Get("commandbox.resumedSafely") + string.Join(", ", card.Resume.Select(s => s.Action + " " + s.StepId)),
                 UiTextStyle.Caption,
                 wrap: true));
         }
         if (card.Abandoned.Count > 0)
         {
             stack.Children.Add(UiKit.Text(
-                "Not replayed (side effects): " + string.Join(", ", card.Abandoned.Select(s => s.Action + " " + s.StepId)),
+                Loc.Get("commandbox.notReplayed") + string.Join(", ", card.Abandoned.Select(s => s.Action + " " + s.StepId)),
                 UiTextStyle.Caption,
                 wrap: true));
         }
@@ -1031,8 +1031,8 @@ public sealed partial class CommandBoxWindow : Window
         var runningSteps = _state.Steps.Count(s => s.Status == "running");
         var parallel = _state.Steps.Any(s => s.Parallel && s.Status == "running");
         _activityHint.Text = runningSteps > 0
-            ? (parallel ? $"{runningSteps} running in parallel" : $"{runningSteps} running")
-            : (running > 0 ? $"{running} running" : "Recent and running");
+            ? (parallel ? Loc.Format("commandbox.runningParallel", runningSteps) : Loc.Format("commandbox.running", runningSteps))
+            : (running > 0 ? Loc.Format("commandbox.running", running) : Loc.Get("commandbox.activityHint"));
         if (_state.Tasks.Count == 0)
         {
             _recentTasks.Children.Add(BuildEmptyState());
@@ -1054,7 +1054,7 @@ public sealed partial class CommandBoxWindow : Window
 
     private static string StateLabel(string? state)
     {
-        if (string.IsNullOrWhiteSpace(state)) return "Task";
+        if (string.IsNullOrWhiteSpace(state)) return Loc.Get("commandbox.task");
         var trimmed = state.Trim();
         return char.ToUpperInvariant(trimmed[0]) + trimmed[1..];
     }
@@ -1073,7 +1073,7 @@ public sealed partial class CommandBoxWindow : Window
 
         var title = UiKit.Text(task.Title, active ? UiTextStyle.BodyStrong : UiTextStyle.Body);
         title.TextTrimming = TextTrimming.CharacterEllipsis;
-        var prefix = task.Background ? "Background · " : "";
+        var prefix = task.Background ? Loc.Get("commandbox.backgroundPrefix") : "";
         var meta = UiKit.Text($"{prefix}{StateLabel(task.State)} · {task.Mode} · {task.Duration:F0}s", UiTextStyle.Caption);
         var texts = new StackPanel
         {
@@ -1158,12 +1158,12 @@ public sealed partial class CommandBoxWindow : Window
         };
         stack.Children.Add(badge);
 
-        var title = UiKit.Text("What should VoxClick do?", UiTextStyle.CardTitle);
+        var title = UiKit.Text(Loc.Get("commandbox.whatShould"), UiTextStyle.CardTitle);
         title.HorizontalAlignment = HorizontalAlignment.Center;
         stack.Children.Add(title);
 
         var subtitle = UiKit.Text(
-            "Type a command or press the mic. Recent tasks and examples show up here.",
+            Loc.Get("commandbox.emptySubtitle"),
             UiTextStyle.Secondary,
             wrap: true);
         subtitle.TextAlignment = TextAlignment.Center;
@@ -1323,8 +1323,8 @@ public sealed partial class CommandBoxWindow : Window
                 DispatcherQueue.TryEnqueue(() =>
                 {
                     try { overlay?.Close(); } catch { }
-                    _inputBox.PlaceholderText = "Ask VoxClick...";
-                    _buddyText.Text = $"Mic: {ex.Message}";
+                    _inputBox.PlaceholderText = Loc.Get("commandbox.placeholder");
+                    _buddyText.Text = Loc.Format("commandbox.micError", ex.Message);
                 });
             }
             finally
@@ -1383,10 +1383,10 @@ public sealed partial class CommandBoxWindow : Window
 
             DispatcherQueue.TryEnqueue(() =>
             {
-                _buddyText.Text = "Listening... Speak now!";
-                _inputBox.PlaceholderText = "Speak now...";
+                _buddyText.Text = Loc.Get("commandbox.listening");
+                _inputBox.PlaceholderText = Loc.Get("commandbox.speakNow");
                 var device = (session.DeviceName ?? "").Trim();
-                if (device.Length > 0) _buddyText.Text = $"Listening · {device}";
+                if (device.Length > 0) _buddyText.Text = Loc.Format("commandbox.listeningDevice", device);
                 overlay?.ShowListening();
             });
 
@@ -1515,8 +1515,8 @@ public sealed partial class CommandBoxWindow : Window
             {
                 DispatcherQueue.TryEnqueue(() =>
                 {
-                    _buddyText.Text = "Microphone disconnected. Reconnect it and try again.";
-                    overlay?.ShowError("Microphone disconnected. Reconnect it and try again.");
+                    _buddyText.Text = Loc.Get("commandbox.micDisconnected");
+                    overlay?.ShowError(Loc.Get("commandbox.micDisconnected"));
                 });
                 await System.Threading.Tasks.Task.Delay(1500);
             }
@@ -1525,14 +1525,14 @@ public sealed partial class CommandBoxWindow : Window
                 var hadInput = session.MicHeardSignal;
                 var device = session.DeviceName;
                 var detail = hadInput
-                    ? $"Sound detected on {device} but no words. Try speaking closer."
-                    : $"No sound from {device}. Check Settings → Permissions → Audio Input.";
+                    ? Loc.Format("commandbox.noSpeechDevice", device)
+                    : Loc.Format("commandbox.noSoundDevice", device);
                 DispatcherQueue.TryEnqueue(() =>
                 {
                     _buddyText.Text = detail;
                     overlay?.ShowError(hadInput
-                        ? "Heard sound, no words — try again"
-                        : "Didn't hear anything — check microphone");
+                        ? Loc.Get("commandbox.heardNoWords")
+                        : Loc.Get("commandbox.didntHear"));
                 });
                 await System.Threading.Tasks.Task.Delay(1200);
             }
@@ -1542,7 +1542,7 @@ public sealed partial class CommandBoxWindow : Window
             }
             DispatcherQueue.TryEnqueue(() =>
             {
-                _inputBox.PlaceholderText = "Ask VoxClick...";
+                _inputBox.PlaceholderText = Loc.Get("commandbox.placeholder");
                 try { overlay?.Close(); } catch { }
             });
             return true;
@@ -1565,8 +1565,8 @@ public sealed partial class CommandBoxWindow : Window
         {
             DispatcherQueue.TryEnqueue(() =>
             {
-                _buddyText.Text = "Listening... Speak now!";
-                _inputBox.PlaceholderText = "Speak now...";
+                _buddyText.Text = Loc.Get("commandbox.listening");
+                _inputBox.PlaceholderText = Loc.Get("commandbox.speakNow");
                 overlay?.ShowListening();
             });
 
@@ -1594,9 +1594,9 @@ public sealed partial class CommandBoxWindow : Window
             {
                 DispatcherQueue.TryEnqueue(() =>
                 {
-                    _inputBox.PlaceholderText = "Ask VoxClick...";
+                    _inputBox.PlaceholderText = Loc.Get("commandbox.placeholder");
                     try { overlay?.Close(); } catch { }
-                    _buddyText.Text = "Microphone unavailable.";
+                    _buddyText.Text = Loc.Get("commandbox.micUnavailable");
                 });
                 return;
             }
@@ -1641,17 +1641,17 @@ public sealed partial class CommandBoxWindow : Window
             {
                 DispatcherQueue.TryEnqueue(() =>
                 {
-                    _inputBox.PlaceholderText = "Ask VoxClick...";
+                    _inputBox.PlaceholderText = Loc.Get("commandbox.placeholder");
                     try { overlay?.Close(); } catch { }
-                    _buddyText.Text = "Didn't catch that. Try again.";
+                    _buddyText.Text = Loc.Get("commandbox.didntCatch");
                 });
                 return;
             }
 
             DispatcherQueue.TryEnqueue(() =>
             {
-                _buddyText.Text = "Transcribing...";
-                overlay?.ShowThinking("Transcribing...");
+                _buddyText.Text = Loc.Get("commandbox.transcribing");
+                overlay?.ShowThinking(Loc.Get("commandbox.transcribing"));
             });
 
             var apiKey = CredentialManager.Read("GEMINI_API_KEY") ?? Environment.GetEnvironmentVariable("GEMINI_API_KEY");
@@ -1672,7 +1672,7 @@ public sealed partial class CommandBoxWindow : Window
             {
                 DispatcherQueue.TryEnqueue(() =>
                 {
-                    _inputBox.PlaceholderText = "Ask VoxClick...";
+                    _inputBox.PlaceholderText = Loc.Get("commandbox.placeholder");
                     _buddyText.Text = transcript;
                     try { overlay?.Close(); } catch { }
                     _state?.Ask(transcript);
@@ -1688,8 +1688,8 @@ public sealed partial class CommandBoxWindow : Window
                 // pipeline (Gemini transcribes and acts in one request).
                 DispatcherQueue.TryEnqueue(() =>
                 {
-                    _inputBox.PlaceholderText = "Ask VoxClick...";
-                    _buddyText.Text = "Working...";
+                    _inputBox.PlaceholderText = Loc.Get("commandbox.placeholder");
+                    _buddyText.Text = Loc.Get("commandbox.working");
                     try { overlay?.Close(); } catch { }
                     _state?.AskVoice(wavBytes);
                 });
@@ -1702,7 +1702,7 @@ public sealed partial class CommandBoxWindow : Window
             {
                 DispatcherQueue.TryEnqueue(() =>
                 {
-                    _inputBox.PlaceholderText = "Ask VoxClick...";
+                    _inputBox.PlaceholderText = Loc.Get("commandbox.placeholder");
                     try { overlay?.Close(); } catch { }
                     _state?.Ask(transcript);
                 });
@@ -1712,9 +1712,9 @@ public sealed partial class CommandBoxWindow : Window
 
             DispatcherQueue.TryEnqueue(() =>
             {
-                _inputBox.PlaceholderText = "Ask VoxClick...";
+                _inputBox.PlaceholderText = Loc.Get("commandbox.placeholder");
                 try { overlay?.Close(); } catch { }
-                _buddyText.Text = "Didn't catch that. Try again.";
+                _buddyText.Text = Loc.Get("commandbox.didntCatch");
             });
         }
         catch (Exception ex)
@@ -1722,8 +1722,8 @@ public sealed partial class CommandBoxWindow : Window
             DispatcherQueue.TryEnqueue(() =>
             {
                 try { overlay?.Close(); } catch { }
-                _inputBox.PlaceholderText = "Ask VoxClick...";
-                _buddyText.Text = $"Mic: {ex.Message}";
+                _inputBox.PlaceholderText = Loc.Get("commandbox.placeholder");
+                _buddyText.Text = Loc.Format("commandbox.micError", ex.Message);
             });
         }
         finally
@@ -1795,7 +1795,7 @@ public sealed partial class CommandBoxWindow : Window
             var info = new System.IO.FileInfo(file.Path);
             if (info.Length > maxBytes)
             {
-                _buddyText.Text = "Reference image is larger than 8 MB.";
+                _buddyText.Text = Loc.Get("commandbox.imageTooLarge");
                 return;
             }
 
@@ -1806,7 +1806,7 @@ public sealed partial class CommandBoxWindow : Window
         }
         catch (Exception ex)
         {
-            _buddyText.Text = $"Could not attach image: {ex.Message}";
+            _buddyText.Text = Loc.Format("commandbox.attachFailed", ex.Message);
         }
     }
 }
@@ -1817,11 +1817,11 @@ public class StatusToStringConverter : Microsoft.UI.Xaml.Data.IValueConverter
     {
         return value switch
         {
-            ConnectionStatus.Off => "Not connected",
-            ConnectionStatus.Connecting => "Connecting...",
-            ConnectionStatus.Connected => "Connected",
-            ConnectionStatus.Unreachable => "Connection lost",
-            _ => "Unknown"
+            ConnectionStatus.Off => Loc.Get("commandbox.notConnected"),
+            ConnectionStatus.Connecting => Loc.Get("commandbox.connecting"),
+            ConnectionStatus.Connected => Loc.Get("commandbox.connected"),
+            ConnectionStatus.Unreachable => Loc.Get("commandbox.connectionLost"),
+            _ => Loc.Get("commandbox.unknown")
         };
     }
 

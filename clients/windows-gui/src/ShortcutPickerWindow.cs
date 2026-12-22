@@ -42,7 +42,7 @@ public sealed partial class ShortcutPickerWindow : Window
 
         UiKit.ConfigureWindow(
             this,
-            "Change shortcut",
+            Loc.Get("shortcutpicker.title"),
             WindowWidthDip,
             WindowHeightDip,
             resizable: false,
@@ -52,7 +52,7 @@ public sealed partial class ShortcutPickerWindow : Window
 
         _captureText = new TextBlock
         {
-            Text = "Press your shortcut",
+            Text = Loc.Get("shortcutpicker.press"),
             FontSize = UiTokens.FontTitle,
             FontFamily = new FontFamily(UiTokens.FontMonoFamily),
             FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
@@ -85,7 +85,7 @@ public sealed partial class ShortcutPickerWindow : Window
         _captureButton.Loaded += (_, _) => _captureButton.Focus(FocusState.Programmatic);
 
         _hintText = UiKit.Text(
-            "Hold Ctrl, Alt or Win with a letter, number, F-key, Space, Tab or Enter.",
+            Loc.Get("shortcutpicker.hint"),
             UiTextStyle.Caption,
             wrap: true);
         _hintText.MinHeight = 34;
@@ -110,8 +110,8 @@ public sealed partial class ShortcutPickerWindow : Window
         buttons.Children.Add(_saveButton);
 
         var heading = new StackPanel { Spacing = UiTokens.Space1 };
-        heading.Children.Add(UiKit.Text("Change shortcut", UiTextStyle.Title));
-        heading.Children.Add(UiKit.Text($"Press the keys you want to use for {label}.", UiTextStyle.Secondary, wrap: true));
+        heading.Children.Add(UiKit.Text(Loc.Get("shortcutpicker.title"), UiTextStyle.Title));
+        heading.Children.Add(UiKit.Text(Loc.Format("shortcutpicker.pressFor", label), UiTextStyle.Secondary, wrap: true));
 
         var stack = new StackPanel
         {
@@ -210,14 +210,14 @@ public sealed partial class ShortcutPickerWindow : Window
 
         if (!ctrl && !alt && !win)
         {
-            ShowHint("Hold Ctrl, Alt or Win with the key so it doesn't block normal typing.", warning: false);
+            ShowHint(Loc.Get("shortcutpicker.hold"), warning: false);
             return;
         }
 
         var keyName = ShortcutKeys.KeyName(key);
         if (keyName.Length == 0)
         {
-            ShowHint("That key can't be used. Try a letter, number, F-key, Space, Tab or Enter.", warning: false);
+            ShowHint(Loc.Get("shortcutpicker.badKey"), warning: false);
             return;
         }
 
@@ -231,7 +231,7 @@ public sealed partial class ShortcutPickerWindow : Window
         var conflict = ConflictWith(candidate);
         if (conflict != null)
         {
-            ShowHint($"{candidate.Display} is already used for {conflict}. Pick a different combination.", warning: true);
+            ShowHint(Loc.Format("shortcutpicker.conflict", candidate.Display, conflict), warning: true);
             return;
         }
 
@@ -239,7 +239,7 @@ public sealed partial class ShortcutPickerWindow : Window
         _hasCapture = true;
         _captureText.Text = candidate.Display;
         _saveButton.IsEnabled = true;
-        ShowHint("Click Save to keep this shortcut.", warning: false);
+        ShowHint(Loc.Get("shortcutpicker.saveHint"), warning: false);
     }
 
     private void OnPreviewKeyUp(object sender, KeyRoutedEventArgs e)
@@ -263,15 +263,15 @@ public sealed partial class ShortcutPickerWindow : Window
             IsDown(VirtualKey.Shift),
             IsDown(VirtualKey.LeftWindows) || IsDown(VirtualKey.RightWindows));
 
-        _captureText.Text = mods.Length > 0 ? mods + "+…" : "Press your shortcut";
+        _captureText.Text = mods.Length > 0 ? mods + "+…" : Loc.Get("shortcutpicker.press");
     }
 
     private string? ConflictWith(Shortcut candidate)
     {
         var c = _state.Companion;
-        if (_propertyName != "Talk" && ShortcutKeys.Same(c.Talk, candidate)) return "Talk (hold)";
-        if (_propertyName != "Open" && ShortcutKeys.Same(c.Open, candidate)) return "Open command box";
-        if (_propertyName != "Stop" && ShortcutKeys.Same(c.Stop, candidate)) return "Extra stop key";
+        if (_propertyName != "Talk" && ShortcutKeys.Same(c.Talk, candidate)) return Loc.Get("onboarding.talkHold");
+        if (_propertyName != "Open" && ShortcutKeys.Same(c.Open, candidate)) return Loc.Get("onboarding.openBox");
+        if (_propertyName != "Stop" && ShortcutKeys.Same(c.Stop, candidate)) return Loc.Get("onboarding.stopKey");
         return null;
     }
 
@@ -279,9 +279,9 @@ public sealed partial class ShortcutPickerWindow : Window
     {
         _captured = null;
         _hasCapture = true;
-        _captureText.Text = "None";
+        _captureText.Text = Loc.Get("common.none");
         _saveButton.IsEnabled = true;
-        ShowHint("Click Save to disable the extra stop key.", warning: false);
+        ShowHint(Loc.Get("shortcutpicker.noneHint"), warning: false);
     }
 
     private void ShowHint(string text, bool warning)

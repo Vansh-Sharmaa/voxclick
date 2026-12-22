@@ -1,12 +1,12 @@
 @echo off
 REM VoxClick for Windows - one-click launcher.
-REM Starts the Freefall GUI (WinUI 3) through its own .exe so Windows finds
+REM Starts the VoxClick GUI (WinUI 3) through its own .exe so Windows finds
 REM the app resources. The GUI starts the Python brain and the Rust engine.
 setlocal EnableDelayedExpansion
 
 set "ROOT=%~dp0"
 if "%ROOT:~-1%"=="\" set "ROOT=%ROOT:~0,-1%"
-set "FREEFALL_HOME=%ROOT%"
+set "VOXCLICK_HOME=%ROOT%"
 
 REM Load .env if present (API keys and other settings).
 if exist "%ROOT%\.env" (
@@ -23,44 +23,46 @@ if exist "%USERPROFILE%\.dotnet\dotnet.exe" (
 )
 
 REM Engine binary (screen capture, input, safety gate).
-if exist "%ROOT%\clients\target\release\freefall-windows.exe" (
-  set "FREEFALL_ENGINE=%ROOT%\clients\target\release\freefall-windows.exe"
-) else if exist "%ROOT%\clients\target\debug\freefall-windows.exe" (
-  set "FREEFALL_ENGINE=%ROOT%\clients\target\debug\freefall-windows.exe"
+if exist "%ROOT%\clients\target\release\voxclick-windows.exe" (
+  set "VOXCLICK_ENGINE=%ROOT%\clients\target\release\voxclick-windows.exe"
+) else if exist "%ROOT%\clients\target\debug\voxclick-windows.exe" (
+  set "VOXCLICK_ENGINE=%ROOT%\clients\target\debug\voxclick-windows.exe"
 )
 
-REM Pick a Python 3.11+ that can import the brain, unless FREEFALL_PYTHON is set.
-if not defined FREEFALL_PYTHON (
-  if exist "%ROOT%\..\brain\python\python.exe" set "FREEFALL_PYTHON=%ROOT%\..\brain\python\python.exe"
+REM Pick a Python 3.11+ that can import the brain, unless VOXCLICK_PYTHON is set.
+if not defined VOXCLICK_PYTHON (
+  if exist "%ROOT%\..\brain\python\python.exe" set "VOXCLICK_PYTHON=%ROOT%\..\brain\python\python.exe"
 )
-if not defined FREEFALL_PYTHON (
+if not defined VOXCLICK_PYTHON (
   for %%P in (python.exe python3.exe) do (
-    if not defined FREEFALL_PYTHON (
+    if not defined VOXCLICK_PYTHON (
       for /f "delims=" %%F in ('where %%P 2^>nul') do (
-        if not defined FREEFALL_PYTHON (
+        if not defined VOXCLICK_PYTHON (
           "%%F" -c "import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)" >nul 2>nul
           if not errorlevel 1 (
             set "PYTHONPATH=%ROOT%\src"
-            "%%F" -c "import freefall.server" >nul 2>nul
-            if not errorlevel 1 set "FREEFALL_PYTHON=%%F"
+            "%%F" -c "import voxclick.server" >nul 2>nul
+            if not errorlevel 1 set "VOXCLICK_PYTHON=%%F"
           )
         )
       )
     )
   )
 )
-if defined FREEFALL_PYTHON (
-  echo Using Python: %FREEFALL_PYTHON%
+if defined VOXCLICK_PYTHON (
+  echo Using Python: %VOXCLICK_PYTHON%
 ) else (
-  echo No Python with the freefall brain was found.
+  echo No Python with the VoxClick brain was found.
   echo Install Python 3.11 or newer and run: python -m pip install -e "%ROOT%"
 )
 
-REM Find the built GUI. The apphost .exe must be used, not "dotnet Freefall.dll".
+REM Find the built GUI. The apphost .exe must be used, not "dotnet VoxClick.dll".
 set "GUI_DIR="
 for %%D in (
   "%ROOT%\clients\windows-gui\bin\Release\net9.0-windows10.0.22621.0\win-x64"
+  "%ROOT%\clients\windows-gui\bin\x64\Release\net9.0-windows10.0.22621.0\win-x64"
   "%ROOT%\clients\windows-gui\bin\Release\net9.0-windows10.0.22621.0"
+  "%ROOT%\clients\windows-gui\bin\x64\Release\net9.0-windows10.0.22621.0"
   "%ROOT%\clients\windows-gui\bin\publish"
 ) do (
   if not defined GUI_DIR if exist "%%~D\VoxClick.exe" set "GUI_DIR=%%~D"
@@ -69,7 +71,7 @@ for %%D in (
 if not defined GUI_DIR (
   echo VoxClick GUI not found. Build it first:
   echo   cd clients\windows-gui
-  echo   dotnet build Freefall.Windows.csproj -c Release -r win-x64
+  echo   dotnet build VoxClick.Windows.csproj -c Release -r win-x64
   pause
   exit /b 1
 )

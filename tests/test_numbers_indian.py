@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import pytest
 
-from freefall.brain import numbers
+from voxclick.brain import numbers
 
 
 @pytest.mark.parametrize(
@@ -79,7 +79,7 @@ def test_arithmetic_understands_indian_forms(text, expected):
 
 
 def test_a_reminder_with_money_reads_back_the_amount():
-    from freefall import instant
+    from voxclick import instant
 
     intent = instant.match("remind me to pay dedh lakh rupees tomorrow at 6")
     assert intent is not None and intent.kind == "remind"
@@ -88,7 +88,7 @@ def test_a_reminder_with_money_reads_back_the_amount():
 
 
 def test_a_reminder_understands_parso():
-    from freefall import instant
+    from voxclick import instant
 
     intent = instant.match("remind me to call amma parso at 9 30")
     assert intent is not None and intent.when == "in 2 days at 9:30"

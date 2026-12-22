@@ -6,9 +6,9 @@ using System.Linq;
 using System.Runtime.CompilerServices;
 using FluentAssertions;
 using Xunit;
-using Freefall.Windows.UI;
+using VoxClick.Windows.UI;
 
-namespace Freefall.Windows.Tests;
+namespace VoxClick.Windows.Tests;
 
 public class BrandIconTests
 {

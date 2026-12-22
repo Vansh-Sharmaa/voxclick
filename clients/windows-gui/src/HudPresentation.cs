@@ -40,14 +40,14 @@ public static class HudPresentation
 
     public static HudStateSpec Spec(HudState state) => state switch
     {
-        HudState.Listening => new("Listening", "Release to send", true, 0),
-        HudState.Thinking => new("Thinking", "", false, 0),
-        HudState.Acting => new("Acting", "Esc Esc to stop", false, 0),
-        HudState.Done => new("Done", "", false, DoneLingerMs),
-        HudState.NeedsPermission => new("Permission needed", "", false, 0),
-        HudState.Error => new("Error", "", false, ErrorLingerMs),
-        HudState.Answer => new("Answer", "", false, 0),
-        _ => new("VoxClick", "", false, 0),
+        HudState.Listening => new(Loc.Get("voice.listening"), Loc.Get("voice.release"), true, 0),
+        HudState.Thinking => new(Loc.Get("voice.thinking"), "", false, 0),
+        HudState.Acting => new(Loc.Get("voice.acting"), Loc.Get("voice.stopHint"), false, 0),
+        HudState.Done => new(Loc.Get("common.done"), "", false, DoneLingerMs),
+        HudState.NeedsPermission => new(Loc.Get("commandbox.permissionNeeded"), "", false, 0),
+        HudState.Error => new(Loc.Get("common.error"), "", false, ErrorLingerMs),
+        HudState.Answer => new(Loc.Get("voice.answer"), "", false, 0),
+        _ => new(Loc.Get("voice.title"), "", false, 0),
     };
 
     public static int LingerMs(HudState state) => Spec(state).LingerMs;

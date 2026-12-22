@@ -28,7 +28,7 @@ public sealed partial class RunHistoryWindow : Window
             mica: false,
             extendContentIntoTitleBar: false);
 
-        var clear = SettingsUi.SmallButton("Clear history", Clear, AppIconKind.Trash);
+        var clear = SettingsUi.SmallButton(Loc.Get("runhistory.clear"), Clear, AppIconKind.Trash);
         var top = new Grid
         {
             ColumnSpacing = 12,
@@ -39,9 +39,9 @@ public sealed partial class RunHistoryWindow : Window
             },
         };
         var heading = new StackPanel { Spacing = 4 };
-        heading.Children.Add(UiKit.Text("Run history", UiTextStyle.Title));
+        heading.Children.Add(UiKit.Text(Loc.Get("runhistory.heading"), UiTextStyle.Title));
         heading.Children.Add(UiKit.Text(
-            "Recent tasks and plans with each step's status, app and timing. Stored locally.",
+            Loc.Get("runhistory.subtitle"),
             UiTextStyle.Secondary,
             wrap: true));
         Grid.SetColumn(heading, 0);
@@ -96,7 +96,7 @@ public sealed partial class RunHistoryWindow : Window
         var runs = _state.RunHistory;
         if (runs.Count == 0)
         {
-            _list.Children.Add(UiKit.Text("No runs yet. Completed tasks and plans will appear here.", UiTextStyle.Secondary, wrap: true));
+            _list.Children.Add(UiKit.Text(Loc.Get("runhistory.empty"), UiTextStyle.Secondary, wrap: true));
             return;
         }
 
@@ -145,7 +145,7 @@ public sealed partial class RunHistoryWindow : Window
 
         if (run.Steps.Count == 0)
         {
-            stack.Children.Add(UiKit.Text("No step-level trace recorded.", UiTextStyle.Caption));
+            stack.Children.Add(UiKit.Text(Loc.Get("runhistory.noSteps"), UiTextStyle.Caption));
         }
         else
         {
@@ -177,33 +177,33 @@ public sealed partial class RunHistoryWindow : Window
     {
         var box = new TextBox
         {
-            PlaceholderText = "What should it have done instead?",
+            PlaceholderText = Loc.Get("runhistory.placeholder"),
             MinHeight = 32,
         };
         var status = UiKit.Text("", UiTextStyle.Caption, wrap: true);
         Button save = null!;
-        save = SettingsUi.SmallButton("Correct this", async () =>
+        save = SettingsUi.SmallButton(Loc.Get("runhistory.correct"), async () =>
         {
             var text = box.Text.Trim();
             if (text.Length == 0)
             {
-                status.Text = "Say what should have happened instead.";
+                status.Text = Loc.Get("runhistory.needText");
                 return;
             }
 
             save.IsEnabled = false;
-            status.Text = "Saving to memory...";
+            status.Text = Loc.Get("runhistory.saving");
             try
             {
                 var reply = await BrainControl.CallAsync(_state.BrainUrl, "memory_correct", new { text });
                 if (reply.Ok)
                 {
                     box.Text = "";
-                    status.Text = "Saved. Future plans read this correction.";
+                    status.Text = Loc.Get("runhistory.saved");
                 }
                 else
                 {
-                    status.Text = reply.Error ?? "The brain did not save it.";
+                    status.Text = reply.Error ?? Loc.Get("runhistory.notSaved");
                 }
             }
             finally

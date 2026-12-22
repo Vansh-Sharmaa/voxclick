@@ -4,7 +4,7 @@ using System.Threading.Tasks;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 
-namespace Freefall.Windows.UI;
+namespace VoxClick.Windows.UI;
 
 /// <summary>
 /// What is due, owed, unfinished and recent, from the brain's own
@@ -197,12 +197,12 @@ public sealed partial class TodayWindow : Window
         }
 
         _body.Children.Add(UiKit.Card(
-            UiKit.Section($"Due ({due.Length})", null, dueStack)));
+            UiKit.Section(Loc.Format("today.due", due.Length), null, dueStack)));
         _body.Children.Add(UiKit.Card(
-            UiKit.Section($"Commitments ({commitments.Length})", null, commitmentStack)));
+            UiKit.Section(Loc.Format("today.commitments", commitments.Length), null, commitmentStack)));
         _body.Children.Add(UiKit.Card(
-            UiKit.Section($"Unfinished runs ({recovery.Length})", null, recoveryStack)));
+            UiKit.Section(Loc.Format("today.recovery", recovery.Length), null, recoveryStack)));
         _body.Children.Add(UiKit.Card(
-            UiKit.Section($"Recent ({recent.Length})", null, recentStack)));
+            UiKit.Section(Loc.Format("today.recent", recent.Length), null, recentStack)));
     }
 }

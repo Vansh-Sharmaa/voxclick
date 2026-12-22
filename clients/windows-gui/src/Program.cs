@@ -30,6 +30,11 @@ internal sealed class Program
             return 1;
         }
 
+        if (args.Contains("--doctor"))
+        {
+            return RunDoctor();
+        }
+
         // Ensure single instance
         using var mutex = new System.Threading.Mutex(true, "Global\\VoxClick-SingleInstance", out bool createdNew);
         if (!createdNew)
@@ -52,7 +57,8 @@ internal sealed class Program
 
             if (args.Contains("--doctor"))
             {
-                var settings = new SettingsManager();
+                return RunDoctor();
+                /*var settings = new SettingsManager();
                 var endpoint = ModelEndpoints.Resolve(
                     settings.Get("Provider", settings.Get("provider", "")),
                     settings.Get("Model", settings.Get("model", "")),
@@ -60,6 +66,11 @@ internal sealed class Program
                     settings.Get("ApiKey", ""),
                     account => CredentialManager.Read(account),
                     name => Environment.GetEnvironmentVariable(name));
+                var brainPort = ProviderCatalog.BrainPort;
+                var brainControlFile = BrainControl.ControlFilePath(brainPort);
+                var brainControlAvailable = System.IO.File.Exists(brainControlFile);
+                var engineBinary = EngineProcessManager.LocateBinary();
+                var python = BrainRuntime.Resolve()?.Python;
                 var info = new
                 {
                     app = "VoxClick",
@@ -74,10 +85,37 @@ internal sealed class Program
                     modelUsable = endpoint.Usable,
                     unusableReason = endpoint.UnusableReason,
                     voiceStt = endpoint.Protocol == ModelProtocol.Gemini ? "gemini-live (when key set)" : "on-device (local)",
-                    localAppData = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "VoxClick")
+                    localAppData = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "VoxClick"),
+                    runtime = new
+                    {
+                        python,
+                        brainControlAvailable,
+                        brainControlFile,
+                        engineBinary,
+                        engineBinaryAvailable = engineBinary != null
+                    },
+                    checks = new
+                    {
+                        modelConfiguration = endpoint.Usable ? "ok" : "needs_attention",
+                        pythonRuntime = python != null ? "ok" : "not_found",
+                        brainControlChannel = brainControlAvailable ? "ok" : "not_running_or_unavailable",
+                        engineBinary = engineBinary != null ? "ok" : "not_found"
+                    }
                 };
-                Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(info, new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
-                return 0;
+                var json = System.Text.Json.JsonSerializer.Serialize(info, new System.Text.Json.JsonSerializerOptions { WriteIndented = true });
+                if (AttachConsole(0xFFFFFFFF))
+                {
+                    Console.WriteLine(json);
+                    return endpoint.Usable && engineBinary != null && python != null ? 0 : 1;
+                }
+
+                var reportPath = System.IO.Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "VoxClick",
+                    "doctor.json");
+                System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(reportPath)!);
+                System.IO.File.WriteAllText(reportPath, json);
+                return endpoint.Usable && engineBinary != null && python != null ? 0 : 1;*/
             }
 
             if (parsedArgs.RunSelfTest)
@@ -116,7 +154,7 @@ internal sealed class Program
                 // A windowed app has no console, and an exception in here is
                 // stowed by XAML, so the file is the only place it can be read.
                 var step = "dispatcher";
-                var skip = (Environment.GetEnvironmentVariable("FREEFALL_SKIP") ?? string.Empty)
+                var skip = (Environment.GetEnvironmentVariable("VOXCLICK_SKIP") ?? string.Empty)
                     .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
                 try
                 {
@@ -208,9 +246,64 @@ internal sealed class Program
         }
     }
 
+    private static int RunDoctor()
+    {
+        var settings = new SettingsManager();
+        var savedProvider = settings.Get("provider", "");
+        if (string.IsNullOrWhiteSpace(savedProvider)) savedProvider = settings.Get("Provider", "");
+        var savedModel = settings.Get("model", "");
+        if (string.IsNullOrWhiteSpace(savedModel)) savedModel = settings.Get("Model", "");
+        var savedBaseUrl = settings.Get("baseUrl", "");
+        if (string.IsNullOrWhiteSpace(savedBaseUrl)) savedBaseUrl = settings.Get("BaseUrl", "");
+        var endpoint = ModelEndpoints.Resolve(
+            savedProvider,
+            savedModel,
+            savedBaseUrl,
+            settings.Get("ApiKey", ""),
+            account => CredentialManager.Read(account),
+            name => Environment.GetEnvironmentVariable(name));
+        var brainControlFile = BrainControl.ControlFilePath(ProviderCatalog.BrainPort);
+        var brainControlAvailable = System.IO.File.Exists(brainControlFile);
+        var engineBinary = EngineProcessManager.LocateBinary();
+        var python = BrainRuntime.Resolve()?.Python;
+        var info = new
+        {
+            app = "VoxClick",
+            os = Environment.OSVersion.ToString(),
+            dotnet = Environment.Version.ToString(),
+            hasGeminiKey = !string.IsNullOrEmpty(CredentialManager.Read("GEMINI_API_KEY") ?? Environment.GetEnvironmentVariable("GEMINI_API_KEY")),
+            provider = endpoint.Label,
+            protocol = endpoint.Protocol.ToString(),
+            model = endpoint.Model,
+            baseUrl = endpoint.BaseUrl,
+            apiKeySaved = !string.IsNullOrEmpty(endpoint.ApiKey),
+            modelUsable = endpoint.Usable,
+            unusableReason = endpoint.UnusableReason,
+            voiceStt = endpoint.Protocol == ModelProtocol.Gemini ? "gemini-live (when key set)" : "on-device (local)",
+            localAppData = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "VoxClick"),
+            runtime = new { python, brainControlAvailable, brainControlFile, engineBinary, engineBinaryAvailable = engineBinary != null },
+            checks = new
+            {
+                modelConfiguration = endpoint.Usable ? "ok" : "needs_attention",
+                pythonRuntime = python != null ? "ok" : "not_found",
+                brainControlChannel = brainControlAvailable ? "ok" : "not_running_or_unavailable",
+                engineBinary = engineBinary != null ? "ok" : "not_found"
+            }
+        };
+        var json = System.Text.Json.JsonSerializer.Serialize(info, new System.Text.Json.JsonSerializerOptions { WriteIndented = true });
+        if (AttachConsole(0xFFFFFFFF)) Console.WriteLine(json);
+        else
+        {
+            var reportPath = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "VoxClick", "doctor.json");
+            System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(reportPath)!);
+            System.IO.File.WriteAllText(reportPath, json);
+        }
+        return endpoint.Usable && engineBinary != null && python != null ? 0 : 1;
+    }
+
     private static void BringExistingInstanceToForeground()
     {
-        // Find existing Freefall window and activate it
+        // Find existing VoxClick window and activate it
         var processes = Process.GetProcessesByName("VoxClick");
         foreach (var proc in processes)
         {
@@ -234,16 +327,20 @@ internal sealed class Program
         }
     }
 
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool AttachConsole(uint processId);
+
     private static void PrintHelp()
     {
         Console.WriteLine("VoxClick for Windows - Voice and screen agent");
         Console.WriteLine();
-        Console.WriteLine("Usage: Freefall [options]");
+        Console.WriteLine("Usage: VoxClick [options]");
         Console.WriteLine();
         Console.WriteLine("Options:");
         Console.WriteLine("  --help              Show this help");
         Console.WriteLine("  --background        Start in the tray (used at login; no window)");
         Console.WriteLine("  --self-test <dir>   Run self-test (internal)");
+        Console.WriteLine("  --doctor            Print runtime and model diagnostics as JSON");
         Console.WriteLine();
         Console.WriteLine("The app runs in the system tray. Click the tray icon to open the command box.");
         Console.WriteLine("Hold the talk shortcut (default: Ctrl+Space) to speak a command.");

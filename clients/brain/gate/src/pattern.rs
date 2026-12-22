@@ -1,6 +1,6 @@
 //! Python `re` patterns, read the way Python reads them, for fancy-regex.
 //!
-//! The deny patterns are kept exactly as `freefall/safety/gate.py`
+//! The deny patterns are kept exactly as `voxclick/safety/gate.py`
 //! compiles them (`pyclass.rs`, generated). The two engines differ in how
 //! they read characters, so the patterns are translated before they compile:
 //!

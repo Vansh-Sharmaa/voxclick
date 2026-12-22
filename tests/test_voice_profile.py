@@ -2,10 +2,10 @@
 
 import pytest
 
-from freefall.brain.loop import BrainConfig
-from freefall.brain.prompt import CONVERSATION_VOICE_PROMPT, system_prompt
-from freefall.cli import build_parser
-from freefall.config import ConfigError, load_config
+from voxclick.brain.loop import BrainConfig
+from voxclick.brain.prompt import CONVERSATION_VOICE_PROMPT, system_prompt
+from voxclick.cli import build_parser
+from voxclick.config import ConfigError, load_config
 
 
 def test_default_prompt_has_no_conversation_hint():
@@ -20,13 +20,13 @@ def test_conversation_profile_adds_hint_to_normal_prompt():
     assert "say" in prompt
     # The command grammar and its English command words stay untouched.
     assert 'say "short reply"' in prompt
-    assert prompt.startswith("You are Freefall")
+    assert prompt.startswith("You are VoxClick")
 
 
 def test_conversation_profile_adds_hint_to_guide_prompt():
     prompt = system_prompt("pixels", guide=True, voice_profile="conversation")
     assert CONVERSATION_VOICE_PROMPT in prompt
-    assert prompt.startswith("You are Freefall in Guide mode")
+    assert prompt.startswith("You are VoxClick in Guide mode")
 
 
 @pytest.mark.parametrize("profile", ["", "nonsense", "CONVERSATION "])
@@ -35,12 +35,12 @@ def test_unknown_profile_does_not_change_prompt(profile):
 
 
 def test_config_defaults_and_env(tmp_path, monkeypatch):
-    monkeypatch.delenv("FREEFALL_VOICE_PROFILE", raising=False)
+    monkeypatch.delenv("VOXCLICK_VOICE_PROFILE", raising=False)
     empty = tmp_path / "empty.toml"
     empty.write_text("", encoding="utf-8")
     assert load_config(empty).voice_profile == ""
 
-    monkeypatch.setenv("FREEFALL_VOICE_PROFILE", "conversation")
+    monkeypatch.setenv("VOXCLICK_VOICE_PROFILE", "conversation")
     assert load_config(empty).voice_profile == "conversation"
 
 
@@ -57,7 +57,7 @@ def test_cli_voice_profile_flag(tmp_path):
     parser = build_parser()
 
     args = parser.parse_args(["serve", "--config", str(cfg_path), "--voice-profile", "conversation"])
-    from freefall.cli import _config_from_args
+    from voxclick.cli import _config_from_args
 
     assert _config_from_args(args).voice_profile == "conversation"
 

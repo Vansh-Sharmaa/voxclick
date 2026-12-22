@@ -111,17 +111,17 @@ dependencies = [
 ]
 
 [[package]]
-name = "freefall-client-core"
+name = "voxclick-client-core"
 version = "0.2.0"
 dependencies = [
- "freefall-protocol",
+ "voxclick-protocol",
  "serde",
  "serde_json",
  "tungstenite",
 ]
 
 [[package]]
-name = "freefall-gate"
+name = "voxclick-gate"
 version = "0.2.0"
 dependencies = [
  "fancy-regex",
@@ -131,7 +131,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "freefall-protocol"
+name = "voxclick-protocol"
 version = "0.2.0"
 dependencies = [
  "serde",
@@ -139,10 +139,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "freefall-windows"
+name = "voxclick-windows"
 version = "0.2.0"
 dependencies = [
- "freefall-client-core",
+ "voxclick-client-core",
  "windows",
 ]
 

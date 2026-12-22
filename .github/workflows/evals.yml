@@ -28,6 +28,6 @@ jobs:
       - name: Install
         run: pip install -e '.[dev]'
       - name: Evals
-        run: python -m freefall.cli evals --floor
+        run: python -m voxclick.cli evals --floor
       - name: Tests
         run: python -m pytest -p no:cacheprovider

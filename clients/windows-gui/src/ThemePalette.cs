@@ -1,7 +1,7 @@
 using System;
 using System.Collections.Generic;
 
-namespace Freefall.Windows.UI;
+namespace VoxClick.Windows.UI;
 
 public enum ThemeMode
 {
@@ -141,9 +141,9 @@ public static class ThemePalette
         ["TextMutedBrush"] = c => c.TextMuted,
         ["BorderBrush"] = c => c.BorderSubtle,
         ["BorderFocusBrush"] = c => c.FocusRing,
-        ["FreefallPrimaryBrush"] = c => c.Accent,
-        ["FreefallPrimaryLightBrush"] = c => c.AccentHover,
-        ["FreefallPrimaryDarkBrush"] = c => c.AccentPressed,
+        ["VoxClickPrimaryBrush"] = c => c.Accent,
+        ["VoxClickPrimaryLightBrush"] = c => c.AccentHover,
+        ["VoxClickPrimaryDarkBrush"] = c => c.AccentPressed,
     };
 
     public static ThemeColors For(AppTheme theme) => theme == AppTheme.Dark ? Dark : Light;

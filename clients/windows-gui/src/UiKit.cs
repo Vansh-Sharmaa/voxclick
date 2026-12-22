@@ -1,4 +1,5 @@
 using System;
+using System.Threading.Tasks;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
@@ -7,7 +8,7 @@ using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Shapes;
 using Windows.Graphics;
 
-namespace Freefall.Windows.UI;
+namespace VoxClick.Windows.UI;
 
 public enum UiTextStyle
 {
@@ -433,6 +434,51 @@ public static class UiKit
         resources["TextControlButtonBackgroundPointerOver"] = Brush("AppSurfaceHoverBrush");
         resources["TextControlButtonBackgroundPressed"] = Brush("AppSurfaceSunkenBrush");
         resources["TextControlButtonForeground"] = Brush("AppTextSecondaryBrush");
+    }
+
+    /// <summary>Show a user-facing error message.</summary>
+    /// <param name="xamlRoot">The XamlRoot to associate the dialog with (e.g., page's this.XamlRoot).</param>
+    public static void ShowError(string message, Microsoft.UI.Xaml.XamlRoot xamlRoot)
+    {
+        var dialog = new ContentDialog
+        {
+            Title = Loc.Get("common.error"),
+            Content = message,
+            CloseButtonText = Loc.Get("common.ok"),
+            XamlRoot = xamlRoot,
+        };
+        _ = dialog.ShowAsync();
+    }
+
+    /// <summary>Show a user-facing success message.</summary>
+    /// <param name="xamlRoot">The XamlRoot to associate the dialog with (e.g., page's this.XamlRoot).</param>
+    public static void ShowSuccess(string message, Microsoft.UI.Xaml.XamlRoot xamlRoot)
+    {
+        var dialog = new ContentDialog
+        {
+            Title = Loc.Get("common.success"),
+            Content = message,
+            CloseButtonText = Loc.Get("common.ok"),
+            XamlRoot = xamlRoot,
+        };
+        _ = dialog.ShowAsync();
+    }
+
+    /// <summary>Show a confirmation dialog and return true when the user confirms.</summary>
+    /// <param name="xamlRoot">The XamlRoot to associate the dialog with (e.g., page's this.XamlRoot).</param>
+    public static async Task<bool> ShowConfirm(string message, Microsoft.UI.Xaml.XamlRoot xamlRoot)
+    {
+        var content = new ContentDialog
+        {
+            Title = Loc.Get("common.confirm"),
+            Content = message,
+            PrimaryButtonText = Loc.Get("common.yes"),
+            SecondaryButtonText = Loc.Get("common.no"),
+            DefaultButton = ContentDialogButton.Secondary,
+            XamlRoot = xamlRoot,
+        };
+        var result = await content.ShowAsync();
+        return result == ContentDialogResult.Primary;
     }
 
     /// <summary>Monochrome dropdown styling, including its popup items.</summary>

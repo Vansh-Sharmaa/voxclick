@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 SCRIPT = Path("clients/windows/packaging/build-msi.ps1")
-GUI_PROJECT = Path("clients/windows-gui/Freefall.Windows.csproj")
+GUI_PROJECT = Path("clients/windows-gui/VoxClick.Windows.csproj")
 
 
 @pytest.mark.skipif(sys.platform != "win32" and not shutil.which("pwsh"), reason="needs PowerShell")
@@ -27,11 +27,11 @@ def test_msi_uses_literal_checkout_paths(tmp_path, checkout):
         shutil.copyfile(gui_src, gui_dst)
     # Also copy to the checkout-specific location if different
     if checkout != "plain":
-        gui_dst2 = root / "clients" / "windows-gui" / "Freefall.Windows.csproj"
+        gui_dst2 = root / "clients" / "windows-gui" / "VoxClick.Windows.csproj"
         if gui_dst2 != gui_dst:
             gui_dst2.parent.mkdir(parents=True)
             shutil.copyfile(gui_src, gui_dst2)
-    exe = root / "clients/target/release/freefall-windows.exe"
+    exe = root / "clients/target/release/voxclick-windows.exe"
     exe.parent.mkdir(parents=True)
     exe.write_bytes(b"fixture")
     stage = script.parent / "out/stage"
@@ -43,8 +43,8 @@ def test_msi_uses_literal_checkout_paths(tmp_path, checkout):
     $ErrorActionPreference = 'Stop'
     function cargo {
         $global:LASTEXITCODE = 0
-        $exe = Join-Path $env:CHECKOUT 'clients\target\release\freefall-windows.exe'
-        @{ reason = 'compiler-artifact'; target = @{ name = 'freefall-windows' }; executable = $exe } |
+        $exe = Join-Path $env:CHECKOUT 'clients\target\release\voxclick-windows.exe'
+        @{ reason = 'compiler-artifact'; target = @{ name = 'voxclick-windows' }; executable = $exe } |
             ConvertTo-Json -Compress
     }
     function dotnet {
@@ -53,7 +53,7 @@ def test_msi_uses_literal_checkout_paths(tmp_path, checkout):
             # Create the expected output files for the GUI build
             $guiOut = Join-Path $env:CHECKOUT 'clients\windows-gui\bin\Release\net9.0-windows10.0.22621.0\win-x64'
             [IO.Directory]::CreateDirectory($guiOut) | Out-Null
-            'Freefall.exe', 'Freefall.dll', 'Freefall.pdb', 'Freefall.Windows.csproj.nuspec' | ForEach-Object {
+            'VoxClick.exe', 'VoxClick.dll', 'VoxClick.pdb', 'VoxClick.Windows.csproj.nuspec' | ForEach-Object {
                 [IO.File]::WriteAllText((Join-Path $guiOut $_), 'fixture')
             }
             $global:LASTEXITCODE = 0; return

@@ -5,19 +5,19 @@ from __future__ import annotations
 import asyncio
 import json
 
-from freefall.act.ax import AXElement
-from freefall.act.executor import Executor
-from freefall.act.quartz import DryRunBackend
-from freefall.brain import Brain, BrainConfig
-from freefall.capture.ring import FrameRing
-from freefall.clock import SessionClock
-from freefall.commands import Command, Rejected, parse_line
-from freefall.decide.fake import FakeDecider
-from freefall.providers.fake import FakeProvider
-from freefall.safety.gate import SafetyGate
-from freefall.safety.killswitch import KillSwitch
-from freefall.schedules import ScheduleStore, format_when, parse_schedule
-from freefall.types import DisplayGeometry, Frame
+from voxclick.act.ax import AXElement
+from voxclick.act.executor import Executor
+from voxclick.act.quartz import DryRunBackend
+from voxclick.brain import Brain, BrainConfig
+from voxclick.capture.ring import FrameRing
+from voxclick.clock import SessionClock
+from voxclick.commands import Command, Rejected, parse_line
+from voxclick.decide.fake import FakeDecider
+from voxclick.providers.fake import FakeProvider
+from voxclick.safety.gate import SafetyGate
+from voxclick.safety.killswitch import KillSwitch
+from voxclick.schedules import ScheduleStore, format_when, parse_schedule
+from voxclick.types import DisplayGeometry, Frame
 
 NOW = 1_800_000_000.0  # a fixed afternoon for deterministic clock tests
 DISPLAY = DisplayGeometry(1, 0, 0, 1512, 982, 2.0)
@@ -187,7 +187,7 @@ def test_claim_due_reports_missed_and_one_shot_is_done(tmp_path):
 
 
 def test_instant_scheduled_task_grammar_and_simple_reminders():
-    from freefall import instant
+    from voxclick import instant
 
     task = instant.match("every morning at 8 summarize my mail")
     assert task is not None and task.kind == "remind" and task.task is True
@@ -210,8 +210,8 @@ class _FakeWS:
 
 
 def _session(tmp_path, ws=None, belt=None):
-    from freefall.config import Config
-    from freefall.server.session import Session
+    from voxclick.config import Config
+    from voxclick.server.session import Session
 
     cfg = Config(
         provider="fake",
@@ -250,7 +250,7 @@ def test_session_schedules_a_recurring_task_without_a_model_or_frame(tmp_path):
 
 
 def test_due_task_schedule_runs_itself_and_records_result(tmp_path):
-    from freefall.tools import ToolBelt, ToolSettings
+    from voxclick.tools import ToolBelt, ToolSettings
 
     async def reader(n):
         return [{"id": "1", "from": "Dr Rao <dr@clinic.example>", "subject": "Appointment", "text": "Tomorrow at 9."}]
@@ -314,7 +314,7 @@ def test_missed_task_schedule_is_reported_and_not_run_late(tmp_path):
     assert saved == []  # one-shot claimed done, never run late
 
 def test_cli_remind_v2_add_task_list_edit_and_remove(tmp_path, capsys):
-    from freefall.cli import main
+    from voxclick.cli import main
 
     cfg = tmp_path / "config.toml"
     cfg.write_text(f"data_dir = '{tmp_path / 'data'}'\n", encoding="utf-8")

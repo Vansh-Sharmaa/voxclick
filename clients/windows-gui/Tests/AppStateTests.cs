@@ -3,9 +3,9 @@ using System.Collections.Generic;
 using System.IO;
 using Xunit;
 using FluentAssertions;
-using Freefall.Windows;
+using VoxClick.Windows;
 
-namespace Freefall.Windows.Tests;
+namespace VoxClick.Windows.Tests;
 
 public class AppStateTests
 {
@@ -202,7 +202,7 @@ public class MemoryStoreTests
     // A private file per case: the default store uses the real per-user data
     // directory, which would make these tests share (and leak) state.
     private static MemoryStore NewStore() => new(
-        Path.Combine(Path.GetTempPath(), $"freefall-memory-test-{Guid.NewGuid():N}.json"));
+        Path.Combine(Path.GetTempPath(), $"voxclick-memory-test-{Guid.NewGuid():N}.json"));
 
     [Fact]
     public void Record_AddsTask()

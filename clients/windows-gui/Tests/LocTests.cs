@@ -1,10 +1,10 @@
 using System;
 using System.IO;
 using FluentAssertions;
-using Freefall.Windows;
+using VoxClick.Windows;
 using Xunit;
 
-namespace Freefall.Windows.Tests;
+namespace VoxClick.Windows.Tests;
 
 public class LocTests
 {
@@ -73,7 +73,44 @@ public class LocTests
         finally
         {
             File.Delete(path);
+            Loc.Use("");
         }
+    }
+
+    [Fact]
+    public void Regional_tag_falls_back_to_the_base_language_map()
+    {
+        try
+        {
+            Loc.Use("hi-IN").Should().Be("hi");
+            Loc.Get("confirm.allow").Should().Be("अनुमति दें");
+            Loc.Use("de-DE").Should().Be("de");
+            Loc.Get("confirm.allow").Should().Be("Erlauben");
+            Loc.Use("en-US").Should().Be("en");
+            Loc.Get("confirm.allow").Should().Be("Allow");
+        }
+        finally
+        {
+            Loc.Use("");
+        }
+    }
+
+    [Fact]
+    public void English_hindi_and_german_maps_are_shipped_and_complete()
+    {
+        var root = BrainRuntime.FindSourceRoot(AppContext.BaseDirectory);
+        root.Should().NotBeNull("the test project builds under the checkout");
+        var loc = Path.Combine(root!, "clients", "windows-gui", "Assets", "Loc");
+        foreach (var culture in new[] { "en", "hi", "de" })
+        {
+            File.Exists(Path.Combine(loc, culture + ".json")).Should().BeTrue($"{culture}.json must ship");
+            Loc.Use(culture).Should().Be(culture);
+            Loc.Get("onboarding.welcomeHeadline").Should().NotBeNullOrWhiteSpace();
+        }
+
+        Loc.Use("hi");
+        Loc.Get("settings.navConnection").Should().NotBe(Loc.English["settings.navConnection"]);
+        Loc.Use("");
     }
 
     [Fact]

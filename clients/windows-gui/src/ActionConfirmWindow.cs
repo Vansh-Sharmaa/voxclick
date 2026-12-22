@@ -34,7 +34,7 @@ public sealed class ActionConfirmWindow : Window
     {
         UiKit.ConfigureWindow(
             this,
-            "VoxClick needs your permission",
+            Loc.Get("actionconfirm.title"),
             WindowWidthDip,
             WindowHeightDip,
             resizable: false,
@@ -45,9 +45,9 @@ public sealed class ActionConfirmWindow : Window
         _countdownText = UiKit.Text(string.Empty, UiTextStyle.Caption, wrap: true);
         _countdownText.VerticalAlignment = VerticalAlignment.Center;
 
-        _cancelButton = UiKit.SecondaryButton("Cancel", () => Answer(false));
+        _cancelButton = UiKit.SecondaryButton(Loc.Get("common.cancel"), () => Answer(false));
         _cancelButton.MinWidth = 100;
-        var runButton = UiKit.PrimaryButton("Run", () => Answer(true));
+        var runButton = UiKit.PrimaryButton(Loc.Get("actionconfirm.run"), () => Answer(true));
         runButton.MinWidth = 100;
 
         var buttons = new StackPanel
@@ -75,7 +75,7 @@ public sealed class ActionConfirmWindow : Window
         footer.Children.Add(buttons);
 
         var textStack = new StackPanel { Spacing = UiTokens.Space2, VerticalAlignment = VerticalAlignment.Center };
-        textStack.Children.Add(UiKit.Text(heading ?? "VoxClick wants to run a destructive command:", UiTextStyle.Meta, wrap: true));
+        textStack.Children.Add(UiKit.Text(heading ?? Loc.Get("actionconfirm.heading"), UiTextStyle.Meta, wrap: true));
         var summaryText = UiKit.Text(summary, UiTextStyle.BodyStrong, wrap: true);
         summaryText.MaxLines = 4;
         summaryText.TextTrimming = TextTrimming.CharacterEllipsis;
@@ -188,7 +188,7 @@ public sealed class ActionConfirmWindow : Window
 
     private void StartCountdown()
     {
-        _countdownText.Text = $"Automatically cancels in {_remaining} seconds.";
+        _countdownText.Text = Loc.Format("actionconfirm.countdown", _remaining);
         var dispatcher = DispatcherQueue.GetForCurrentThread();
         if (dispatcher == null)
         {

@@ -15,6 +15,9 @@ public enum ModelProtocol
     /// <summary>Any OpenAI-compatible /chat/completions server (9Router,
     /// Ollama, LM Studio, vLLM, OpenRouter, OpenAI, DeepSeek, custom).</summary>
     OpenAICompatible,
+
+    /// <summary>Native Anthropic Messages API (/messages).</summary>
+    Anthropic,
 }
 
 /// <summary>
@@ -56,11 +59,13 @@ public static class ModelEndpoints
 {
     private static readonly HashSet<string> OpenAICompatibleVendors = new(StringComparer.OrdinalIgnoreCase)
     {
-        "openai", "openrouter", "deepseek", "vercel", "ollama", "lmstudio",
+        "openai", "openrouter", "deepseek", "vercel", "opencode", "ollama", "lmstudio",
         "vllm", "openai-compatible", "9router",
     };
 
-    /// <summary>Local/self-hosted servers never require a key (one may still be sent when saved).</summary>
+    /// <summary>Local/self-hosted servers never require a key (one may still be sent when saved).
+    /// OpenCode Zen is not keyless: its free tier is restricted to the OpenCode
+    /// app, so external clients need an OpenCode Go / paid API key.</summary>
     private static readonly HashSet<string> KeylessVendors = new(StringComparer.OrdinalIgnoreCase)
     {
         "ollama", "lmstudio", "vllm", "openai-compatible", "9router",
@@ -77,13 +82,18 @@ public static class ModelEndpoints
     public static string NormalizeBaseUrl(string? url)
     {
         var u = (url ?? "").Trim().TrimEnd('/');
-        foreach (var suffix in new[] { "/chat/completions", "/models", "/v1/models" })
+        foreach (var suffix in new[] { "/chat/completions", "/messages", "/models", "/v1/models" })
         {
             if (u.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
             {
                 u = u[..^suffix.Length].TrimEnd('/');
                 break;
             }
+        }
+        if (u.Equals("https://opencode.ai/zen/v1", StringComparison.OrdinalIgnoreCase) ||
+            u.Equals("https://opencode.ai/inference/v1", StringComparison.OrdinalIgnoreCase))
+        {
+            u = "https://opencode.ai/inference/openai/v1";
         }
         return u;
     }
@@ -94,7 +104,7 @@ public static class ModelEndpoints
     /// name (or null); <paramref name="env"/> reads an environment variable.
     /// Environment overrides (VOXCLICK_PROVIDER / VOXCLICK_MODEL /
     /// VOXCLICK_BASE_URL / VOXCLICK_API_KEY, plus the brain's
-    /// FREEFALL_&lt;VENDOR&gt;_BASE_URL convention) win over Settings so a
+    /// VOXCLICK_&lt;VENDOR&gt;_BASE_URL convention) win over Settings so a
     /// user can repoint without touching the UI. VOXCLICK_VISION_MODEL, the
     /// pre-existing override, still wins for the model name on Gemini.
     /// </summary>
@@ -126,7 +136,7 @@ public static class ModelEndpoints
             return "";
         }
 
-        var envVendorKey = "FREEFALL_" + vendor.ToUpperInvariant().Replace("-", "_") + "_BASE_URL";
+        var envVendorKey = "VOXCLICK_" + vendor.ToUpperInvariant().Replace("-", "_") + "_BASE_URL";
         var envBaseUrl = EnvOr("VOXCLICK_BASE_URL", envVendorKey);
         var baseUrl = NormalizeBaseUrl(
             envBaseUrl.Length > 0 ? envBaseUrl :
@@ -140,8 +150,11 @@ public static class ModelEndpoints
             var saved = secretFor(account);
             if (!string.IsNullOrWhiteSpace(saved)) apiKey = saved.Trim();
         }
-        if (string.IsNullOrWhiteSpace(apiKey) && !string.IsNullOrWhiteSpace(settingsApiKey))
+        if (string.IsNullOrWhiteSpace(apiKey) && vendor.Equals("gemini", StringComparison.OrdinalIgnoreCase) &&
+            !string.IsNullOrWhiteSpace(settingsApiKey))
         {
+            // Legacy `ApiKey` setting was Gemini-only; never send it to a
+            // different provider just because its own key is missing.
             apiKey = settingsApiKey.Trim();
         }
         // Brain-convention env key for this vendor (e.g. OPENAI_COMPATIBLE_API_KEY).
@@ -151,7 +164,9 @@ public static class ModelEndpoints
             if (!string.IsNullOrWhiteSpace(fromEnv)) apiKey = fromEnv.Trim();
         }
 
-        var protocol = IsOpenAICompatibleVendor(vendor) ? ModelProtocol.OpenAICompatible : ModelProtocol.Gemini;
+        var protocol = vendor.Equals("anthropic", StringComparison.OrdinalIgnoreCase)
+            ? ModelProtocol.Anthropic
+            : IsOpenAICompatibleVendor(vendor) ? ModelProtocol.OpenAICompatible : ModelProtocol.Gemini;
 
         string model;
         if (protocol == ModelProtocol.Gemini)
@@ -282,6 +297,69 @@ public static class ModelEndpoints
         return payload.ToJsonString();
     }
 
+    /// <summary>Translates a Gemini-shaped GUI payload into Anthropic Messages API JSON.</summary>
+    public static string ToAnthropicMessagesPayload(ModelEndpoint endpoint, string geminiPayloadJson)
+    {
+        var root = JsonNode.Parse(geminiPayloadJson) as JsonObject ?? new JsonObject();
+        var messages = new JsonArray();
+        if (root["contents"] is JsonArray contents)
+        {
+            foreach (var content in contents.OfType<JsonObject>())
+            {
+                var role = content["role"]?.GetValue<string>() == "assistant" ? "assistant" : "user";
+                var parts = content["parts"] as JsonArray;
+                var blocks = new JsonArray();
+                if (parts != null)
+                {
+                    foreach (var part in parts.OfType<JsonObject>())
+                    {
+                        var inline = part["inlineData"] as JsonObject;
+                        if (inline != null)
+                        {
+                            var mime = inline["mimeType"]?.GetValue<string>() ?? "image/jpeg";
+                            if (!mime.StartsWith("image/", StringComparison.OrdinalIgnoreCase)) continue;
+                            blocks.Add(new JsonObject
+                            {
+                                ["type"] = "image",
+                                ["source"] = new JsonObject
+                                {
+                                    ["type"] = "base64",
+                                    ["media_type"] = mime,
+                                    ["data"] = inline["data"]?.GetValue<string>() ?? "",
+                                },
+                            });
+                        }
+                        else
+                        {
+                            var text = part["text"]?.GetValue<string>();
+                            if (!string.IsNullOrEmpty(text))
+                            {
+                                blocks.Add(new JsonObject { ["type"] = "text", ["text"] = text });
+                            }
+                        }
+                    }
+                }
+                if (blocks.Count == 0)
+                {
+                    blocks.Add(new JsonObject { ["type"] = "text", ["text"] = "" });
+                }
+                messages.Add(new JsonObject { ["role"] = role, ["content"] = blocks });
+            }
+        }
+
+        var gen = root["generationConfig"] as JsonObject;
+        var payload = new JsonObject
+        {
+            ["model"] = endpoint.Model,
+            ["max_tokens"] = gen?["maxOutputTokens"]?.DeepClone() ?? JsonValue.Create(1024),
+            ["temperature"] = gen?["temperature"]?.DeepClone() ?? JsonValue.Create(0.1),
+            ["messages"] = messages,
+        };
+        var systemText = string.Join("\n", PartsText(root["systemInstruction"]?["parts"] as JsonArray));
+        if (systemText.Length > 0) payload["system"] = systemText;
+        return payload.ToJsonString();
+    }
+
     private static IEnumerable<string> PartsText(JsonArray? parts)
     {
         if (parts == null) yield break;
@@ -322,6 +400,29 @@ public static class ModelEndpoints
                 {
                     vision = caps.TryGetProperty("vision", out var v) && v.ValueKind == JsonValueKind.True;
                     audio = caps.TryGetProperty("audioInput", out var a) && a.ValueKind == JsonValueKind.True;
+                }
+                // OpenCode advertises modalities.input (e.g. "text", "image/png",
+                // "audio/wav") instead of the capabilities object.
+                if (item.TryGetProperty("modalities", out var modalities) &&
+                    modalities.ValueKind == JsonValueKind.Object &&
+                    modalities.TryGetProperty("input", out var inputs) &&
+                    inputs.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var input in inputs.EnumerateArray())
+                    {
+                        if (input.ValueKind != JsonValueKind.String) continue;
+                        var kind = input.GetString() ?? "";
+                        if (kind.Equals("image", StringComparison.OrdinalIgnoreCase) ||
+                            kind.StartsWith("image/", StringComparison.OrdinalIgnoreCase))
+                        {
+                            vision = true;
+                        }
+                        else if (kind.Equals("audio", StringComparison.OrdinalIgnoreCase) ||
+                                 kind.StartsWith("audio/", StringComparison.OrdinalIgnoreCase))
+                        {
+                            audio = true;
+                        }
+                    }
                 }
                 result.Add(new DiscoveredModel(id!.Trim(), vision, audio));
             }

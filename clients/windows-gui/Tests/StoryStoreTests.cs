@@ -4,9 +4,9 @@ using System.IO;
 using System.Linq;
 using FluentAssertions;
 using Xunit;
-using Freefall.Windows;
+using VoxClick.Windows;
 
-namespace Freefall.Windows.Tests;
+namespace VoxClick.Windows.Tests;
 
 public class StoryStoreTests : IDisposable
 {
@@ -15,7 +15,7 @@ public class StoryStoreTests : IDisposable
 
     public StoryStoreTests()
     {
-        _dir = Path.Combine(Path.GetTempPath(), "freefall-story-tests-" + Guid.NewGuid().ToString("N"));
+        _dir = Path.Combine(Path.GetTempPath(), "voxclick-story-tests-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(_dir);
         _path = Path.Combine(_dir, "story.json");
     }

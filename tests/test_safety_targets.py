@@ -11,8 +11,8 @@ from __future__ import annotations
 import asyncio
 import json
 
-from freefall.memory import MemoryStore
-from freefall.safety.targets import (
+from voxclick.memory import MemoryStore
+from voxclick.safety.targets import (
     authorize_send,
     check_text,
     known_targets,
@@ -75,14 +75,14 @@ def test_check_text_with_a_known_contact_is_not_blocked(tmp_path):
 
 # ------------------------------------------------------------ session send path
 def make_session(tmp_path):
-    from freefall.config import Config
-    from freefall.server.session import Session
+    from voxclick.config import Config
+    from voxclick.server.session import Session
 
     return Session(Config(data_dir=str(tmp_path)))
 
 
 def belt(sent):
-    from freefall.tools import ToolBelt, ToolSettings
+    from voxclick.tools import ToolBelt, ToolSettings
 
     return ToolBelt(
         ToolSettings(email_address="me@example.com", email_password="pw"),
@@ -91,7 +91,7 @@ def belt(sent):
 
 
 def test_a_scraped_recipient_is_refused_before_approval(tmp_path):
-    from freefall.tools import ToolRequest
+    from voxclick.tools import ToolRequest
 
     s = make_session(tmp_path)
     sent = []
@@ -123,7 +123,7 @@ def test_a_scraped_recipient_is_refused_before_approval(tmp_path):
 
 
 def test_a_typed_recipient_passes_even_if_not_a_contact(tmp_path):
-    from freefall.tools import ToolRequest
+    from voxclick.tools import ToolRequest
 
     s = make_session(tmp_path)
     sent = []
@@ -146,17 +146,17 @@ def test_a_typed_recipient_passes_even_if_not_a_contact(tmp_path):
 
 # ------------------------------------------------------------ planner mail worker
 def brain_with(sent, memory, approve, *, user_task):
-    from freefall.act.executor import Executor
-    from freefall.act.quartz import DryRunBackend
-    from freefall.brain import Brain, BrainConfig
-    from freefall.capture.ring import FrameRing
-    from freefall.clock import SessionClock
-    from freefall.decide.fake import FakeDecider
-    from freefall.providers.fake import FakeProvider
-    from freefall.safety.gate import SafetyGate
-    from freefall.safety.killswitch import KillSwitch
-    from freefall.tools import ToolBelt, ToolSettings
-    from freefall.types import DisplayGeometry, Frame
+    from voxclick.act.executor import Executor
+    from voxclick.act.quartz import DryRunBackend
+    from voxclick.brain import Brain, BrainConfig
+    from voxclick.capture.ring import FrameRing
+    from voxclick.clock import SessionClock
+    from voxclick.decide.fake import FakeDecider
+    from voxclick.providers.fake import FakeProvider
+    from voxclick.safety.gate import SafetyGate
+    from voxclick.safety.killswitch import KillSwitch
+    from voxclick.tools import ToolBelt, ToolSettings
+    from voxclick.types import DisplayGeometry, Frame
 
     clock = SessionClock()
     ring = FrameRing()

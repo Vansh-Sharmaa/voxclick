@@ -1,11 +1,11 @@
-"""Sprint 2: learned whole-sentence shortcuts (src/freefall/shortcuts.py)."""
+"""Sprint 2: learned whole-sentence shortcuts (src/voxclick/shortcuts.py)."""
 
 from __future__ import annotations
 
 import json
 
-from freefall.cli import main
-from freefall.shortcuts import ShortcutStore, normalize_sentence
+from voxclick.cli import main
+from voxclick.shortcuts import ShortcutStore, normalize_sentence
 
 
 def test_learns_template_from_sentence_shape_and_expands(tmp_path):

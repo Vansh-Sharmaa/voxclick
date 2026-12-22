@@ -2,7 +2,7 @@
 
 `snapshot()` must reflect the stores the brain already keeps and must never
 write to them — claiming, recurring or clearing reminders is not its job. The
-GUI's Today panel, `freefall today` and Session.call("today") print this data,
+GUI's Today panel, `voxclick today` and Session.call("today") print this data,
 so a regression here would silently show a wrong day.
 """
 
@@ -10,11 +10,11 @@ from __future__ import annotations
 
 import json
 
-from freefall.memory import MemoryStore
-from freefall.schedules import ScheduleStore
-from freefall.tasks.recovery import RunJournal
-from freefall.today import format_lines, snapshot
-from freefall.turns import Turn, TurnLog
+from voxclick.memory import MemoryStore
+from voxclick.schedules import ScheduleStore
+from voxclick.tasks.recovery import RunJournal
+from voxclick.today import format_lines, snapshot
+from voxclick.turns import Turn, TurnLog
 
 
 def _cfg(tmp_path):
@@ -116,7 +116,7 @@ def test_recent_turns_keep_only_finished_turns_newest_last(tmp_path):
 
 
 def test_the_cli_subcommand_prints_the_same_shape(tmp_path):
-    from freefall.cli import main
+    from voxclick.cli import main
 
     data = tmp_path / "data"
     memory = MemoryStore(data / "memory.db")
@@ -150,8 +150,8 @@ def _write_config(tmp_path) -> str:
 
 def test_quality_reads_the_real_suites_without_regrading(monkeypatch):
     from brain_host import as_brain_host
-    from freefall import evals
-    from freefall.quality import quality
+    from voxclick import evals
+    from voxclick.quality import quality
 
     monkeypatch.setattr(evals, "_pin_brain_host", lambda platform: as_brain_host(monkeypatch, platform))
 

@@ -53,12 +53,16 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="Freefall.Windows.csproj" />
+    <ProjectReference Include="VoxClick.Windows.csproj" />
   </ItemGroup>
 
   <ItemGroup>
     <!-- ProviderCatalog reads providers.json from the test output too. -->
-    <Content Include="..\..\src\freefall\providers.json" Link="providers.json">
+    <Content Include="..\..\src\voxclick\providers.json" Link="providers.json">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <!-- Loc.Use reads locale maps next to the test binary. -->
+    <Content Include="Assets\Loc\*.json" Link="Assets\Loc\%(Filename)%(Extension)">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
   </ItemGroup>

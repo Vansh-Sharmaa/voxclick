@@ -6,7 +6,7 @@ using System.Threading.Tasks;
 namespace VoxClick.Windows;
 
 /// <summary>
-/// The on-device speech models (<c>freefall speech-model</c>): status, download
+/// The on-device speech models (<c>voxclick speech-model</c>): status, download
 /// and removal. The models live on this PC and need no API key.
 /// </summary>
 public static class SpeechModels

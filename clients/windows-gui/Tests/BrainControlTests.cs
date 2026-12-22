@@ -2,7 +2,7 @@ using System.Text.Json;
 using FluentAssertions;
 using Xunit;
 
-namespace Freefall.Windows.Tests;
+namespace VoxClick.Windows.Tests;
 
 public class BrainControlTests
 {
@@ -19,7 +19,7 @@ public class BrainControlTests
     public void ControlFile_is_in_the_brain_data_folder_per_port()
     {
         var path = BrainControl.ControlFilePath(8765);
-        path.Should().EndWith(@"\.freefall\control-8765.json");
+        path.Should().EndWith(@"\.voxclick\control-8765.json");
     }
 
     [Fact]

@@ -19,8 +19,8 @@ use std::ptr;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use freefall_client_core::backend::Launcher;
-use freefall_client_core::launch::{AppEntry, AppIndex, EntryKind, LaunchResult, focus_candidates};
+use voxclick_client_core::backend::Launcher;
+use voxclick_client_core::launch::{AppEntry, AppIndex, EntryKind, LaunchResult, focus_candidates};
 use windows::Win32::Foundation::{ERROR_NO_MORE_ITEMS, ERROR_SUCCESS, PROPERTYKEY};
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, CLSCTX_LOCAL_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,

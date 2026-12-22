@@ -16,7 +16,7 @@
 //! Element lines always arrive in the form above.
 //!
 //! TODO(draw): drawing on screen (box, circle, arrow, step, label, card, pen,
-//! marker, erase, clear; `x-draw` in protocol/freefall-protocol.v1.json
+//! marker, erase, clear; `x-draw` in protocol/voxclick-protocol.v1.json
 //! and docs/draw.md) is not implemented on Windows and Linux yet. The `answer`
 //! card is the exception: the brain also sends it as an `ink.draw` event that
 //! the GUI overlay renders, and the command line is acknowledged here as a

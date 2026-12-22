@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 SCRIPT = Path("clients/windows/packaging/build-msi.ps1")
-GUI_PROJECT = Path("clients/windows-gui/Freefall.Windows.csproj")
+GUI_PROJECT = Path("clients/windows-gui/VoxClick.Windows.csproj")
 
 
 @pytest.mark.skipif(sys.platform != "win32" and not shutil.which("pwsh"), reason="needs PowerShell")
@@ -25,7 +25,7 @@ def test_msi_restores_rustflags(tmp_path, original, outcome):
         gui_dst = tmp_path / GUI_PROJECT
         gui_dst.parent.mkdir(parents=True)
         shutil.copyfile(gui_src, gui_dst)
-    client = tmp_path / "clients/target/release/freefall-windows.exe"
+    client = tmp_path / "clients/target/release/voxclick-windows.exe"
     client.parent.mkdir(parents=True)
     client.write_bytes(b"fixture")
     env = dict(os.environ, CARGO_OUTCOME=outcome)
@@ -41,8 +41,8 @@ def test_msi_restores_rustflags(tmp_path, original, outcome):
         $global:observed = $env:RUSTFLAGS
         if ($env:CARGO_OUTCOME -eq 'throw') { throw 'cannot start cargo' }
         $global:LASTEXITCODE = if ($env:CARGO_OUTCOME -eq 'failure') { 1 } else { 0 }
-        $exe = Join-Path (Get-Location) 'clients\target\release\freefall-windows.exe'
-        @{ reason = 'compiler-artifact'; target = @{ name = 'freefall-windows' }; executable = $exe } |
+        $exe = Join-Path (Get-Location) 'clients\target\release\voxclick-windows.exe'
+        @{ reason = 'compiler-artifact'; target = @{ name = 'voxclick-windows' }; executable = $exe } |
             ConvertTo-Json -Compress
     }
     function dotnet {
@@ -51,7 +51,7 @@ def test_msi_restores_rustflags(tmp_path, original, outcome):
             # Create the expected output files for the GUI build
             $guiOut = Join-Path (Get-Location) 'clients\windows-gui\bin\Release\net9.0-windows10.0.22621.0\win-x64'
             [IO.Directory]::CreateDirectory($guiOut) | Out-Null
-            'Freefall.exe', 'Freefall.dll', 'Freefall.pdb', 'Freefall.Windows.csproj.nuspec' | ForEach-Object {
+            'VoxClick.exe', 'VoxClick.dll', 'VoxClick.pdb', 'VoxClick.Windows.csproj.nuspec' | ForEach-Object {
                 [IO.File]::WriteAllText((Join-Path $guiOut $_), 'fixture')
             }
             $global:LASTEXITCODE = 0; return
@@ -64,7 +64,7 @@ def test_msi_restores_rustflags(tmp_path, original, outcome):
         & .\clients\windows\packaging\build-msi.ps1 -PythonUrl offline -PythonSha256 ('0' * 64)
     } catch {
         if ($_.Exception.Message -ne $expected[$env:CARGO_OUTCOME]) { throw }
-        if ($observed -notlike '*--remap-path-prefix=*=freefall*--remap-path-prefix=*=cargo*') {
+        if ($observed -notlike '*--remap-path-prefix=*=voxclick*--remap-path-prefix=*=cargo*') {
             throw 'missing remapping flags'
         }
         if ($before -cne $env:RUSTFLAGS) { throw 'RUSTFLAGS changed' }

@@ -1,5 +1,5 @@
 //! Client <-> brain wire contract, v1, shared by the Rust clients and the
-//! Rust brain. The source of truth is `protocol/freefall-protocol.v1.json`;
+//! Rust brain. The source of truth is `protocol/voxclick-protocol.v1.json`;
 //! `clients/core/tests/spec.rs` checks the client side of this file against
 //! it and `clients/protocol/tests/spec.rs` the brain side ([`brain`]).
 //!
@@ -40,6 +40,7 @@ pub mod ev {
     /// TODO(draw): drawing feedback (docs/draw.md); sent only by clients with
     /// the `draw` capability, which this client does not have yet.
     pub const DRAW_EVENT: &str = "draw.event";
+    pub const APPROVAL_SET: &str = "approval.set";
     // brain -> client
     pub const SESSION_CREATED: &str = "session.created";
     pub const LABEL_UPDATED: &str = "computer.label.updated";
@@ -62,7 +63,7 @@ pub mod ev {
     pub const RECOVERY_CARD: &str = "recovery.card";
 }
 
-pub const CLIENT_TO_BRAIN: [&str; 20] = [
+pub const CLIENT_TO_BRAIN: [&str; 21] = [
     ev::SESSION_CREATE,
     ev::INPUT_TEXT_APPEND,
     ev::INPUT_AUDIO_END,
@@ -83,6 +84,7 @@ pub const CLIENT_TO_BRAIN: [&str; 20] = [
     ev::ROUTINES_SET,
     ev::ANSWER_INSERT,
     ev::DRAW_EVENT,
+    ev::APPROVAL_SET,
 ];
 pub const BRAIN_TO_CLIENT: [&str; 17] = [
     ev::SESSION_CREATED,
@@ -150,14 +152,14 @@ impl Mode {
 /// (ctrl shortcuts on Windows and Linux, cmd on macOS).
 pub const PLATFORMS: [&str; 3] = ["macos", "windows", "linux"];
 
-/// The platform a client binary declares, from its name: "freefall-windows/…"
-/// is windows, "freefall-linux/…" linux. Other names (tests) declare none and
+/// The platform a client binary declares, from its name: "voxclick-windows/…"
+/// is windows, "voxclick-linux/…" linux. Other names (tests) declare none and
 /// the brain assumes macOS.
 pub fn platform_of(client_name: &str) -> Option<&'static str> {
     let base = client_name.split('/').next().unwrap_or_default();
     match base {
-        "freefall-windows" => Some("windows"),
-        "freefall-linux" => Some("linux"),
+        "voxclick-windows" => Some("windows"),
+        "voxclick-linux" => Some("linux"),
         _ => None,
     }
 }
@@ -233,6 +235,13 @@ pub struct FrameMeta {
     /// showing it, even when the frame arrives before the acknowledgement.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub captured: Option<f64>,
+    /// Stable identity of this observation; commands and approvals carry it
+    /// back so a plan can never act on a different frame than it saw.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub observation_id: Option<String>,
+    /// Monotonic counter of scene changes on the client.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scene_revision: Option<u32>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -388,6 +397,10 @@ pub struct WireCommand {
     pub target: Option<Target>,
     #[serde(default)]
     pub element: Option<ElementRef>,
+    #[serde(default)]
+    pub observation_id: Option<String>,
+    #[serde(default)]
+    pub scene_revision: Option<u32>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -397,6 +410,14 @@ pub struct Commands {
     pub frame_seq: Option<u32>,
 }
 
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
+pub struct TargetRect {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct ConfirmRequest {
     pub confirm_id: String,
@@ -404,6 +425,18 @@ pub struct ConfirmRequest {
     pub cmd_id: Option<String>,
     pub summary: String,
     pub countdown_s: f64,
+    /// The observation and scene revision the user is approving.
+    #[serde(default)]
+    pub observation_id: Option<String>,
+    #[serde(default)]
+    pub scene_revision: Option<u32>,
+    /// Exact target rect and label shown to the user.
+    #[serde(default)]
+    pub target: Option<Target>,
+    #[serde(default)]
+    pub target_rect: Option<TargetRect>,
+    #[serde(default)]
+    pub target_label: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -506,10 +539,10 @@ mod tests {
 
     #[test]
     fn platform_comes_from_the_client_binary() {
-        assert_eq!(platform_of("freefall-windows/0.1"), Some("windows"));
-        assert_eq!(platform_of("freefall-linux/0.1"), Some("linux"));
-        assert_eq!(platform_of("freefall-test/0.1"), None);
-        assert_eq!(platform_of("freefall-windows-evil/0.1"), None);
+        assert_eq!(platform_of("voxclick-windows/0.1"), Some("windows"));
+        assert_eq!(platform_of("voxclick-linux/0.1"), Some("linux"));
+        assert_eq!(platform_of("voxclick-test/0.1"), None);
+        assert_eq!(platform_of("voxclick-windows-evil/0.1"), None);
         assert!(PLATFORMS.contains(&"windows"));
     }
 

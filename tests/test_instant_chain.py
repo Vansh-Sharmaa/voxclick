@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import asyncio
 
-from freefall import instant
-from freefall.providers.local import LocalProvider
+from voxclick import instant
+from voxclick.providers.local import LocalProvider
 
 
 def test_split_on_and_each_clause_starts_with_a_verb():
@@ -118,8 +118,8 @@ def test_open_then_type_is_still_a_safe_chain():
 # S1-3: the session's own routing of a mixed sentence ----------------------
 
 def _session(tmp_path):
-    from freefall.config import Config
-    from freefall.server.session import Session
+    from voxclick.config import Config
+    from voxclick.server.session import Session
 
     return Session(Config(provider="fake", decider="fake", data_dir=str(tmp_path)))
 
@@ -170,7 +170,7 @@ def test_a_mixed_sentence_is_dropped_for_a_private_target_app(tmp_path):
 # S1-2: spoken numbers, calculator, reminders ------------------------------
 
 def test_spoken_numbers_convert_to_digits():
-    from freefall.brain import numbers
+    from voxclick.brain import numbers
 
     assert numbers.numbers_to_digits("thirty five") == "35"
     assert numbers.numbers_to_digits("one hundred and twenty") == "120"
@@ -180,7 +180,7 @@ def test_spoken_numbers_convert_to_digits():
 
 
 def test_spoken_arithmetic_is_parsed_safely():
-    from freefall.brain import numbers
+    from voxclick.brain import numbers
 
     assert numbers.parse_arithmetic("thirty five times forty four") == ("35*44", "1540")
     assert numbers.parse_arithmetic("30 plus 44") == ("30+44", "74")

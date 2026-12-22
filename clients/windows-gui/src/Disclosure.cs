@@ -17,6 +17,7 @@ public static class Disclosure
             "gemini-live" => "Google",
             "gemini-computer-use" => "Google",
             "openrouter" => "OpenRouter",
+            "opencode" or "opencode zen" or "opencode (free)" or "opencode-zen" or "zen" => "OpenCode Zen (opencode.ai)",
             "deepseek" => "DeepSeek",
             "vercel" => "Vercel",
             "ollama" => "Local (Ollama)",
@@ -120,8 +121,11 @@ public static class Disclosure
 
     public static string BaseUrl(string vendor, IDictionary<string, string> env, string? configText)
     {
-        var envKey = vendor.ToUpper() + "_BASE_URL";
-        if (env.TryGetValue(envKey, out var url)) return url;
+        var upper = vendor.ToUpper().Replace('-', '_');
+        foreach (var envKey in new[] { "VOXCLICK_" + upper + "_BASE_URL", upper + "_BASE_URL" })
+        {
+            if (env.TryGetValue(envKey, out var url) && !string.IsNullOrWhiteSpace(url)) return url;
+        }
         
         if (!string.IsNullOrEmpty(configText))
         {

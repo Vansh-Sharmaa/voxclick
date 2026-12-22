@@ -10,10 +10,10 @@ import asyncio
 
 import pytest
 
-from freefall import instant
-from freefall.commands import Command, Rejected, parse_line, quote
-from freefall.safety.gate import SafetyGate
-from freefall.types import Frame
+from voxclick import instant
+from voxclick.commands import Command, Rejected, parse_line, quote
+from voxclick.safety.gate import SafetyGate
+from voxclick.types import Frame
 from brain_host import as_brain_host
 
 

@@ -1,4 +1,4 @@
-namespace Freefall.Windows.UI;
+namespace VoxClick.Windows.UI;
 
 /// <summary>Theme-independent spacing, radius, type and motion tokens.</summary>
 public static class UiTokens

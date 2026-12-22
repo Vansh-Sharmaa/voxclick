@@ -6,7 +6,7 @@ import json
 import httpx
 import pytest
 
-from freefall.tools import (
+from voxclick.tools import (
     ToolBelt,
     ToolRequest,
     ToolSettings,

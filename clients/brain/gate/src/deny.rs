@@ -1,7 +1,7 @@
 //! Hard deny rules on typed text: dangerous shell text (all platforms) and
 //! Windows shell commands (a Windows client). Port of
 //! `normalize_for_deny`, `DENY_TEXT` and `WINDOWS_DENY_TEXT` in
-//! `freefall/safety/gate.py`.
+//! `voxclick/safety/gate.py`.
 //!
 //! The patterns are Python's own (`pyclass.rs`), translated by `pattern.rs`
 //! and run on fancy-regex, which backtracks like Python's `re`. fancy-regex

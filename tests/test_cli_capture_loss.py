@@ -7,14 +7,14 @@ from types import SimpleNamespace
 import pytest
 from PIL import Image
 
-from freefall import cli, providers
-from freefall.act import backend
-from freefall.act.quartz import DryRunBackend
-from freefall.capture import backends, displays
-from freefall.config import Config
-from freefall.providers.fake import FakeProvider
-from freefall.telemetry import read_run
-from freefall.types import DisplayGeometry
+from voxclick import cli, providers
+from voxclick.act import backend
+from voxclick.act.quartz import DryRunBackend
+from voxclick.capture import backends, displays
+from voxclick.config import Config
+from voxclick.providers.fake import FakeProvider
+from voxclick.telemetry import read_run
+from voxclick.types import DisplayGeometry
 
 
 @pytest.mark.parametrize("when", ["startup", "between turns", "during turn"])

@@ -1,7 +1,7 @@
 <Project>
   <!-- The test project sits beside the app project, so without this the two
        share obj/project.assets.json and each restore overwrites the other's. -->
-  <PropertyGroup Condition="'$(MSBuildProjectName)' == 'Freefall.Windows.Tests'">
+  <PropertyGroup Condition="'$(MSBuildProjectName)' == 'VoxClick.Windows.Tests'">
     <BaseIntermediateOutputPath>obj\Tests\</BaseIntermediateOutputPath>
     <BaseOutputPath>bin\Tests\</BaseOutputPath>
   </PropertyGroup>

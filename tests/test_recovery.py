@@ -4,18 +4,18 @@ from __future__ import annotations
 
 import asyncio
 
-from freefall.act.ax import AXElement
-from freefall.act.executor import Executor
-from freefall.act.quartz import DryRunBackend
-from freefall.brain import Brain, BrainConfig
-from freefall.capture.ring import FrameRing
-from freefall.clock import SessionClock
-from freefall.decide.fake import FakeDecider
-from freefall.providers.fake import FakeProvider
-from freefall.safety.gate import SafetyGate
-from freefall.safety.killswitch import KillSwitch
-from freefall.tasks.recovery import DONE, FAILED, STARTED, RunJournal
-from freefall.types import DisplayGeometry, Frame
+from voxclick.act.ax import AXElement
+from voxclick.act.executor import Executor
+from voxclick.act.quartz import DryRunBackend
+from voxclick.brain import Brain, BrainConfig
+from voxclick.capture.ring import FrameRing
+from voxclick.clock import SessionClock
+from voxclick.decide.fake import FakeDecider
+from voxclick.providers.fake import FakeProvider
+from voxclick.safety.gate import SafetyGate
+from voxclick.safety.killswitch import KillSwitch
+from voxclick.tasks.recovery import DONE, FAILED, STARTED, RunJournal
+from voxclick.types import DisplayGeometry, Frame
 
 DISPLAY = DisplayGeometry(1, 0, 0, 1512, 982, 2.0)
 
@@ -112,7 +112,7 @@ def test_brain_journals_plan_steps(tmp_path):
 
 
 def test_claim_recovery_resumes_safe_once_and_marks_side_effects_abandoned(tmp_path):
-    from freefall.tasks.recovery import ABANDONED
+    from voxclick.tasks.recovery import ABANDONED
 
     journal = RunJournal(tmp_path / "recovery.jsonl")
     journal.start("r1", "a", "inspect", "inspect 1 2 3 4")
@@ -145,9 +145,9 @@ def test_session_boot_surfaces_recovery_card_and_resumes_safe_once(tmp_path):
     import json
     from collections import deque
 
-    from freefall.config import Config
-    from freefall.server.session import Session
-    from freefall.types import Frame
+    from voxclick.config import Config
+    from voxclick.server.session import Session
+    from voxclick.types import Frame
 
     journal = RunJournal(tmp_path / "runs" / "recovery.jsonl")
     journal.start("r1", "a", "inspect", "inspect 10 10 20 20")

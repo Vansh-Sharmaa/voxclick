@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
@@ -34,7 +35,7 @@ public sealed partial class OnboardingWindow : Window
 
     private void InitializeComponent()
     {
-        Title = "Welcome to VoxClick";
+        Title = Loc.Get("onboarding.title");
         _stepDots.Clear();
         _stepLines.Clear();
         _stepNumbers.Clear();
@@ -99,14 +100,14 @@ public sealed partial class OnboardingWindow : Window
         root.Children.Add(_frame);
 
         // Footer navigation: Back on the left, step count in the middle, Continue on the right.
-        _backButton = UiKit.SecondaryButton("Back", () => GoBack());
+        _backButton = UiKit.SecondaryButton(Loc.Get("common.back"), () => GoBack());
         _backButton.IsEnabled = false;
 
         _stepLabel = UiKit.Text(Loc.Get("onboarding.welcome"), UiTextStyle.Caption);
         _stepLabel.HorizontalAlignment = HorizontalAlignment.Center;
         _stepLabel.VerticalAlignment = VerticalAlignment.Center;
 
-        _nextButton = UiKit.PrimaryButton("Continue", () => GoNext());
+        _nextButton = UiKit.PrimaryButton(Loc.Get("common.continue"), () => GoNext());
 
         var navGrid = new Grid
         {
@@ -147,7 +148,7 @@ public sealed partial class OnboardingWindow : Window
     {
         UiKit.ConfigureWindow(
             this,
-            "Welcome to VoxClick",
+            Loc.Get("onboarding.title"),
             WindowWidthDip,
             WindowHeightDip,
             resizable: false,
@@ -204,8 +205,8 @@ public sealed partial class OnboardingWindow : Window
     private void NavigateToStep(int step)
     {
         _backButton.IsEnabled = step > 0;
-        _stepLabel.Text = $"Step {step + 1} of {_steps.Length}";
-        SetNextLabel(step == _steps.Length - 1 ? "Finish" : "Continue");
+        _stepLabel.Text = Loc.Format("onboarding.step", step + 1, _steps.Length);
+        SetNextLabel(Loc.Get(step == _steps.Length - 1 ? "common.finish" : "common.continue"));
 
         Page page = step switch
         {
@@ -341,12 +342,12 @@ internal static class OnboardingUi
         return new Border { Child = grid };
     }
 
-    public static ToggleSwitch Toggle(bool isOn, string onContent = "On", string offContent = "Off")
+    public static ToggleSwitch Toggle(bool isOn, string? onContent = null, string? offContent = null)
     {
         return new ToggleSwitch
         {
-            OnContent = onContent,
-            OffContent = offContent,
+            OnContent = onContent ?? Loc.Get("common.on"),
+            OffContent = offContent ?? Loc.Get("common.off"),
             IsOn = isOn,
             Foreground = UiKit.Brush("AppTextPrimaryBrush"),
         };
@@ -379,20 +380,20 @@ public sealed partial class WelcomeStepPage : Page
     {
         var headline = new StackPanel { Spacing = 10 };
         headline.Children.Add(UiKit.IconBadge(AppIconKind.Mark, 56, accent: true, radius: 16));
-        headline.Children.Add(UiKit.Text("Welcome to VoxClick", UiTextStyle.Title));
+        headline.Children.Add(UiKit.Text(Loc.Get("onboarding.welcomeHeadline"), UiTextStyle.Title));
         headline.Children.Add(UiKit.Text(
-            "The open-source voice and screen agent that works with any model. Talk, it clicks.",
+            Loc.Get("onboarding.welcomeSubtitle"),
             UiTextStyle.Secondary,
             wrap: true));
 
         var bullets = new StackPanel { Spacing = 10 };
-        bullets.Children.Add(OnboardingUi.BulletRow("Streams your screen and voice to any AI model", AppIconKind.Screen));
-        bullets.Children.Add(OnboardingUi.BulletRow("Acts while you're still speaking", AppIconKind.Waveform));
-        bullets.Children.Add(OnboardingUi.BulletRow("Works with OpenAI, Anthropic, Gemini, OpenRouter, local models", AppIconKind.Sliders));
-        bullets.Children.Add(OnboardingUi.BulletRow("Runs in background while you keep working", AppIconKind.Monitor));
-        bullets.Children.Add(OnboardingUi.BulletRow("Esc twice stops everything instantly", AppIconKind.Stop));
+        bullets.Children.Add(OnboardingUi.BulletRow(Loc.Get("onboarding.bulletStream"), AppIconKind.Screen));
+        bullets.Children.Add(OnboardingUi.BulletRow(Loc.Get("onboarding.bulletActs"), AppIconKind.Waveform));
+        bullets.Children.Add(OnboardingUi.BulletRow(Loc.Get("onboarding.bulletModels"), AppIconKind.Sliders));
+        bullets.Children.Add(OnboardingUi.BulletRow(Loc.Get("onboarding.bulletBackground"), AppIconKind.Monitor));
+        bullets.Children.Add(OnboardingUi.BulletRow(Loc.Get("onboarding.bulletStop"), AppIconKind.Stop));
 
-        var card = OnboardingUi.Card("What VoxClick does", bullets);
+        var card = OnboardingUi.Card(Loc.Get("onboarding.whatDoes"), bullets);
 
         Content = OnboardingUi.Page(headline, card);
     }
@@ -410,9 +411,9 @@ public sealed partial class PermissionsStepPage : Page
         var rows = new StackPanel { Spacing = 12 };
         var permissions = new[]
         {
-            ("Screen Capture", "See your screen to understand what's happening", AppIconKind.Screen),
-            ("Microphone", "Hear your voice commands (hold Ctrl+Space)", AppIconKind.Mic),
-            ("Input Injection", "Click, type, and press keys for you", AppIconKind.Keyboard),
+            (Loc.Get("onboarding.permScreen"), Loc.Get("onboarding.permScreenDesc"), AppIconKind.Screen),
+            (Loc.Get("onboarding.permMic"), Loc.Get("onboarding.permMicDesc"), AppIconKind.Mic),
+            (Loc.Get("onboarding.permInput"), Loc.Get("onboarding.permInputDesc"), AppIconKind.Keyboard),
         };
 
         foreach (var (name, desc, icon) in permissions)
@@ -431,10 +432,10 @@ public sealed partial class PermissionsStepPage : Page
             rows.Children.Add(row);
         }
 
-        var note = OnboardingUi.BulletRow("On Windows, these work automatically. No system prompts needed.", AppIconKind.Check);
+        var note = OnboardingUi.BulletRow(Loc.Get("onboarding.permissionsNote"), AppIconKind.Check);
 
         Content = OnboardingUi.Page(
-            OnboardingUi.Header("Permissions", "VoxClick needs these permissions to work:"),
+            OnboardingUi.Header(Loc.Get("onboarding.permissions"), Loc.Get("onboarding.permissionsSubtitle")),
             OnboardingUi.Card(null, rows),
             note);
     }
@@ -458,7 +459,9 @@ public sealed partial class ModelsStepPage : Page
         _keyHint = UiKit.Text("", UiTextStyle.Caption, wrap: true);
 
         _providerCombo = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
-        foreach (var provider in new[] { "OpenRouter", "OpenAI", "Anthropic", "Gemini", "DeepSeek", "Vercel", "Ollama", "LM Studio", "vLLM", "9Router", "OpenAI-compatible (custom)", "ChatGPT", "Demo" })
+        var providerNames = BrainLaunch.PlannerProviderNames.ToArray();
+        if (providerNames.Length == 0) providerNames = new[] { "OpenRouter" };
+        foreach (var provider in providerNames)
         {
             _providerCombo.Items.Add(provider);
         }
@@ -472,36 +475,41 @@ public sealed partial class ModelsStepPage : Page
         };
         UiKit.StyleSelect(_modelCombo);
 
-        _keyBox = UiKit.TextInput("Paste your API key here (saved securely)");
+        _keyBox = UiKit.TextInput(Loc.Get("onboarding.apiKeyPlaceholder"));
 
         var providerCard = OnboardingUi.Card(
             null,
-            UiKit.Field("Provider", _providerCombo),
-            UiKit.Field("Model", _modelCombo),
-            UiKit.Field("API Key", _keyBox),
+            UiKit.Field(Loc.Get("onboarding.fieldProvider"), _providerCombo),
+            UiKit.Field(Loc.Get("onboarding.fieldModel"), _modelCombo),
+            UiKit.Field(Loc.Get("onboarding.fieldApiKey"), _keyBox),
             _keyHint);
 
-        var demoButton = UiKit.SecondaryButton("Use Demo Model (no key, offline)", () => UseDemo(), AppIconKind.Play);
+        var openCodeButton = UiKit.PrimaryButton(Loc.Get("onboarding.useOpenCode"), () => UseOpenCodeFree(), AppIconKind.Check);
+        openCodeButton.HorizontalAlignment = HorizontalAlignment.Stretch;
+        openCodeButton.HorizontalContentAlignment = HorizontalAlignment.Left;
+
+        var demoButton = UiKit.SecondaryButton(Loc.Get("onboarding.useDemo"), () => UseDemo(), AppIconKind.Play);
         demoButton.HorizontalAlignment = HorizontalAlignment.Stretch;
         demoButton.HorizontalContentAlignment = HorizontalAlignment.Left;
 
-        var chatGptButton = UiKit.SecondaryButton("Use ChatGPT Plan (install Codex CLI)", () => UseChatGPT(), AppIconKind.Command);
+        var chatGptButton = UiKit.SecondaryButton(Loc.Get("onboarding.useChatGpt"), () => UseChatGPT(), AppIconKind.Command);
         chatGptButton.HorizontalAlignment = HorizontalAlignment.Stretch;
         chatGptButton.HorizontalContentAlignment = HorizontalAlignment.Left;
 
-        var localButton = UiKit.SecondaryButton("Use Local Model (Ollama/LM Studio)", () => UseLocal(), AppIconKind.Monitor);
+        var localButton = UiKit.SecondaryButton(Loc.Get("onboarding.useLocal"), () => UseLocal(), AppIconKind.Monitor);
         localButton.HorizontalAlignment = HorizontalAlignment.Stretch;
         localButton.HorizontalContentAlignment = HorizontalAlignment.Left;
 
         var quickButtons = new StackPanel { Spacing = 8 };
+        quickButtons.Children.Add(openCodeButton);
         quickButtons.Children.Add(demoButton);
         quickButtons.Children.Add(chatGptButton);
         quickButtons.Children.Add(localButton);
 
         Content = OnboardingUi.Page(
-            OnboardingUi.Header("Pick a Model", "Choose your AI provider and model. One OpenRouter key gives you most models."),
+            OnboardingUi.Header(Loc.Get("onboarding.modelsTitle"), Loc.Get("onboarding.modelsSubtitle")),
             providerCard,
-            OnboardingUi.Card("No API key? Try these:", quickButtons));
+            OnboardingUi.Card(Loc.Get("onboarding.noKeyTry"), quickButtons));
     }
 
     private void ProviderCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -523,23 +531,15 @@ public sealed partial class ModelsStepPage : Page
 
     private string[] GetModelsForProvider(string provider)
     {
+        var models = BrainLaunch.ModelSuggestionsForProvider(provider).ToArray();
+        if (models.Length > 0) return models;
         return provider switch
         {
-            "OpenRouter" => new[] { "anthropic/claude-haiku-5.5", "anthropic/claude-opus-5.5", "openai/gpt-6-luna", "google/gemini-3.1-flash-lite", "meta-llama/llama-3.1-405b" },
-            "OpenAI" => new[] { "gpt-6-luna", "gpt-5-turbo", "gpt-5", "o1-pro" },
-            "Anthropic" => new[] { "claude-haiku-5.5", "claude-opus-5.5", "claude-sonnet-5.5" },
-            "Gemini" => new[] { "gemini-3.1-flash-lite", "gemini-3.1-pro", "gemini-3.1-ultra" },
-            "DeepSeek" => new[] { "deepseek-flash", "deepseek-chat", "deepseek-coder" },
-            "Vercel" => new[] { "vercel/llama-3.1-70b", "vercel/llama-3.1-405b" },
-            "Ollama" => new[] { "llama3.1", "llama3.1:70b", "nemotron3.5" },
-            "LM Studio" => new[] { "local-model" },
-            "vLLM" => new[] { "local-model" },
+            "Demo" => new[] { "demo" },
+            "Local only" or "Local only (no key, no network)" => new[] { "local" },
             // Router/custom endpoints advertise their own ids: the model
             // box is editable, and Settings > Connection can discover them.
-            "9Router" or "OpenAI-compatible (custom)" => Array.Empty<string>(),
-            "ChatGPT" => new[] { "chatgpt" },
-            "Demo" => new[] { "demo" },
-            _ => Array.Empty<string>()
+            _ => Array.Empty<string>(),
         };
     }
 
@@ -551,11 +551,18 @@ public sealed partial class ModelsStepPage : Page
         var providerInfo = BrainLaunch.ProviderForName(state.Provider);
         if (providerInfo?.KeyAccount != null)
         {
-            _keyHint.Text = $"This model needs a {providerInfo.KeyAccount}. Paste it above or save it in Windows Credential Manager.";
+            if (providerInfo.Name == "OpenCode Zen")
+            {
+                _keyHint.Text = "OpenCode Zen needs an OPENCODE_API_KEY for external clients; its free models only work inside the OpenCode app. Get a Go/paid key at opencode.ai, then paste it above.";
+            }
+            else
+            {
+                _keyHint.Text = Loc.Format("onboarding.keyNeeded", providerInfo.KeyAccount);
+            }
         }
         else
         {
-            _keyHint.Text = $"{providerInfo?.Name ?? "This provider"} needs no API key.";
+            _keyHint.Text = Loc.Format("onboarding.keyNotNeeded", providerInfo?.Name ?? Loc.Get("onboarding.thisProvider"));
         }
     }
 
@@ -564,10 +571,13 @@ public sealed partial class ModelsStepPage : Page
         var state = App.Current.GetService<AppState>();
         if (state != null)
         {
-            state.Provider = "Demo";
-            state.Model = "demo";
-            _providerCombo.SelectedItem = "Demo";
-            _modelCombo.SelectedItem = "demo";
+            var name = BrainLaunch.CanonicalProviderName("demo");
+            var model = BrainLaunch.DefaultModelForProvider(name);
+            state.Provider = name;
+            state.Model = model;
+            _providerCombo.SelectedItem = name;
+            _modelCombo.ItemsSource = GetModelsForProvider(name);
+            _modelCombo.SelectedItem = model;
             _keyBox.Text = "";
             UpdateKeyHint();
         }
@@ -578,10 +588,13 @@ public sealed partial class ModelsStepPage : Page
         var state = App.Current.GetService<AppState>();
         if (state != null)
         {
-            state.Provider = "ChatGPT";
-            state.Model = "chatgpt";
-            _providerCombo.SelectedItem = "ChatGPT";
-            _modelCombo.SelectedItem = "chatgpt";
+            var name = BrainLaunch.CanonicalProviderName("chatgpt");
+            var model = BrainLaunch.DefaultModelForProvider(name);
+            state.Provider = name;
+            state.Model = model;
+            _providerCombo.SelectedItem = name;
+            _modelCombo.ItemsSource = GetModelsForProvider(name);
+            _modelCombo.SelectedItem = model;
             _keyBox.Text = "";
             UpdateKeyHint();
         }
@@ -592,10 +605,30 @@ public sealed partial class ModelsStepPage : Page
         var state = App.Current.GetService<AppState>();
         if (state != null)
         {
-            state.Provider = "Ollama";
-            state.Model = "llama3.1";
-            _providerCombo.SelectedItem = "Ollama";
-            _modelCombo.SelectedItem = "llama3.1";
+            var name = BrainLaunch.CanonicalProviderName("ollama");
+            var model = BrainLaunch.DefaultModelForProvider(name);
+            state.Provider = name;
+            state.Model = model;
+            _providerCombo.SelectedItem = name;
+            _modelCombo.ItemsSource = GetModelsForProvider(name);
+            _modelCombo.SelectedItem = model;
+            _keyBox.Text = "";
+            UpdateKeyHint();
+        }
+    }
+
+    private void UseOpenCodeFree()
+    {
+        var state = App.Current.GetService<AppState>();
+        if (state != null)
+        {
+            var name = BrainLaunch.CanonicalProviderName("opencode");
+            var model = BrainLaunch.DefaultModelForProvider(name);
+            state.Provider = name;
+            state.Model = model;
+            _providerCombo.SelectedItem = name;
+            _modelCombo.ItemsSource = GetModelsForProvider(name);
+            _modelCombo.SelectedItem = model;
             _keyBox.Text = "";
             UpdateKeyHint();
         }
@@ -611,7 +644,7 @@ public sealed partial class VoiceStepPage : Page
 
     private void InitializeComponent()
     {
-        var localToggle = OnboardingUi.Toggle(false, "Local (Whisper)", "Cloud");
+        var localToggle = OnboardingUi.Toggle(false, Loc.Get("onboarding.voiceLocal"), Loc.Get("onboarding.voiceCloud"));
         localToggle.SetBinding(ToggleSwitch.IsOnProperty, new Microsoft.UI.Xaml.Data.Binding
         {
             Source = App.Current.GetService<AppState>(),
@@ -644,15 +677,15 @@ public sealed partial class VoiceStepPage : Page
         var card = OnboardingUi.Card(
             null,
             OnboardingUi.ToggleBlock(
-                "Voice stays on this PC",
-                "When on, speech-to-text runs locally. No audio leaves this computer.",
+                Loc.Get("onboarding.voicePrivate"),
+                Loc.Get("onboarding.voicePrivateDesc"),
                 localToggle),
-            UiKit.Field("Language", languageCombo),
+            UiKit.Field(Loc.Get("onboarding.language"), languageCombo),
             SettingsUi.Divider(),
-            SettingsUi.Row("Speak replies aloud", null, speakToggle, AppIconKind.Speaker));
+            SettingsUi.Row(Loc.Get("onboarding.speakReplies"), null, speakToggle, AppIconKind.Speaker));
 
         Content = OnboardingUi.Page(
-            OnboardingUi.Header("Voice Settings", "Configure how VoxClick hears and speaks."),
+            OnboardingUi.Header(Loc.Get("onboarding.voiceTitle"), Loc.Get("onboarding.voiceSubtitle")),
             card);
     }
 }
@@ -671,17 +704,17 @@ public sealed partial class ShortcutsStepPage : Page
         var state = App.Current.GetService<AppState>();
 
         var rows = new StackPanel { Spacing = 12 };
-        rows.Children.Add(CreateShortcutRow("Talk (hold)", "Talk", state?.Companion.Talk.Display ?? "Ctrl+Space"));
+        rows.Children.Add(CreateShortcutRow(Loc.Get("onboarding.talkHold"), "Talk", state?.Companion.Talk.Display ?? "Ctrl+Space"));
         rows.Children.Add(SettingsUi.Divider());
-        rows.Children.Add(CreateShortcutRow("Open command box", "Open", state?.Companion.Open?.Display ?? "None"));
+        rows.Children.Add(CreateShortcutRow(Loc.Get("onboarding.openBox"), "Open", state?.Companion.Open?.Display ?? Loc.Get("common.none")));
         rows.Children.Add(SettingsUi.Divider());
-        rows.Children.Add(CreateShortcutRow("Extra stop key", "Stop", state?.Companion.Stop?.Display ?? "None"));
+        rows.Children.Add(CreateShortcutRow(Loc.Get("onboarding.stopKey"), "Stop", state?.Companion.Stop?.Display ?? Loc.Get("common.none")));
 
         Content = OnboardingUi.Page(
-            OnboardingUi.Header("Shortcuts", "Customize your global hotkeys."),
+            OnboardingUi.Header(Loc.Get("onboarding.shortcuts"), Loc.Get("onboarding.shortcutsSubtitle")),
             OnboardingUi.Card(null, rows),
             UiKit.Text(
-                "Hold the Talk shortcut to speak. Tap Open to show the command box. Esc twice always stops everything.",
+                Loc.Get("onboarding.shortcutsNote"),
                 UiTextStyle.Secondary,
                 wrap: true));
     }
@@ -721,7 +754,7 @@ public sealed partial class ShortcutsStepPage : Page
         Grid.SetColumn(valueBox, 1);
         grid.Children.Add(valueBox);
 
-        var changeButton = SettingsUi.SmallButton("Change");
+        var changeButton = SettingsUi.SmallButton(Loc.Get("common.change"));
         changeButton.Click += (s, e) => OpenPicker(propertyName, label);
         Grid.SetColumn(changeButton, 2);
         grid.Children.Add(changeButton);
@@ -741,8 +774,8 @@ public sealed partial class ShortcutsStepPage : Page
         var state = App.Current.GetService<AppState>();
         if (state == null) return;
         if (_valueTexts.TryGetValue("Talk", out var talk)) talk.Text = state.Companion.Talk.Display;
-        if (_valueTexts.TryGetValue("Open", out var open)) open.Text = state.Companion.Open?.Display ?? "None";
-        if (_valueTexts.TryGetValue("Stop", out var stop)) stop.Text = state.Companion.Stop?.Display ?? "None";
+        if (_valueTexts.TryGetValue("Open", out var open)) open.Text = state.Companion.Open?.Display ?? Loc.Get("common.none");
+        if (_valueTexts.TryGetValue("Stop", out var stop)) stop.Text = state.Companion.Stop?.Display ?? Loc.Get("common.none");
     }
 }
 
@@ -781,16 +814,16 @@ public sealed partial class DisclosureStepPage : Page
         }
 
         var body = new StackPanel { Spacing = 12 };
-        body.Children.Add(UiKit.Text("While VoxClick runs, it streams your screen, voice, and app text to:", UiTextStyle.Body, wrap: true));
+        body.Children.Add(UiKit.Text(Loc.Get("onboarding.disclosureBody"), UiTextStyle.Body, wrap: true));
         body.Children.Add(recipientsPanel);
-        body.Children.Add(UiKit.Text("You can change this in Settings > Privacy.", UiTextStyle.Caption, wrap: true));
+        body.Children.Add(UiKit.Text(Loc.Get("onboarding.disclosureChange"), UiTextStyle.Caption, wrap: true));
 
-        var acceptButton = UiKit.PrimaryButton("I understand and accept", () => AcceptDisclosure());
+        var acceptButton = UiKit.PrimaryButton(Loc.Get("onboarding.disclosureAccept"), () => AcceptDisclosure());
         acceptButton.HorizontalAlignment = HorizontalAlignment.Stretch;
         acceptButton.HorizontalContentAlignment = HorizontalAlignment.Center;
 
         Content = OnboardingUi.Page(
-            OnboardingUi.Header("Data Sharing", "Review what VoxClick sends and to whom."),
+            OnboardingUi.Header(Loc.Get("onboarding.disclosureTitle"), Loc.Get("onboarding.disclosureSubtitle")),
             OnboardingUi.Card(null, body),
             acceptButton);
     }
@@ -815,18 +848,18 @@ public sealed partial class DoneStepPage : Page
         var badge = UiKit.IconBadge(AppIconKind.Check, 64, accent: true, radius: 32);
         badge.HorizontalAlignment = HorizontalAlignment.Center;
         header.Children.Add(badge);
-        var title = UiKit.Text("You're All Set!", UiTextStyle.Title, wrap: true);
+        var title = UiKit.Text(Loc.Get("onboarding.doneTitle"), UiTextStyle.Title, wrap: true);
         title.TextAlignment = TextAlignment.Center;
         header.Children.Add(title);
         var subtitle = UiKit.Text(
-            "VoxClick is ready. Click the tray icon or press Ctrl+Shift+Space to open the command box. Hold Ctrl+Space to talk.",
+            Loc.Get("onboarding.doneBody"),
             UiTextStyle.Secondary,
             wrap: true);
         subtitle.TextAlignment = TextAlignment.Center;
         header.Children.Add(subtitle);
 
         var examples = new StackPanel { Spacing = 8 };
-        examples.Children.Add(UiKit.Text("Try saying:", UiTextStyle.BodyStrong));
+        examples.Children.Add(UiKit.Text(Loc.Get("onboarding.trySaying"), UiTextStyle.BodyStrong));
         foreach (var phrase in new[] { "\"Open Notepad\"", "\"Type hello world\"", "\"Scroll down\"", "\"Click the search box\"" })
         {
             examples.Children.Add(UiKit.Text(phrase, UiTextStyle.Mono));

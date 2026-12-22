@@ -14,7 +14,7 @@ public sealed record PhoneCommandResult(bool Ok, string Status, string Detail, s
 /// LAN bridge that forwards phone-targeted voice commands
 /// (e.g. "open Zomato on my phone") to the paired Android companion app.
 ///
-/// The brain's phone hub (src/freefall/server/phone.py) owns the token and the
+/// The brain's phone hub (src/voxclick/server/phone.py) owns the token and the
 /// command queue; the app only queues the command and asks for its outcome, so
 /// the hub's HTTP routes are GET with query parameters. A command is queued
 /// with the user's text as given; the hub decides what is sensitive (a share,

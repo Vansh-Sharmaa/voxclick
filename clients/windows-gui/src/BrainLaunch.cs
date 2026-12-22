@@ -58,6 +58,26 @@ public static class BrainLaunch
     public static IReadOnlyList<string> ModelSuggestionsForProvider(string name) =>
         ProviderCatalog.Find(name)?.ModelSuggestions ?? Array.Empty<string>();
 
+    /// <summary>Display name from the catalog (keeps old saved names working as aliases).</summary>
+    public static string CanonicalProviderName(string? name) =>
+        ProviderCatalog.Find(name)?.Name ?? (name ?? string.Empty).Trim();
+
+    private static readonly HashSet<string> NonPlannerProviderIds = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "gemini-live", "gemini-computer-use", "whisper-local", "deepgram", "typesafe", "dashscope", "dexter",
+    };
+
+    /// <summary>
+    /// Providers the GUI offers for the vision/planner model, in catalog
+    /// order. Built from the shared providers.json so the Connection, Models
+    /// and Onboarding screens never drift from the brain.
+    /// </summary>
+    public static IReadOnlyList<string> PlannerProviderNames =>
+        ProviderCatalog.Current.Providers
+            .Where(e => e.Id.Length > 0 && !NonPlannerProviderIds.Contains(e.Id))
+            .Select(e => e.Name)
+            .ToArray();
+
     /// <summary>
     /// The "vendor:model" line the brain is started with. The app shows names
     /// ("LM Studio", "Google Gemini"); the brain knows vendors, so the name is

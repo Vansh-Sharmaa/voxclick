@@ -14,7 +14,7 @@ import json
 
 import pytest
 
-from freefall.server.phone import PhoneHub, is_sensitive, lan_ip, pair_url
+from voxclick.server.phone import PhoneHub, is_sensitive, lan_ip, pair_url
 
 
 def hub(tmp_path, **kwargs):
@@ -134,18 +134,18 @@ def test_a_lan_port_is_what_the_phone_pairs_to(tmp_path):
 
 
 def test_phone_token_and_port_cannot_be_set_by_a_working_folder_config(monkeypatch, tmp_path, capsys):
-    import freefall.config as config
+    import voxclick.config as config
 
     monkeypatch.setattr(config, "CONFIG_PATHS", [tmp_path / "none.toml", config.CWD_CONFIG])
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "freefall.toml").write_text('phone_token = "planted"\nphone_port = 9999\nmax_turns = 3\n', encoding="utf-8")
+    (tmp_path / "voxclick.toml").write_text('phone_token = "planted"\nphone_port = 9999\nmax_turns = 3\n', encoding="utf-8")
     cfg = config.load_config()
     assert cfg.phone_token == "" and cfg.phone_port == 0 and cfg.max_turns == 3
     assert "ignoring phone_token" in capsys.readouterr().err
 
 
 def test_phone_port_is_validated(tmp_path):
-    from freefall.config import ConfigError, load_config
+    from voxclick.config import ConfigError, load_config
 
     bad = tmp_path / "bad.toml"
     bad.write_text("phone_port = 70000\n")
@@ -175,8 +175,8 @@ def test_a_phone_request_without_a_session_is_recorded_as_offline(tmp_path):
 
 
 def test_a_phone_request_runs_through_the_session_and_lands_in_history(tmp_path):
-    from freefall.config import Config
-    from freefall.server.session import Session
+    from voxclick.config import Config
+    from voxclick.server.session import Session
 
     h = hub(tmp_path)
 
@@ -287,8 +287,8 @@ def test_the_real_listener_serves_the_phone_and_still_serves_the_app(tmp_path):
     from websockets.asyncio.client import connect
     from websockets.asyncio.server import serve
 
-    from freefall.config import Config
-    from freefall.server import Hub
+    from voxclick.config import Config
+    from voxclick.server import Hub
 
     cfg = Config(data_dir=str(tmp_path))
     h = Hub(cfg, host="127.0.0.1", port=0)
@@ -345,8 +345,8 @@ def test_the_lan_listener_serves_only_phone_routes(tmp_path):
     from websockets.asyncio.client import connect
     from websockets.exceptions import ConnectionClosed
 
-    from freefall.config import Config
-    from freefall.server import Hub, _phone_lan_listener
+    from voxclick.config import Config
+    from voxclick.server import Hub, _phone_lan_listener
 
     cfg = Config(data_dir=str(tmp_path), phone_port=8766)
     h = Hub(cfg, host="127.0.0.1", port=0)
@@ -381,8 +381,8 @@ def test_the_lan_listener_serves_only_phone_routes(tmp_path):
 
 
 def test_the_lan_listener_is_off_without_a_phone_port(tmp_path):
-    from freefall.config import Config
-    from freefall.server import _NullListener, _phone_lan_listener
+    from voxclick.config import Config
+    from voxclick.server import _NullListener, _phone_lan_listener
 
     listener = _phone_lan_listener(None, Config(phone_port=0))
     assert isinstance(listener, _NullListener)

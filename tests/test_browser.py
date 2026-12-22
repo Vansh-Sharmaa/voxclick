@@ -13,10 +13,10 @@ import json
 
 import pytest
 
-from freefall.act.executor import Executor
-from freefall.act.quartz import DryRunBackend
-from freefall.brain import Brain, BrainConfig
-from freefall.browser import (
+from voxclick.act.executor import Executor
+from voxclick.act.quartz import DryRunBackend
+from voxclick.brain import Brain, BrainConfig
+from voxclick.browser import (
     BrowserSession,
     BrowserSettings,
     BrowserUnavailable,
@@ -25,13 +25,13 @@ from freefall.browser import (
     prompt_hint,
     web_url,
 )
-from freefall.capture.ring import FrameRing
-from freefall.clock import SessionClock
-from freefall.decide.fake import FakeDecider
-from freefall.providers.fake import FakeProvider
-from freefall.safety.gate import SafetyGate
-from freefall.safety.killswitch import KillSwitch
-from freefall.types import DisplayGeometry, Frame
+from voxclick.capture.ring import FrameRing
+from voxclick.clock import SessionClock
+from voxclick.decide.fake import FakeDecider
+from voxclick.providers.fake import FakeProvider
+from voxclick.safety.gate import SafetyGate
+from voxclick.safety.killswitch import KillSwitch
+from voxclick.types import DisplayGeometry, Frame
 
 
 # ------------------------------------------------------------------ fakes
@@ -155,7 +155,7 @@ def test_reads_links_and_reports_the_answer():
     )
     assert result.ok
     assert "$699" in result.summary and "/pixel9" in result.summary
-    assert page.clicks == ['[data-freefall-idx="0"]']
+    assert page.clicks == ['[data-voxclick-idx="0"]']
     assert result.steps[0].action == "click" and result.steps[0].ok
 
 
@@ -235,7 +235,7 @@ def test_a_buy_click_with_a_yes_goes_through():
         actions({"action": "click", "index": 0}, {"action": "done", "text": "bought"}),
         approve=lambda what: True,
     )
-    assert page.clicks == ['[data-freefall-idx="0"]']
+    assert page.clicks == ['[data-voxclick-idx="0"]']
     assert result.ok
 
 
@@ -259,7 +259,7 @@ def test_typing_with_submit_into_a_send_field_asks_first():
         actions({"action": "type", "index": 0, "text": "hi", "submit": True}, {"action": "done", "text": "x"}),
         approve=lambda what: asked.append(what) or False,
     )
-    assert page.fills == [('[data-freefall-idx="0"]', "hi")]  # filling itself is fine
+    assert page.fills == [('[data-voxclick-idx="0"]', "hi")]  # filling itself is fine
     assert page.keys == []  # Enter (the submit) was not pressed
     assert asked  # but the submit did ask
     assert result.ok  # the model could still finish (nothing was sent)
@@ -278,8 +278,8 @@ def test_plain_type_and_click_never_ask():
         ),
         approve=lambda what: asked.append(what) or True,
     )
-    assert page.fills == [('[data-freefall-idx="0"]', "cats")]
-    assert page.clicks == ['[data-freefall-idx="1"]']
+    assert page.fills == [('[data-voxclick-idx="0"]', "cats")]
+    assert page.clicks == ['[data-voxclick-idx="1"]']
     assert asked == []
 
 
@@ -317,7 +317,7 @@ def test_prompt_hint_only_when_the_worker_is_on():
 
 
 def test_settings_from_config_defaults_off_and_clamps_steps():
-    from freefall.config import Config
+    from voxclick.config import Config
 
     cfg = Config()
     assert BrowserSettings.from_config(cfg).mode == "off"
@@ -333,7 +333,7 @@ def test_open_page_off_says_so_without_importing_playwright():
 
 
 def test_config_rejects_an_unknown_browser_mode(tmp_path):
-    from freefall.config import ConfigError, load_config
+    from voxclick.config import ConfigError, load_config
 
     broken = tmp_path / "broken.toml"
     broken.write_text("[browser\n")  # a broken file is a ConfigError, not a crash

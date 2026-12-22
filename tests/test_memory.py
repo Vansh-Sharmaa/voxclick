@@ -7,7 +7,7 @@ import time
 
 import pytest
 
-from freefall.memory import ABSTAIN_TEXT, MemoryStore, match_memory_intent
+from voxclick.memory import ABSTAIN_TEXT, MemoryStore, match_memory_intent
 
 
 def store(tmp_path, **kwargs):
@@ -239,8 +239,8 @@ def test_history_and_filters_keep_superseded_rows(tmp_path):
 
 import asyncio
 
-from freefall.config import Config
-from freefall.server.session import Session
+from voxclick.config import Config
+from voxclick.server.session import Session
 
 
 class FakeWS:
@@ -330,9 +330,9 @@ def test_session_memory_says_are_deterministic_and_close_safe(tmp_path):
 def test_cli_memory_add_ask_list_edit_delete(tmp_path, monkeypatch, capsys):
     import json
 
-    from freefall.cli import main
+    from voxclick.cli import main
 
-    monkeypatch.setenv("FREEFALL_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("VOXCLICK_DATA_DIR", str(tmp_path / "data"))
     assert main(["memory", "add", "my dentist is Dr Rao"]) == 0
     capsys.readouterr()
     assert main(["memory", "ask", "when is my dentist appointment?"]) == 0

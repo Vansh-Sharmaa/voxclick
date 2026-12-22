@@ -120,7 +120,7 @@ public sealed partial class ConfirmWindow : Window
     {
         if (_remaining <= 0)
         {
-            _countdownText.Text = "No answer cancels it.";
+            _countdownText.Text = Loc.Get("confirm.noAnswer");
             return;
         }
 
@@ -147,7 +147,7 @@ public sealed partial class ConfirmWindow : Window
         _timer.Start();
     }
 
-    private string CountdownText() => $"Cancelling in {Math.Ceiling(_remaining):0} seconds — say yes to allow.";
+    private string CountdownText() => Loc.Format("confirm.cancelling", $"{Math.Ceiling(_remaining):0}");
 
     private void Answer(bool accept, bool close)
     {

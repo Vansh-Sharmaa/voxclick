@@ -7,10 +7,10 @@ from unittest.mock import patch
 import pytest
 from PIL import Image
 
-from freefall.capture import encode_jpeg
-from freefall.config import Config
-from freefall.privacy import FrameGuard
-from freefall.server.session import HEADER, Session
+from voxclick.capture import encode_jpeg
+from voxclick.config import Config
+from voxclick.privacy import FrameGuard
+from voxclick.server.session import HEADER, Session
 
 
 @pytest.fixture

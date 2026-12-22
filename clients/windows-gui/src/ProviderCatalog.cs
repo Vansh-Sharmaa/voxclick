@@ -7,14 +7,14 @@ using System.Text.Json;
 namespace VoxClick.Windows;
 
 /// <summary>
-/// The one provider table: <c>src/freefall/providers.json</c>, shared with the
+/// The one provider table: <c>src/voxclick/providers.json</c>, shared with the
 /// brain. Model defaults, base URLs and key names are data, not code, so a
 /// model rename is a data change instead of synchronized edits in C# and
 /// Python (the two tables had already drifted).
 ///
-/// Lookup order: <c>FREEFALL_PROVIDERS_JSON</c>, then <c>providers.json</c>
-/// next to the executable (copied at build), then <c>FREEFALL_HOME</c>, then
-/// the nearest <c>src/freefall/providers.json</c> walking up from the
+/// Lookup order: <c>VOXCLICK_PROVIDERS_JSON</c>, then <c>providers.json</c>
+/// next to the executable (copied at build), then <c>VOXCLICK_HOME</c>, then
+/// the nearest <c>src/voxclick/providers.json</c> walking up from the
 /// executable (dev checkouts).
 /// </summary>
 public static class ProviderCatalog
@@ -75,11 +75,11 @@ public static class ProviderCatalog
 
     public static IEnumerable<string> CandidatePaths()
     {
-        var env = Environment.GetEnvironmentVariable("FREEFALL_PROVIDERS_JSON");
+        var env = Environment.GetEnvironmentVariable("VOXCLICK_PROVIDERS_JSON");
         if (!string.IsNullOrWhiteSpace(env)) yield return env;
         var baseDir = AppContext.BaseDirectory;
         yield return Path.Combine(baseDir, "providers.json");
-        var home = Environment.GetEnvironmentVariable("FREEFALL_HOME");
+        var home = Environment.GetEnvironmentVariable("VOXCLICK_HOME");
         if (!string.IsNullOrWhiteSpace(home)) yield return Path.Combine(home, "src", "voxclick", "providers.json");
         var dir = new DirectoryInfo(baseDir);
         for (var i = 0; i < 10 && dir != null; i++, dir = dir.Parent)

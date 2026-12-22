@@ -1,7 +1,7 @@
 //! The gate's rule layer: hard deny and always-confirm rules (`rule_check`)
 //! and which commands get a risk check (`needs_risk_check`). Port of
 //! `SafetyGate.rule_check`, `needs_risk_check` and the key-combination
-//! tables in `freefall/safety/gate.py`, verdict for verdict and reason
+//! tables in `voxclick/safety/gate.py`, verdict for verdict and reason
 //! for reason (`tests/parity.rs`).
 //!
 //! Not here yet (later phases): the decider risk score, the name floor, the
@@ -96,6 +96,22 @@ const CONFIRM_COMBOS: &[&[&str]] = &[
 ];
 // Windows: Shift+Delete deletes files without the Recycle Bin.
 const WINDOWS_CONFIRM_COMBOS: &[&[&str]] = &[&["shift", "forwarddelete"]];
+// On Windows and Linux a brain names Backspace "backspace" and Delete
+// "forwarddelete", so the macOS delete rules also match the Backspace name.
+const MAC_BACKSPACE_CONFIRM_COMBOS: &[&[&str]] = &[
+    &["cmd", "backspace"],
+    &["cmd", "shift", "backspace"],
+    &["cmd", "option", "backspace"],
+];
+// Quitting an app or closing a window can lose unsaved work: always confirm.
+const CLOSE_COMBOS: &[&[&str]] = &[&["cmd", "q"], &["cmd", "w"]];
+const WINDOWS_CLOSE_COMBOS: &[&[&str]] = &[
+    &["option", "f4"],
+    &["control", "f4"],
+    &["control", "w"],
+    &["control", "q"],
+];
+const CLOSE_REASON: &str = "quits or closes";
 // Send shortcuts: Cmd+Return (Mail, Messages, Slack, Gmail, Outlook), Mail's
 // Cmd+Shift+D; Windows and Linux: Ctrl+Enter and Alt+S.
 const SEND_COMBOS: &[&[&str]] = &[&["cmd", "return"], &["cmd", "shift", "d"]];
@@ -222,8 +238,18 @@ impl Rules {
     }
 
     fn confirm_combos(&self) -> impl Iterator<Item = &'static [&'static str]> {
-        let pc: &[&[&str]] = if self.pc() { WINDOWS_CONFIRM_COMBOS } else { &[] };
-        CONFIRM_COMBOS.iter().chain(pc).copied()
+        let pc: &[&[&str]] = if self.pc() {
+            MAC_BACKSPACE_CONFIRM_COMBOS
+        } else {
+            &[]
+        };
+        let win: &[&[&str]] = if self.pc() { WINDOWS_CONFIRM_COMBOS } else { &[] };
+        CONFIRM_COMBOS.iter().chain(pc).chain(win).copied()
+    }
+
+    fn close_combos(&self) -> impl Iterator<Item = &'static [&'static str]> {
+        let pc: &[&[&str]] = if self.pc() { WINDOWS_CLOSE_COMBOS } else { &[] };
+        CLOSE_COMBOS.iter().chain(pc).copied()
     }
 
     fn send_combos(&self) -> &'static [&'static [&'static str]] {
@@ -260,6 +286,9 @@ impl Rules {
         let combo = keys.iter().map(String::as_str).collect::<Vec<_>>().join("+");
         if self.confirm_combos().any(|c| subset(c, keys)) {
             return Some(Verdict::new(Action::Confirm, format!("deletes: {combo}")));
+        }
+        if self.close_combos().any(|c| subset(c, keys)) {
+            return Some(Verdict::new(Action::Confirm, format!("{CLOSE_REASON}: {combo}")));
         }
         if self.send_combos().iter().any(|c| subset(c, keys)) {
             return Some(Verdict::new(Action::Confirm, format!("sends: {combo}")));

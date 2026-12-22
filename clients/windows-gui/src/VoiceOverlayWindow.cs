@@ -7,7 +7,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Windows.Graphics;
-using Freefall.Windows.UI;
+using VoxClick.Windows.UI;
 
 namespace VoxClick.Windows;
 
@@ -57,7 +57,7 @@ public sealed class VoiceOverlayWindow : Window
 
     public VoiceOverlayWindow()
     {
-        Title = "VoxClick Voice";
+        Title = Loc.Get("voice.title");
 
         var root = new Grid
         {
@@ -114,10 +114,10 @@ public sealed class VoiceOverlayWindow : Window
         activityHost.Children.Add(_glyphHost);
         activityHost.Children.Add(_wavePanel);
 
-        _stateText = UiKit.Text("Listening", UiTextStyle.BodyStrong);
+        _stateText = UiKit.Text(Loc.Get("voice.listening"), UiTextStyle.BodyStrong);
         _stateText.VerticalAlignment = VerticalAlignment.Center;
 
-        _hintText = UiKit.Text("Release to send", UiTextStyle.Caption);
+        _hintText = UiKit.Text(Loc.Get("voice.release"), UiTextStyle.Caption);
         _hintText.VerticalAlignment = VerticalAlignment.Center;
         _hintText.HorizontalAlignment = HorizontalAlignment.Right;
         _hintText.Margin = new Thickness(12, 0, 0, 0);

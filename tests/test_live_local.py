@@ -5,12 +5,12 @@ import asyncio
 
 import pytest
 
-from freefall.audio.stt import FakeSTT
-from freefall.config import Config
-from freefall.live import make_backend
-from freefall.live.base import LiveEvent
-from freefall.live.local import LocalLiveBackend, planner_spec
-from freefall.types import Frame
+from voxclick.audio.stt import FakeSTT
+from voxclick.config import Config
+from voxclick.live import make_backend
+from voxclick.live.base import LiveEvent
+from voxclick.live.local import LocalLiveBackend, planner_spec
+from voxclick.types import Frame
 
 
 class StubProvider:

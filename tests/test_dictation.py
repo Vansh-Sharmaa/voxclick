@@ -5,10 +5,10 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from freefall import cli
-from freefall.audio.stt import FakeSTT
-from freefall.config import Config
-from freefall.dictation import (
+from voxclick import cli
+from voxclick.audio.stt import FakeSTT
+from voxclick.config import Config
+from voxclick.dictation import (
     Dictation,
     DictationError,
     DictationHistory,
@@ -91,7 +91,7 @@ def test_dictation_accept_and_cleanup(tmp_path, monkeypatch):
             assert "dictated text" in messages[0].content
             yield "Plain words."
 
-    monkeypatch.setattr("freefall.providers.get_provider", lambda spec, config=None: CleanProvider())
+    monkeypatch.setattr("voxclick.providers.get_provider", lambda spec, config=None: CleanProvider())
     assert asyncio.run(dictation.accept("plain words", cleanup=True)) == "Plain words."
     assert DictationHistory(tmp_path).last() == "Plain words."
 
@@ -109,7 +109,7 @@ def test_paste_text_dry_run_posts_events(tmp_path):
 
 
 def test_cli_vocabulary_and_dictate(tmp_path, monkeypatch, capsys):
-    monkeypatch.setenv("FREEFALL_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("VOXCLICK_DATA_DIR", str(tmp_path))
     assert cli.main(["vocabulary", "add", "VoxClick", "Dehradun"]) == 0
     capsys.readouterr()
     assert cli.main(["vocabulary", "list", "--json"]) == 0

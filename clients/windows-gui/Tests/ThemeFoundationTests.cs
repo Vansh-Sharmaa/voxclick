@@ -2,9 +2,9 @@ using System;
 using System.Linq;
 using FluentAssertions;
 using Xunit;
-using Freefall.Windows.UI;
+using VoxClick.Windows.UI;
 
-namespace Freefall.Windows.Tests;
+namespace VoxClick.Windows.Tests;
 
 public class ThemeFoundationTests
 {
@@ -99,7 +99,7 @@ public class ThemeFoundationTests
         ThemePalette.HexFor(AppTheme.Dark, "SurfaceBrush").Should().Be(ThemePalette.Dark.Surface);
         ThemePalette.HexFor(AppTheme.Dark, "SurfaceElevatedBrush").Should().Be(ThemePalette.Dark.SurfaceRaised);
         ThemePalette.HexFor(AppTheme.Dark, "TextPrimaryBrush").Should().Be(ThemePalette.Dark.TextPrimary);
-        ThemePalette.HexFor(AppTheme.Dark, "FreefallPrimaryBrush").Should().Be(ThemePalette.Dark.Accent);
+        ThemePalette.HexFor(AppTheme.Dark, "VoxClickPrimaryBrush").Should().Be(ThemePalette.Dark.Accent);
         ThemePalette.HexFor(AppTheme.Light, "BorderFocusBrush").Should().Be(ThemePalette.Light.FocusRing);
         ThemePalette.TryGetHex(ThemePalette.Dark, "does-not-exist", out _).Should().BeFalse();
     }

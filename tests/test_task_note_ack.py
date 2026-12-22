@@ -6,9 +6,9 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from freefall.config import Config
-from freefall.server.session import Session
-from freefall.types import Frame
+from voxclick.config import Config
+from voxclick.server.session import Session
+from voxclick.types import Frame
 
 
 @asynccontextmanager

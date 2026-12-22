@@ -7,12 +7,12 @@ import pytest
 from brain_host import as_brain_host
 from test_instant import NoNetwork, ack, client, send, until
 
-from freefall import local_mode
-from freefall.commands import Command, parse_line
-from freefall.elements import ElementTable
-from freefall.providers import get_provider
-from freefall.providers.local import LocalProvider
-from freefall.types import Message
+from voxclick import local_mode
+from voxclick.commands import Command, parse_line
+from voxclick.elements import ElementTable
+from voxclick.providers import get_provider
+from voxclick.providers.local import LocalProvider
+from voxclick.types import Message
 
 
 def make_table():

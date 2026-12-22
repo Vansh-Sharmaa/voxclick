@@ -9,7 +9,7 @@ namespace VoxClick.Windows;
 
 public sealed class SettingsManager
 {
-    private const string RegistryPath = @"Software\Freefall";
+    private const string RegistryPath = @"Software\VoxClick";
     private readonly RegistryKey? _key;
     private readonly string? _file;
     private readonly Dictionary<string, string> _values = new();

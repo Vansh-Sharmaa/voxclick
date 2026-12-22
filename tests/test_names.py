@@ -7,7 +7,7 @@ someone, so "open the kit app" is never rewritten.
 
 from __future__ import annotations
 
-from freefall.brain.names import NameMatcher, correct_transcript, hint_terms, phon
+from voxclick.brain.names import NameMatcher, correct_transcript, hint_terms, phon
 
 
 class FakeMemory:
@@ -50,7 +50,9 @@ def test_contact_span_is_repaired():
 def test_two_word_span_wins_over_prefix():
     text, hits = correct_transcript(MEMORY, "call and kit now")
     assert text.startswith("call Ankit")
-    assert hits == [{"heard": "and kit", "name": "Ankit", "ambiguous": False}]
+    assert hits == [
+        {"heard": "and kit", "name": "Ankit", "ambiguous": False, "candidates": ["Ankit"]}
+    ]
 
 
 def test_no_contact_verb_leaves_text_alone():
@@ -97,9 +99,9 @@ def test_session_repairs_the_transcript_it_plans(tmp_path):
     import asyncio
     from unittest.mock import AsyncMock
 
-    from freefall.config import Config
-    from freefall.memory import MemoryStore
-    from freefall.server.session import Session
+    from voxclick.config import Config
+    from voxclick.memory import MemoryStore
+    from voxclick.server.session import Session
 
     store = MemoryStore(tmp_path / "memory.db")
     store.upsert_entity(type="person", canonical_name="Ankit")
@@ -125,6 +127,72 @@ def test_session_never_explodes_on_a_bad_memory_store():
         def list_entities(self, kind):
             raise RuntimeError("db is gone")
 
-    from freefall.brain.names import NameMatcher
+    from voxclick.brain.names import NameMatcher
 
     assert NameMatcher.from_memory(Broken()).correct("call and kit")[1] == []
+
+
+def test_indic_native_scripts_share_latin_sound_keys():
+    from voxclick.brain.names import latinize
+
+    assert latinize("अंकित") == "ankit"
+    assert phon("Ankit") == "nkt"
+    for native in (
+        "अंकित",  # Devanagari
+        "অঙ্কিত",  # Bengali
+        "ਅੰਕਿਤ",  # Gurmukhi
+        "અંકિત",  # Gujarati
+        "ଅଙ୍କିତ",  # Odia
+        "அங்கித்",  # Tamil
+        "అంకిత్",  # Telugu
+        "ಅಂಕಿತ",  # Kannada
+        "അങ്കിത്",  # Malayalam
+    ):
+        assert phon(native) == "nkt", native
+
+
+def test_native_script_transcript_is_repaired_to_canonical_contact():
+    text, hits = correct_transcript(MEMORY, "message अंकत today")
+    assert text == "message Ankit today"
+    assert hits[0]["heard"] == "अंकत"
+    assert hits[0]["name"] == "Ankit"
+
+
+def test_ambiguous_hits_name_every_candidate():
+    matcher = NameMatcher.from_memory(memory_with(("Kiran", []), ("Karan", [])))
+    _, hits = matcher.correct("call kirn")
+    assert hits[0]["ambiguous"] is True
+    assert hits[0]["candidates"] == ["Karan", "Kiran"]
+    from voxclick.brain.names import ambiguity_hint
+
+    hint = ambiguity_hint(hits)
+    assert "Karan" in hint and "Kiran" in hint and "Ask the user" in hint
+    assert ambiguity_hint([]) == ""
+
+
+def test_session_remembers_an_ambiguous_contact_for_the_planner(tmp_path):
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    from voxclick.config import Config
+    from voxclick.memory import MemoryStore
+    from voxclick.server.session import Session
+
+    store = MemoryStore(tmp_path / "memory.db")
+    store.upsert_entity(type="person", canonical_name="Kiran")
+    store.upsert_entity(type="person", canonical_name="Karan")
+    s = Session(Config(provider="fake:script", decider="fake", stt="fake:call kirn", data_dir=str(tmp_path)))
+    s.memory_store = store
+    s.emit = AsyncMock()
+    s.start = AsyncMock()
+
+    async def run():
+        try:
+            await s.listen(b"\x00\x30" * 96000)
+        finally:
+            await s.close()
+            store.close()
+
+    asyncio.run(run())
+    assert s.ambiguous_names and s.ambiguous_names[0]["name"] == "Karan"
+    assert s.ambiguous_names[0]["candidates"] == ["Karan", "Kiran"]

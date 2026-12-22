@@ -90,10 +90,10 @@ GATE_TESTS = ("tests/test_gate_", "tests/test_hold_", "tests/test_safety_tasks_c
 
 @pytest.fixture(autouse=True)
 def _isolate_default_data_dir(tmp_path, monkeypatch):
-    """A test that builds a default Config must not touch the real ~/.freefall."""
+    """A test that builds a default Config must not touch the real ~/.voxclick."""
     from dataclasses import fields
 
-    from freefall.config import Config
+    from voxclick.config import Config
 
     original = Config.__init__
     position = [f.name for f in fields(Config)].index("data_dir")
@@ -110,8 +110,8 @@ def _isolate_default_data_dir(tmp_path, monkeypatch):
 def _tests_do_not_depend_on_the_host(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch):
     import brain_host
 
-    from freefall.safety import gate
-    from freefall.safety.gate import SafetyGate
+    from voxclick.safety import gate
+    from voxclick.safety.gate import SafetyGate
 
     gate_test = request.node.nodeid.replace("\\", "/").startswith(GATE_TESTS)
     if gate_test:
