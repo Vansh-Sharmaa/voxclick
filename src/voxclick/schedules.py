@@ -52,6 +52,10 @@ class Reminder:
     last_run_at: float = 0.0
     last_result: str = ""
     anchor_day: int = 0  # monthly: original day of month (31 survives February)
+    paused: bool = False
+    last_run_id: str = ""
+    last_status: str = ""  # "done" | "failed" | "cancelled" | "asked" | "missed" | ""
+    last_error: str = ""
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -66,6 +70,10 @@ class Reminder:
             "last_run_at": self.last_run_at,
             "last_result": self.last_result,
             "anchor_day": self.anchor_day,
+            "paused": self.paused,
+            "last_run_id": self.last_run_id,
+            "last_status": self.last_status,
+            "last_error": self.last_error,
         }
 
     @classmethod
@@ -82,6 +90,10 @@ class Reminder:
             last_run_at=float(data.get("last_run_at") or 0.0),
             last_result=str(data.get("last_result") or ""),
             anchor_day=int(data.get("anchor_day") or 0),
+            paused=bool(data.get("paused", False)),
+            last_run_id=str(data.get("last_run_id") or ""),
+            last_status=str(data.get("last_status") or ""),
+            last_error=str(data.get("last_error") or ""),
         )
 
 
@@ -224,6 +236,12 @@ def parse_schedule(when: str, now: float | None = None) -> tuple[float, str] | N
     phrase = normalize_schedule_phrase(when)
     if not phrase:
         return None
+    if phrase.startswith("daily "):
+        phrase = "every day " + phrase[6:]
+    elif phrase.startswith("weekdays "):
+        phrase = "every weekday " + phrase[9:]
+    elif phrase.startswith("weekly "):
+        phrase = "every week " + phrase[7:]
     local = datetime.fromtimestamp(now)
     cron_match = re.match(r"^(?:every\s+)?cron\s+(.+)$", phrase)
     if cron_match:
@@ -558,6 +576,54 @@ class ScheduleStore:
         items = self._items if include_done else [r for r in self._items if not r.done]
         return sorted(items, key=lambda r: (r.done, r.due_at))
 
+    def routines(self, include_done: bool = True) -> list[Reminder]:
+        items = [r for r in self._items if r.kind == "task" and (include_done or not r.done)]
+        return sorted(items, key=lambda r: (r.done, r.paused, r.due_at))
+
+    def pause(self, reminder_id: int) -> Reminder | None:
+        with self._locked():
+            self._reload()
+            reminder = self.get(reminder_id)
+            if reminder is None:
+                return None
+            updated = replace(reminder, paused=True)
+            self._items[self._items.index(reminder)] = updated
+            self._save()
+            return updated
+
+    def resume(self, reminder_id: int, now: float | None = None) -> Reminder | None:
+        t = time.time() if now is None else now
+        with self._locked():
+            self._reload()
+            reminder = self.get(reminder_id)
+            if reminder is None:
+                return None
+            due = reminder.due_at
+            if reminder.repeat and due <= t - MISSED_AFTER_S:
+                due = _next_repeat_due(due, reminder.repeat, t, reminder.anchor_day)
+            updated = replace(reminder, paused=False, due_at=due)
+            self._items[self._items.index(reminder)] = updated
+            self._save()
+            return updated
+
+    def claim_now(self, reminder_id: int, now: float | None = None) -> Reminder | None:
+        """Atomically claim a routine for immediate 'Run now' execution."""
+        t = time.time() if now is None else now
+        with self._locked():
+            self._reload()
+            reminder = self.get(reminder_id)
+            if reminder is None:
+                return None
+            snapshot = reminder
+            if reminder.repeat:
+                due = _next_repeat_due(reminder.due_at, reminder.repeat, t, reminder.anchor_day) if reminder.due_at <= t else reminder.due_at
+                updated = replace(reminder, due_at=due, last_run_at=t)
+            else:
+                updated = replace(reminder, done=True, last_run_at=t)
+            self._items[self._items.index(reminder)] = updated
+            self._save()
+            return snapshot
+
     def get(self, reminder_id: int) -> Reminder | None:
         return next((r for r in self._items if r.id == reminder_id), None)
 
@@ -573,7 +639,7 @@ class ScheduleStore:
 
     def due(self, now: float | None = None) -> list[Reminder]:
         t = time.time() if now is None else now
-        return [r for r in self._items if not r.done and r.due_at <= t]
+        return [r for r in self._items if not r.done and not r.paused and r.due_at <= t]
 
     def _advance(self, reminder: Reminder, now: float) -> Reminder:
         """Claim a due item: repeat rolls forward, one-shot becomes done.
@@ -613,7 +679,7 @@ class ScheduleStore:
         t = time.time() if now is None else now
         with self._locked():
             self._reload()
-            due = [r for r in self._items if not r.done and r.due_at <= t]
+            due = [r for r in self._items if not r.done and not r.paused and r.due_at <= t]
             if not due:
                 return []
             claimed: list[tuple[Reminder, bool]] = []
@@ -624,14 +690,33 @@ class ScheduleStore:
             self._save()
             return claimed
 
-    def record_result(self, reminder_id: int, result: str, now: float | None = None) -> Reminder | None:
+    def record_result(
+        self,
+        reminder_id: int,
+        result: str,
+        now: float | None = None,
+        *,
+        run_id: str = "",
+        status: str = "",
+        error: str = "",
+    ) -> Reminder | None:
+        from .redact import redact
+
         t = time.time() if now is None else now
         with self._locked():
             self._reload()
             reminder = self.get(reminder_id)
             if reminder is None:
                 return None
-            updated = replace(reminder, last_run_at=reminder.last_run_at or t, last_result=str(result or "")[:500])
+            clean_err = " ".join(redact(str(error or "")).split())[:240]
+            updated = replace(
+                reminder,
+                last_run_at=reminder.last_run_at or t,
+                last_result=str(result or "")[:500],
+                last_run_id=str(run_id or reminder.last_run_id)[:120],
+                last_status=str(status or reminder.last_status)[:40],
+                last_error=clean_err,
+            )
             self._items[self._items.index(reminder)] = updated
             self._save()
             return updated
@@ -642,3 +727,11 @@ class ScheduleStore:
             return "No reminders."
         first = active[0]
         return f"{len(active)} reminder(s); next: {first.text} at {format_when(first.due_at, now)}"
+
+
+def should_notify_routine(response: str, *, kind: str = "routine", is_error: bool = False) -> tuple[bool, str]:
+    """Gate routine/reminder outputs through NotificationEvaluator to suppress noise."""
+    from .brain.harness import NotificationEvaluator
+
+    decision = NotificationEvaluator().evaluate(response, kind=kind, is_error=is_error)
+    return decision.notify, decision.reason

@@ -1,12 +1,16 @@
-# Freefall for Windows - GUI Application
+# VoxClick for Windows - GUI Application
 
 The Windows GUI client: a native WinUI 3 / Windows App SDK application with system tray, popover command box, onboarding, settings, and overlay companion — matching the macOS app experience.
 
 ```
-Freefall.exe [--self-test <dir>]
+VoxClick.exe [--doctor] [--self-test <dir>]
 ```
 
 The app runs in the system tray. Click the tray icon or press **Ctrl+Shift+Space** to open the command box. Hold **Ctrl+Space** to talk.
+
+## Diagnostics
+
+Run `VoxClick.exe --doctor` from PowerShell or Command Prompt for a JSON report of the detected model configuration, Python runtime, local brain control endpoint, and Windows engine binary. The report is written to the console when one is available, or to `%LOCALAPPDATA%\VoxClick\doctor.json` when launched without a console. The command exits with status 1 when the selected model configuration is unusable or a required runtime binary cannot be found. It does not print API key values.
 
 ## Architecture
 
@@ -14,7 +18,7 @@ The app runs in the system tray. Click the tray icon or press **Ctrl+Shift+Space
 - **System tray** — Hidden window with `Shell_NotifyIcon` for tray icon
 - **Mica backdrop** — Modern Windows 11 materials
 - **Overlay window** — Transparent, click-through, topmost window for buddy companion and drawings
-- **Python brain** — Launches `python -m freefall.cli serve` as a child process, communicates over loopback WebSocket
+- **Python brain** — Launches `python -m voxclick.cli serve` as a child process, communicates over loopback WebSocket
 - **Credential Manager** — Stores API keys securely in Windows Credential Manager
 - **Single instance** — Global mutex ensures only one instance runs
 
@@ -22,7 +26,7 @@ The app runs in the system tray. Click the tray icon or press **Ctrl+Shift+Space
 
 ```
 clients/windows-gui/
-├── Freefall.Windows.csproj      # MSBuild project (WinUI 3)
+├── VoxClick.Windows.csproj      # MSBuild project (WinUI 3)
 ├── app.manifest                 # DPI awareness, Windows 10/11 compatibility
 ├── build-gui.ps1                # Build script
 ├── src/
@@ -34,7 +38,7 @@ clients/windows-gui/
 │   ├── BrainLaunch.cs           # Brain URL, provider info, key accounts, vendor:model
 │   ├── BrainRuntime.cs          # Which Python runs the brain (bundled, named, PATH)
 │   ├── BrainProcessManager.cs   # Start the brain, wait for it, report what it printed
-│   ├── EngineProcessManager.cs  # Start `freefall-windows.exe --serve`, read engine.json
+│   ├── EngineProcessManager.cs  # Start `voxclick-windows.exe --serve`, read engine.json
 │   ├── EngineClient.cs          # Newline-delimited JSON to the engine, events back
 │   ├── ClientStateProbe.cs      # Frontmost app and focus for the engine's `state` lines
 │   ├── Disclosure.cs            # Data sharing disclosure text
@@ -54,7 +58,7 @@ clients/windows-gui/
 
 The GUI is presentation only. Everything safety-critical (screen capture, input
 injection, UI Automation, the stop and confirmation rules) lives in the Rust
-engine, `freefall-windows.exe --serve`, which the GUI starts and talks to.
+engine, `voxclick-windows.exe --serve`, which the GUI starts and talks to.
 
 ## Features
 
@@ -81,7 +85,7 @@ engine, `freefall-windows.exe --serve`, which the GUI starts and talks to.
 7. **Advanced** — Brain URL, Pointer lane (Dexter), Live model provider, reset settings
 
 ### Onboarding (7 Steps)
-1. **Welcome** — What Freefall does
+1. **Welcome** — What VoxClick does
 2. **Permissions** — Screen capture, microphone, input injection (auto on Windows)
 3. **Models** — Pick provider/model, paste API key, or choose Demo/ChatGPT/Local
 4. **Voice** — Local/cloud STT, language, speak replies
@@ -96,16 +100,16 @@ engine, `freefall-windows.exe --serve`, which the GUI starts and talks to.
 - Guide mode drawings: lines, circles, arrows, highlights, clear
 
 ### Brain Integration
-- Auto-starts `python -m freefall.cli serve` on `ws://127.0.0.1:8765/v1/session`
-- Picks the Python in this order: `FREEFALL_PYTHON`, the one the MSI ships
+- Auto-starts `python -m voxclick.cli serve` on `ws://127.0.0.1:8765/v1/session`
+- Picks the Python in this order: `VOXCLICK_PYTHON`, the one the MSI ships
   (`..\brain\python\python.exe`), then the first Python on PATH that can
   actually import the brain. A Python that cannot is skipped, not started.
-- A source run finds the checkout by walking up for `src/freefall`, or from
-  `FREEFALL_HOME`; a bundled Python needs neither.
-- Reads API keys from Windows Credential Manager (`Freefall/<KEY_NAME>`)
+- A source run finds the checkout by walking up for `src/voxclick`, or from
+  `VOXCLICK_HOME`; a bundled Python needs neither.
+- Reads API keys from Windows Credential Manager (`VoxClick/<KEY_NAME>`)
 - Passes keys as environment variables to brain process only
 - If the brain dies or never listens, the message says why and its last output
-  goes to `%LOCALAPPDATA%\Freefall\startup-error.log`
+  goes to `%LOCALAPPDATA%\VoxClick\startup-error.log`
 - Restarts brain on model/key changes
 - Session protocol matches macOS app
 
@@ -116,7 +120,7 @@ engine, `freefall-windows.exe --serve`, which the GUI starts and talks to.
 pwsh clients/windows-gui/build-gui.ps1 -Configuration Release
 ```
 
-Output: `clients/windows-gui/bin/Release/net9.0-windows10.0.22621.0/win-x64/Freefall.exe`
+Output: `clients/windows-gui/bin/Release/net9.0-windows10.0.22621.0/win-x64/VoxClick.exe`
 
 ## Packaging (MSI)
 
@@ -126,28 +130,28 @@ The MSI includes both CLI and GUI apps plus the bundled brain:
 pwsh clients/windows/packaging/build-msi.ps1 -PythonUrl <standalone-python-url> -PythonSha256 <sha256>
 ```
 
-Output: `clients/windows/packaging/out/Freefall-0.2.0-x64.msi`
+Output: `clients/windows/packaging/out/VoxClick-0.2.0-x64.msi`
 
-Installs to `Program Files\Freefall\`:
-- `bin\freefall-windows.exe` (CLI, on PATH)
-- `gui\Freefall.exe` (GUI, Start Menu shortcut)
+Installs to `Program Files\VoxClick\`:
+- `bin\voxclick-windows.exe` (CLI, on PATH)
+- `gui\VoxClick.exe` (GUI, Start Menu shortcut)
 - `brain\python\` (standalone CPython + brain)
-- `freefall-brain.cmd` (starts brain server)
+- `voxclick-brain.cmd` (starts brain server)
 
 ## Development
 
 ```bash
 # Run from source (requires .NET 9 SDK)
 cd clients/windows-gui
-dotnet run --project Freefall.Windows.csproj
+dotnet run --project VoxClick.Windows.csproj
 ```
 
 From a build output folder, point the app at a source checkout and an engine
 binary when they are not where it looks by default:
 
 ```bat
-set FREEFALL_HOME=D:\freefall\freefall
-set FREEFALL_ENGINE=D:\freefall\freefall\clients\target\release\freefall-windows.exe
+set VOXCLICK_HOME=D:\voxclick\voxclick
+set VOXCLICK_ENGINE=D:\voxclick\voxclick\clients\target\release\voxclick-windows.exe
 ```
 
 ## Differences from macOS App
@@ -159,7 +163,7 @@ set FREEFALL_ENGINE=D:\freefall\freefall\clients\target\release\freefall-windows
 | Overlay | `NSWindow` (overlay) | Transparent `Window` (WS_EX_LAYERED) |
 | Shortcuts | Carbon hotkeys | `RegisterHotKey` (Win32) |
 | Keychain | macOS Keychain | Windows Credential Manager (DPAPI) |
-| Settings | `UserDefaults` | Registry (`HKCU\Software\Freefall`) |
+| Settings | `UserDefaults` | Registry (`HKCU\Software\VoxClick`) |
 | Brain launch | `.venv` Python | Standalone CPython in MSI / `python` in PATH |
 | Build | `swift build` + `bundle.sh` | `dotnet build` + WiX MSI |
 
@@ -172,7 +176,7 @@ set FREEFALL_ENGINE=D:\freefall\freefall\clients\target\release\freefall-windows
 - Onboarding flow (7 steps)
 - Overlay companion with state colors and drawings
 - Brain auto-launch with credential keys
-- Engine session (`freefall-windows.exe --serve`): capture, input, UI
+- Engine session (`voxclick-windows.exe --serve`): capture, input, UI
   Automation, confirmations, stop and takeover live there
 - Single instance enforcement
 - DPI-aware, per-monitor
@@ -186,5 +190,5 @@ set FREEFALL_ENGINE=D:\freefall\freefall\clients\target\release\freefall-windows
 ## Testing
 
 ```powershell
-dotnet test clients/windows-gui/Freefall.Windows.Tests.csproj -c Release
+dotnet test clients/windows-gui/VoxClick.Windows.Tests.csproj -c Release
 ```

@@ -448,6 +448,8 @@ public sealed partial class ModelsStepPage : Page
     private ComboBox _modelCombo = null!;
     private TextBox _keyBox = null!;
     private TextBlock _keyHint = null!;
+    private Border _liteSuggestionCard = null!;
+    private ToggleSwitch _liteToggle = null!;
 
     public ModelsStepPage()
     {
@@ -506,10 +508,44 @@ public sealed partial class ModelsStepPage : Page
         quickButtons.Children.Add(chatGptButton);
         quickButtons.Children.Add(localButton);
 
+        _liteToggle = new ToggleSwitch
+        {
+            OnContent = "On",
+            OffContent = "Off",
+            IsOn = App.Current.GetService<AppState>()?.LiteMode ?? false,
+        };
+        _liteToggle.Toggled += (_, _) =>
+        {
+            if (App.Current.GetService<AppState>() is { } st) st.LiteMode = _liteToggle.IsOn;
+        };
+        var liteHeader = UiKit.Text("Suggested for local models: Lite mode", UiTextStyle.BodyStrong);
+        var liteDesc = UiKit.Text(
+            "Keeps chat, reminders, memory, web tools, and dictation working while disabling screen capture, OCR, overlays, and app control.",
+            UiTextStyle.Caption,
+            wrap: true);
+        var liteRow = new Grid
+        {
+            ColumnDefinitions =
+            {
+                new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) },
+                new ColumnDefinition { Width = GridLength.Auto },
+            },
+            ColumnSpacing = 12,
+        };
+        var liteText = new StackPanel { Spacing = 2, Children = { liteHeader, liteDesc } };
+        Grid.SetColumn(liteText, 0);
+        Grid.SetColumn(_liteToggle, 1);
+        liteRow.Children.Add(liteText);
+        liteRow.Children.Add(_liteToggle);
+        _liteSuggestionCard = OnboardingUi.Card(null, liteRow);
+        _liteSuggestionCard.Visibility = Visibility.Collapsed;
+
         Content = OnboardingUi.Page(
             OnboardingUi.Header(Loc.Get("onboarding.modelsTitle"), Loc.Get("onboarding.modelsSubtitle")),
             providerCard,
+            _liteSuggestionCard,
             OnboardingUi.Card(Loc.Get("onboarding.noKeyTry"), quickButtons));
+        UpdateKeyHint();
     }
 
     private void ProviderCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -564,6 +600,21 @@ public sealed partial class ModelsStepPage : Page
         {
             _keyHint.Text = Loc.Format("onboarding.keyNotNeeded", providerInfo?.Name ?? Loc.Get("onboarding.thisProvider"));
         }
+
+        var isLocalProvider = IsLocalProviderName(state.Provider);
+        if (_liteSuggestionCard != null)
+        {
+            _liteSuggestionCard.Visibility = isLocalProvider ? Visibility.Visible : Visibility.Collapsed;
+            _liteToggle.IsOn = state.LiteMode;
+        }
+    }
+
+    private static bool IsLocalProviderName(string? provider)
+    {
+        if (string.IsNullOrWhiteSpace(provider)) return false;
+        var p = provider.Trim().ToLowerInvariant();
+        return p.Contains("ollama") || p.Contains("lm studio") || p.Contains("lmstudio")
+            || p.Contains("vllm") || p.Contains("local");
     }
 
     private void UseDemo()

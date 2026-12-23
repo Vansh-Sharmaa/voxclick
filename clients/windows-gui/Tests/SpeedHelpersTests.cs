@@ -94,6 +94,9 @@ public class SpeedHelpersTests
             new LocalTranscript { Text = "what is on my screen", Confidence = 0.3, Source = "system-speech" },
             hasGeminiKey: true, preferLocalOnly: true).Should().BeTrue();
         LocalSpeech.ShouldUseTranscript(
+            new LocalTranscript { Text = "invented noise sentence", Confidence = 0.09, Source = "system-speech" },
+            hasGeminiKey: true, preferLocalOnly: true).Should().BeFalse();
+        LocalSpeech.ShouldUseTranscript(
             new LocalTranscript { Text = "", Confidence = 0.9 },
             hasGeminiKey: true, preferLocalOnly: true).Should().BeFalse();
 

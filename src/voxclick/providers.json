@@ -288,6 +288,24 @@
       ]
     },
     {
+      "id": "claude-plan",
+      "name": "Claude Plan",
+      "vendor": "claude-plan",
+      "aliases": [
+        "claude-code",
+        "claude subscription"
+      ],
+      "key_envs": [],
+      "base_url": "",
+      "default_model": "sonnet",
+      "local": true,
+      "model_suggestions": [
+        "sonnet",
+        "opus",
+        "haiku"
+      ]
+    },
+    {
       "id": "demo",
       "name": "Demo",
       "vendor": "fake",

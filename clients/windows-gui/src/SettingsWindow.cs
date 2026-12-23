@@ -9,6 +9,11 @@ using Microsoft.UI.Xaml.Media;
 
 namespace VoxClick.Windows.UI;
 
+public interface ISettingsPageWithSave
+{
+    Task<bool> SavePendingAsync();
+}
+
 public sealed partial class SettingsWindow : Window
 {
     private const int WindowWidthDip = 860;
@@ -18,6 +23,8 @@ public sealed partial class SettingsWindow : Window
     private readonly Dictionary<string, NavEntry> _navEntries = new();
     private Grid? _dragRegion;
     private ContentControl _contentHost = null!;
+    private Border _saveFooterBanner = null!;
+    private TextBlock _saveFooterText = null!;
     private string _selectedTag = "ConnectionSettings";
     private EventHandler<AppTheme>? _themeHandler;
 
@@ -126,8 +133,34 @@ public sealed partial class SettingsWindow : Window
         root.Children.Add(body);
 
         // Footer: note on the left, Cancel / Save changes on the right.
+        // Save changes persists the current page's pending fields and keeps
+        // this window open so the app never looks like it quit after saving.
         var cancelButton = UiKit.SecondaryButton(Loc.Get("settings.cancel"), () => Close());
-        var saveButton = UiKit.PrimaryButton(Loc.Get("settings.save"), () => Close());
+        var saveButton = UiKit.PrimaryButton(Loc.Get("settings.save"), null);
+        _saveFooterBanner = UiKit.StatusBanner(out _saveFooterText, Loc.Get("settings.autoSave"));
+        _saveFooterBanner.Padding = new Thickness(8, 4, 8, 4);
+        saveButton.Click += async (_, _) =>
+        {
+            if (_contentHost.Content is not ISettingsPageWithSave page)
+            {
+                UiKit.SetStatusBanner(_saveFooterBanner, _saveFooterText,
+                    "Everything on this page is saved automatically.", UiStatusTone.Neutral);
+                return;
+            }
+            saveButton.IsEnabled = false;
+            try
+            {
+                UiKit.SetStatusBanner(_saveFooterBanner, _saveFooterText, "Saving…", UiStatusTone.Pending);
+                var saved = await page.SavePendingAsync();
+                UiKit.SetStatusBanner(_saveFooterBanner, _saveFooterText, saved
+                    ? "Saved. VoxClick keeps running in the tray; close this window when you are done."
+                    : "Not saved — check the message on the page.", saved ? UiStatusTone.Success : UiStatusTone.Error);
+            }
+            finally
+            {
+                saveButton.IsEnabled = true;
+            }
+        };
         var footerButtons = new StackPanel
         {
             Orientation = Orientation.Horizontal,
@@ -138,8 +171,7 @@ public sealed partial class SettingsWindow : Window
         footerButtons.Children.Add(cancelButton);
         footerButtons.Children.Add(saveButton);
 
-        var note = UiKit.Text(Loc.Get("settings.autoSave"), UiTextStyle.Caption);
-        note.VerticalAlignment = VerticalAlignment.Center;
+        var note = _saveFooterBanner;
 
         var footerGrid = new Grid
         {
@@ -166,6 +198,7 @@ public sealed partial class SettingsWindow : Window
         root.Children.Add(footer);
 
         UiKit.ApplyControlResources(root);
+        UiKit.AddEscapeAccelerator(root, Close);
         Content = root;
 
         // Select current tag after _contentHost exists.
@@ -198,8 +231,13 @@ public sealed partial class SettingsWindow : Window
             (Loc.Get("settings.navPrivacy"), "PrivacySettings", AppIconKind.Eye),
             (Loc.Get("settings.navAppNotes"), "AppNotesSettings", AppIconKind.Folder),
             (Loc.Get("settings.navReminders"), "RemindersSettings", AppIconKind.History),
+            ("Routines", "RoutinesSettings", AppIconKind.Play),
+            ("Skills", "SkillsSettings", AppIconKind.Pointer),
+            ("Connections", "ConnectionsSettings", AppIconKind.Globe),
             (Loc.Get("settings.navMemory"), "MemorySettings", AppIconKind.Search),
             (Loc.Get("settings.navHistory"), "HistorySettings", AppIconKind.History),
+            (Loc.Get("settings.navActivity"), "ActivitySettings", AppIconKind.History),
+            (Loc.Get("settings.navMemoryPrivacy"), "MemoryPrivacySettings", AppIconKind.Eye),
             (Loc.Get("settings.navQuality"), "QualitySettings", AppIconKind.Check),
         });
         AddGroup(stack, Loc.Get("settings.groupSystem"), new (string Label, string Tag, AppIconKind Icon)[]
@@ -257,6 +295,7 @@ public sealed partial class SettingsWindow : Window
             Content = row,
         };
         UiKit.ApplyButtonVisuals(button, UiButtonKind.Ghost, compact: false);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, label);
         button.Click += (_, _) => SelectTag(tag);
 
         _navEntries[tag] = new NavEntry(button, labelBlock, indicator, icon);
@@ -348,6 +387,11 @@ public sealed partial class SettingsWindow : Window
 
         _selectedTag = tag;
         UpdateNavStyles();
+        if (_saveFooterBanner != null)
+        {
+            UiKit.SetStatusBanner(_saveFooterBanner, _saveFooterText,
+                Loc.Get("settings.autoSave"), UiStatusTone.Neutral);
+        }
 
         Page? page = tag switch
         {
@@ -355,10 +399,15 @@ public sealed partial class SettingsWindow : Window
             "PermissionsSettings" => new PermissionsSettingsPage(_state),
             "PreferencesSettings" => new PreferencesSettingsPage(_state),
             "HistorySettings" => new HistorySettingsPage(_state),
+            "ActivitySettings" => new ActivitySettingsPage(),
+            "MemoryPrivacySettings" => new MemoryPrivacySettingsPage(_state),
             "QualitySettings" => new QualitySettingsPage(_state),
             "AppNotesSettings" => new AppNotesSettingsPage(),
             "PhoneSettings" => new PhoneSettingsPage(_state),
             "RemindersSettings" => new RemindersSettingsPage(),
+            "RoutinesSettings" => new RoutinesSettingsPage(),
+            "SkillsSettings" => new SkillsSettingsPage(),
+            "ConnectionsSettings" => new ConnectionsSettingsPage(),
             "MemorySettings" => new MemorySettingsPage(),
             "PracticeSettings" => new PracticeSettingsPage(_state),
             "GeneralSettings" => new GeneralSettingsPage(),
@@ -468,15 +517,23 @@ internal static class SettingsUi
 }
 
 // Settings Pages
-public sealed partial class ConnectionSettingsPage : Page
+public sealed partial class ConnectionSettingsPage : Page, ISettingsPageWithSave
 {
     private readonly AppState _state;
+    private Border _resultBanner = null!;
+    private TextBlock _resultText = null!;
+    private Func<Task<bool>>? _savePending;
 
     public ConnectionSettingsPage(AppState state)
     {
         _state = state;
         InitializeComponent();
     }
+
+    public Task<bool> SavePendingAsync() => _savePending != null ? _savePending() : Task.FromResult(true);
+
+    private void SetConnectionResult(string message, UiStatusTone tone) =>
+        UiKit.SetStatusBanner(_resultBanner, _resultText, message, tone);
 
     private void InitializeComponent()
     {
@@ -560,9 +617,11 @@ public sealed partial class ConnectionSettingsPage : Page
         }
         FillModels(savedProvider, savedModel);
 
+        var savedBaseUrl = Setting("baseUrl", "BaseUrl");
+        if (string.IsNullOrWhiteSpace(savedBaseUrl)) savedBaseUrl = BrainLaunch.BaseUrlForProvider(savedProvider);
         var baseUrlBox = UiKit.TextInput(
             "e.g. http://localhost:20128/v1 (9Router) — empty = provider default",
-            Setting("baseUrl", "BaseUrl"));
+            savedBaseUrl);
 
         var presetBaseUrls = providers
             .Select(p => ModelEndpoints.NormalizeBaseUrl(BrainLaunch.ProviderForName(p)?.DefaultBaseUrl ?? ""))
@@ -694,22 +753,50 @@ public sealed partial class ConnectionSettingsPage : Page
         whisperToggle.Foreground = UiKit.Brush("AppTextPrimaryBrush");
         whisperToggle.Toggled += (s, e) => ((Application.Current as App)?.GetService<SettingsManager>()!).Set("LocalWhisper", whisperToggle.IsOn.ToString());
 
+        _resultBanner = UiKit.StatusBanner(out _resultText,
+            "Click Test API to send a real chat request with the selected provider and model.");
+        _resultBanner.MaxWidth = 400;
+        var testButton = SettingsUi.SmallButton("Test API",
+            async () =>
+            {
+                await TestApiKeyAsync(keyBox.Password,
+                    providerCombo.SelectedItem as string ?? savedProvider, CurrentModelText(), baseUrlBox.Text);
+            },
+            AppIconKind.Refresh, primary: true);
+        var saveKeyButton = SettingsUi.SmallButton(Loc.Get("common.save"),
+            async () =>
+            {
+                await SaveApiKeyAsync(keyBox, providerCombo.SelectedItem as string ?? savedProvider,
+                    CurrentModelText(), baseUrlBox.Text, settings);
+            },
+            AppIconKind.Check);
+        _savePending = () => SaveApiKeyAsync(keyBox, providerCombo.SelectedItem as string ?? savedProvider,
+            CurrentModelText(), baseUrlBox.Text, settings);
+        var testRow = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 8,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        testRow.Children.Add(testButton);
+        testRow.Children.Add(_resultBanner);
+
         var providerSection = SettingsUi.Card(
             "Provider & model",
-            "Choose your AI provider, model and credentials. Test API sends one tiny real chat request so you can see whether the model actually answers.",
+            "Choose your AI provider, API endpoint, model and credentials. Test API sends one tiny real chat request so you can see whether the model actually answers.",
             UiKit.Field("Provider", providerCombo),
+            UiKit.Field("API endpoint (Base URL)", baseUrlBox, "API root URL, e.g. https://openrouter.ai/api/v1 or http://localhost:20128/v1 (9Router). Empty = provider default."),
             UiKit.Field("API key", keyBox, "Saved per provider in Windows Credential Manager. OpenCode Zen free models only work inside the OpenCode app; external clients need an OpenCode Go/paid key. Local servers (9Router, Ollama…) may not need one."),
             UiKit.Field("Model", modelCombo, "Type any model id, or discover vision models from your endpoint."),
-            SettingsUi.SmallButton("Test API", async () => await TestApiKeyAsync(keyBox.Password, providerCombo.SelectedItem as string ?? savedProvider, CurrentModelText(), baseUrlBox.Text, this.XamlRoot, discoverStatus), AppIconKind.Refresh, primary: true),
-            SettingsUi.SmallButton(Loc.Get("common.save"), async () => await SaveApiKeyAsync(keyBox, providerCombo.SelectedItem as string ?? savedProvider, CurrentModelText(), baseUrlBox.Text, settings, this.XamlRoot, discoverStatus), AppIconKind.Check),
+            testRow,
+            saveKeyButton,
             discoverButton,
             selectOpenCodeButton,
             discoverStatus);
 
         var endpointSection = SettingsUi.Card(
-            "Endpoint & language",
-            "Optional self-hosted or proxy endpoint, plus the language and speed used by the brain.",
-            UiKit.Field("Base URL", baseUrlBox, "OpenAI-compatible API root, e.g. http://localhost:20128/v1 for 9Router. Empty = provider default."),
+            "Language & speed",
+            "Language and processing speed used by the brain.",
             UiKit.Field("Language", langCombo),
             UiKit.Field("Processing speed", speedCombo));
 
@@ -733,14 +820,31 @@ public sealed partial class ConnectionSettingsPage : Page
                 keyBox.Password,
                 providerCombo.SelectedItem as string ?? savedProvider,
                 CurrentModelText(),
-                baseUrlBox.Text,
-                XamlRoot,
-                discoverStatus,
-                showToast: false);
+                baseUrlBox.Text);
         };
     }
 
     private bool _autoTested;
+    private CancellationTokenSource? _connectionTestCts;
+    private int _connectionTestSeq;
+    private bool _connectionSaveBusy;
+
+    private CancellationToken BeginConnectionTest(out int seq)
+    {
+        seq = ++_connectionTestSeq;
+        _connectionTestCts?.Cancel();
+        _connectionTestCts?.Dispose();
+        _connectionTestCts = new CancellationTokenSource();
+        return _connectionTestCts.Token;
+    }
+
+    private void CancelConnectionTest()
+    {
+        _connectionTestSeq++;
+        _connectionTestCts?.Cancel();
+        _connectionTestCts?.Dispose();
+        _connectionTestCts = null;
+    }
 
     private static void SetConnectionStatus(TextBlock status, string message, bool error = false, bool pending = false)
     {
@@ -769,16 +873,16 @@ public sealed partial class ConnectionSettingsPage : Page
             name => Environment.GetEnvironmentVariable(name));
     }
 
-    private async Task TestApiKeyAsync(string apiKey, string provider, string model, string baseUrl, Microsoft.UI.Xaml.XamlRoot xamlRoot, TextBlock? status = null, bool showToast = true)
+    private async Task TestApiKeyAsync(string apiKey, string provider, string model, string baseUrl)
     {
+        var token = BeginConnectionTest(out var seq);
         try
         {
             var ep = ResolveFormEndpoint(apiKey, provider, model, baseUrl);
             if (!SupportsHttpApiTest(ep))
             {
                 var skip = $"{ep.Label} does not use an HTTP chat API test (it runs locally or through its own app).";
-                if (status != null) SetConnectionStatus(status, skip);
-                if (showToast) UiKit.ShowSuccess(skip, xamlRoot);
+                SetConnectionResult(skip, UiStatusTone.Neutral);
                 return;
             }
             var info = BrainLaunch.ProviderForName(provider);
@@ -790,43 +894,36 @@ public sealed partial class ConnectionSettingsPage : Page
                 var hint = ep.Protocol == ModelProtocol.Gemini
                     ? $"Paste a {ep.Label} API key first."
                     : $"No API key saved for {ep.Label}. Paste your key above first.";
-                if (status != null) SetConnectionStatus(status, hint, error: true);
-                if (showToast) UiKit.ShowError(hint, xamlRoot);
+                SetConnectionResult(hint, UiStatusTone.Error);
                 return;
             }
             if (string.IsNullOrWhiteSpace(ep.Model))
             {
-                const string noModel = "No model selected. Type or discover a model id first.";
-                if (status != null) SetConnectionStatus(status, noModel, error: true);
-                if (showToast) UiKit.ShowError(noModel, xamlRoot);
+                SetConnectionResult("No model selected. Type or discover a model id first.", UiStatusTone.Error);
                 return;
             }
 
-            if (status != null)
-            {
-                SetConnectionStatus(status, $"Testing a real API request with {ep.Label} ({ep.Model})…", pending: true);
-            }
-            var result = await ModelClient.TestConnectionAsync(ep, CancellationToken.None);
-            if (status != null)
-            {
-                SetConnectionStatus(status, result.Ok ? $"API OK: {result.Message}" : $"API test failed: {result.Message}", error: !result.Ok);
-            }
-            if (showToast)
-            {
-                if (result.Ok) UiKit.ShowSuccess(result.Message, xamlRoot);
-                else UiKit.ShowError(result.Message, xamlRoot);
-            }
+            SetConnectionResult($"Testing a real API request with {ep.Label} ({ep.Model})…", UiStatusTone.Pending);
+            var result = await ModelClient.TestConnectionAsync(ep, token);
+            if (seq != _connectionTestSeq) return;
+            SetConnectionResult(result.Ok ? $"API OK: {result.Message}" : $"API test failed: {result.Message}",
+                result.Ok ? UiStatusTone.Success : UiStatusTone.Error);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
         }
         catch (Exception ex)
         {
-            var message = $"Could not test API: {ex.Message}";
-            if (status != null) SetConnectionStatus(status, message, error: true);
-            if (showToast) UiKit.ShowError(message, xamlRoot);
+            if (seq != _connectionTestSeq) return;
+            SetConnectionResult($"Could not test API: {ex.Message}", UiStatusTone.Error);
         }
     }
 
-    private async Task SaveApiKeyAsync(PasswordBox keyBox, string provider, string model, string baseUrl, SettingsManager settings, Microsoft.UI.Xaml.XamlRoot xamlRoot, TextBlock? status = null)
+    private async Task<bool> SaveApiKeyAsync(PasswordBox keyBox, string provider, string model, string baseUrl, SettingsManager settings)
     {
+        if (_connectionSaveBusy) return false;
+        _connectionSaveBusy = true;
+        CancelConnectionTest();
         try
         {
             var enteredKey = (keyBox.Password ?? "").Trim();
@@ -852,28 +949,22 @@ public sealed partial class ConnectionSettingsPage : Page
             if (keyRequired && string.IsNullOrWhiteSpace(ep.ApiKey))
             {
                 var message = ep.Vendor.Equals("opencode", StringComparison.OrdinalIgnoreCase)
-                    ? "Enter an OpenCode API key first. OpenCode Zen free models only work inside the OpenCode app; external clients need an OpenCode Go/paid key (opencode.ai)."
+                    ? "Enter an OpenCode API key first. OpenCode Zen free models only work inside the OpenCode app; external clients need an OpenCode API key (opencode.ai)."
                     : $"Paste a {ep.Label} API key first.";
-                if (status != null) SetConnectionStatus(status, message, error: true);
-                UiKit.ShowError(message, xamlRoot);
-                return;
+                SetConnectionResult(message, UiStatusTone.Error);
+                return false;
             }
 
             var testable = SupportsHttpApiTest(ep);
             ModelClient.ConnectionTestResult? test = null;
             if (testable)
             {
-                if (status != null)
-                {
-                    SetConnectionStatus(status, $"Testing API with {ep.Label} ({ep.Model}) before saving…", pending: true);
-                }
+                SetConnectionResult($"Testing API with {ep.Label} ({ep.Model}) before saving…", UiStatusTone.Pending);
                 test = await ModelClient.TestConnectionAsync(ep, CancellationToken.None);
                 if (test.AuthRejected)
                 {
-                    var message = $"Not saved: {test.Message}";
-                    if (status != null) SetConnectionStatus(status, message, error: true);
-                    UiKit.ShowError(message, xamlRoot);
-                    return;
+                    SetConnectionResult($"Not saved: {test.Message}", UiStatusTone.Error);
+                    return false;
                 }
             }
 
@@ -883,10 +974,8 @@ public sealed partial class ConnectionSettingsPage : Page
                 if (!string.Equals(existingKey, effectiveKey, StringComparison.Ordinal) &&
                     !CredentialManager.Write(account, effectiveKey))
                 {
-                    var message = $"Windows did not save {account}.";
-                    if (status != null) SetConnectionStatus(status, message, error: true);
-                    UiKit.ShowError(message, xamlRoot);
-                    return;
+                    SetConnectionResult($"Windows did not save {account}.", UiStatusTone.Error);
+                    return false;
                 }
             }
 
@@ -938,15 +1027,17 @@ public sealed partial class ConnectionSettingsPage : Page
                 finalMessage = $"Saved, but the real API test failed: {test?.Message ?? "unknown error"} {brainNote}";
                 finalOk = false;
             }
-            if (status != null) SetConnectionStatus(status, finalMessage, error: !finalOk);
-            if (finalOk) UiKit.ShowSuccess(finalMessage, xamlRoot);
-            else UiKit.ShowError(finalMessage, xamlRoot);
+            SetConnectionResult(finalMessage, finalOk ? UiStatusTone.Success : UiStatusTone.Error);
+            return true;
         }
         catch (Exception ex)
         {
-            var message = $"Could not save key: {ex.Message}";
-            if (status != null) SetConnectionStatus(status, message, error: true);
-            UiKit.ShowError(message, xamlRoot);
+            SetConnectionResult($"Could not save key: {ex.Message}", UiStatusTone.Error);
+            return false;
+        }
+        finally
+        {
+            _connectionSaveBusy = false;
         }
     }
 }
@@ -1588,6 +1679,431 @@ public sealed partial class PracticeSettingsPage : Page
     }
 }
 
+public sealed partial class MemoryPrivacySettingsPage : Page
+{
+    private readonly AppState _state;
+    private readonly StackPanel _destinationsPanel = new() { Spacing = 6 };
+    private readonly StackPanel _factsList = new() { Spacing = 8 };
+    private readonly StackPanel _notesList = new() { Spacing = 8 };
+    private readonly StackPanel _pathsList = new() { Spacing = 6 };
+    private readonly TextBlock _statusText = UiKit.Text("", UiTextStyle.Caption, wrap: true);
+    private readonly TextBox _factSearchBox = UiKit.TextInput("Filter remembered facts...");
+    private readonly List<(string Id, string Text, string Source)> _facts = new();
+    private string _dataDir = "";
+
+    public MemoryPrivacySettingsPage(AppState state)
+    {
+        _state = state;
+        InitializeComponent();
+        Loaded += async (_, _) => await RefreshAsync();
+    }
+
+    private void InitializeComponent()
+    {
+        _factSearchBox.TextChanged += (_, _) => RenderFacts();
+
+        var destinationsCard = SettingsUi.Card(
+            Loc.Get("privacy.whatLeaves"),
+            null,
+            _destinationsPanel);
+
+        var factsCard = SettingsUi.Card(
+            Loc.Get("privacy.rememberedFacts"),
+            null,
+            _factSearchBox,
+            _factsList);
+
+        var clearAllNotesBtn = SettingsUi.SmallButton("Clear all notes", async () =>
+        {
+            if (!await UiKit.ShowConfirm("Clear all per-app notes?", XamlRoot)) return;
+            var res = await BrainCli.RunAsync("notes", "clear");
+            if (res == null || res.ExitCode != 0)
+            {
+                _statusText.Text = res?.Stderr ?? "Failed to clear notes.";
+                return;
+            }
+            await RefreshAsync();
+        }, AppIconKind.Stop);
+
+        var notesCard = SettingsUi.Card(
+            Loc.Get("privacy.perAppNotes"),
+            null,
+            clearAllNotesBtn,
+            _notesList);
+
+        var dataActions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        dataActions.Children.Add(SettingsUi.SmallButton(Loc.Get("privacy.openFolder"), () =>
+        {
+            if (!string.IsNullOrWhiteSpace(_dataDir) && System.IO.Directory.Exists(_dataDir))
+            {
+                try
+                {
+                    System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe", _dataDir) { UseShellExecute = true });
+                }
+                catch (Exception ex)
+                {
+                    _statusText.Text = ex.Message;
+                }
+            }
+            else
+            {
+                _statusText.Text = "Data folder does not exist yet.";
+            }
+        }, AppIconKind.Folder));
+        dataActions.Children.Add(SettingsUi.SmallButton(Loc.Get("privacy.clearUsage"), async () =>
+        {
+            if (!await UiKit.ShowConfirm("Clear all recorded token usage?", XamlRoot)) return;
+            var res = await BrainCli.RunAsync("usage", "--clear", "--json");
+            if (res == null || res.ExitCode != 0)
+            {
+                _statusText.Text = res?.Stderr ?? "Failed to clear usage.";
+                return;
+            }
+            await RefreshAsync();
+        }, AppIconKind.Stop));
+        dataActions.Children.Add(SettingsUi.SmallButton(Loc.Get("privacy.clearActivity"), async () =>
+        {
+            if (!await UiKit.ShowConfirm("Clear all activity records?", XamlRoot)) return;
+            var res = await BrainCli.RunAsync("activity", "clear", "--json");
+            if (res == null || res.ExitCode != 0)
+            {
+                _statusText.Text = res?.Stderr ?? "Failed to clear activity.";
+                return;
+            }
+            await RefreshAsync();
+        }, AppIconKind.Stop));
+
+        var localDataCard = SettingsUi.Card(
+            Loc.Get("privacy.localData"),
+            null,
+            dataActions,
+            _pathsList);
+
+        Content = SettingsUi.Page(
+            Loc.Get("settings.pageMemoryPrivacy"),
+            Loc.Get("settings.pageMemoryPrivacySubtitle"),
+            _statusText,
+            destinationsCard,
+            factsCard,
+            notesCard,
+            localDataCard);
+    }
+
+    private async Task RefreshAsync()
+    {
+        _statusText.Text = "";
+        _destinationsPanel.Children.Clear();
+        _facts.Clear();
+        _factsList.Children.Clear();
+        _notesList.Children.Clear();
+        _pathsList.Children.Clear();
+
+        var res = await BrainCli.RunAsync("privacy", "report", "--json");
+        if (res == null || res.ExitCode != 0 || string.IsNullOrWhiteSpace(res.Stdout))
+        {
+            _statusText.Text = res?.Stderr ?? "Could not load Memory & Privacy report.";
+            return;
+        }
+
+        try
+        {
+            using var doc = System.Text.Json.JsonDocument.Parse(res.Stdout);
+            var root = doc.RootElement;
+
+            if (root.TryGetProperty("destinations", out var dest))
+            {
+                var primary = dest.TryGetProperty("provider", out var p) ? p.GetString() ?? "" : "";
+                var decider = dest.TryGetProperty("decider", out var d) ? d.GetString() ?? "" : "";
+                var offline = dest.TryGetProperty("offline_provider", out var op) ? op.GetString() ?? "" : "";
+                var lite = dest.TryGetProperty("lite_mode", out var lm) && lm.GetBoolean();
+                var appNotesFlag = dest.TryGetProperty("app_notes", out var anf) && anf.GetBoolean();
+                var fallbacks = new List<string>();
+                if (dest.TryGetProperty("fallback_providers", out var fbs) && fbs.ValueKind == System.Text.Json.JsonValueKind.Array)
+                {
+                    foreach (var fb in fbs.EnumerateArray())
+                    {
+                        var s = fb.GetString();
+                        if (!string.IsNullOrWhiteSpace(s)) fallbacks.Add(s);
+                    }
+                }
+                _destinationsPanel.Children.Add(UiKit.Text($"Primary provider: {primary}", UiTextStyle.Body, wrap: true));
+                _destinationsPanel.Children.Add(UiKit.Text($"Decider: {(string.IsNullOrWhiteSpace(decider) ? "same as primary" : decider)}", UiTextStyle.Body, wrap: true));
+                _destinationsPanel.Children.Add(UiKit.Text($"Fallback chain: {(fallbacks.Count == 0 ? "none" : string.Join(", ", fallbacks))}", UiTextStyle.Body, wrap: true));
+                _destinationsPanel.Children.Add(UiKit.Text($"Offline fallback: {(string.IsNullOrWhiteSpace(offline) ? "none" : offline)}", UiTextStyle.Body, wrap: true));
+                _destinationsPanel.Children.Add(UiKit.Text($"Lite mode: {(lite ? "ON (no screen/app control)" : "OFF")} · Private mode: {(_state.CaptureMode == "app" ? $"ON ({_state.PrivateApp})" : "OFF")} · App notes: {(appNotesFlag ? "ON" : "OFF")}", UiTextStyle.Caption, wrap: true));
+            }
+
+            if (root.TryGetProperty("memory", out var mem) && mem.TryGetProperty("facts", out var factsEl))
+            {
+                foreach (var f in factsEl.EnumerateArray())
+                {
+                    var id = f.TryGetProperty("id", out var idEl)
+                        ? (idEl.ValueKind == System.Text.Json.JsonValueKind.String ? idEl.GetString() ?? "" : idEl.ToString())
+                        : "";
+                    var text = f.TryGetProperty("text", out var tEl) ? tEl.GetString() ?? "" : "";
+                    var src = f.TryGetProperty("source", out var sEl) ? sEl.GetString() ?? "" : "";
+                    _facts.Add((id, text, src));
+                }
+            }
+            RenderFacts();
+
+            if (root.TryGetProperty("app_notes", out var notesEl) && notesEl.ValueKind == System.Text.Json.JsonValueKind.Object)
+            {
+                bool anyNotes = false;
+                foreach (var prop in notesEl.EnumerateObject())
+                {
+                    anyNotes = true;
+                    var appName = prop.Name;
+                    var lines = new List<string>();
+                    foreach (var ln in prop.Value.EnumerateArray())
+                    {
+                        var s = ln.GetString();
+                        if (!string.IsNullOrWhiteSpace(s)) lines.Add(s);
+                    }
+                    var removeBtn = SettingsUi.SmallButton("Delete", async () =>
+                    {
+                        if (!await UiKit.ShowConfirm($"Delete notes for {appName}?", XamlRoot)) return;
+                        var r = await BrainCli.RunAsync("notes", "remove", appName);
+                        if (r == null || r.ExitCode != 0)
+                        {
+                            _statusText.Text = r?.Stderr ?? $"Failed to remove notes for {appName}.";
+                            return;
+                        }
+                        await RefreshAsync();
+                    }, AppIconKind.Stop);
+                    _notesList.Children.Add(SettingsUi.Row(appName, string.Join(" | ", lines), removeBtn, AppIconKind.Folder));
+                }
+                if (!anyNotes)
+                {
+                    _notesList.Children.Add(UiKit.Text("No per-app notes stored.", UiTextStyle.Caption));
+                }
+            }
+
+            if (root.TryGetProperty("local_paths", out var pathsEl))
+            {
+                foreach (var p in pathsEl.EnumerateArray())
+                {
+                    var name = p.TryGetProperty("name", out var nEl) ? nEl.GetString() ?? "" : "";
+                    var path = p.TryGetProperty("path", out var pEl) ? pEl.GetString() ?? "" : "";
+                    var exists = p.TryGetProperty("exists", out var eEl) && eEl.GetBoolean();
+                    var bytes = p.TryGetProperty("bytes", out var bEl) ? bEl.GetInt64() : 0;
+                    if (name == "data_dir") _dataDir = path;
+                    var sizeText = exists ? (name == "data_dir" ? "directory" : $"{bytes} bytes") : "not created";
+                    _pathsList.Children.Add(UiKit.Text($"{name}: {path} ({sizeText})", UiTextStyle.Caption, wrap: true));
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            _statusText.Text = ex.Message;
+        }
+    }
+
+    private void RenderFacts()
+    {
+        _factsList.Children.Clear();
+        var query = (_factSearchBox.Text ?? "").Trim();
+        var shown = 0;
+        foreach (var (id, text, src) in _facts)
+        {
+            if (!string.IsNullOrEmpty(query) && !text.Contains(query, StringComparison.OrdinalIgnoreCase))
+                continue;
+            shown++;
+            var editBox = UiKit.TextInput("Fact text");
+            editBox.Text = text;
+            var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+            actions.Children.Add(SettingsUi.SmallButton("Save", async () =>
+            {
+                var updated = (editBox.Text ?? "").Trim();
+                if (string.IsNullOrEmpty(updated)) return;
+                var r = await BrainCli.RunAsync("memory", "edit", id, updated, "--json");
+                if (r == null || r.ExitCode != 0)
+                {
+                    _statusText.Text = r?.Stderr ?? "Failed to update fact.";
+                    return;
+                }
+                await RefreshAsync();
+            }, AppIconKind.Check));
+            actions.Children.Add(SettingsUi.SmallButton("Delete", async () =>
+            {
+                if (!await UiKit.ShowConfirm("Delete this remembered fact?", XamlRoot)) return;
+                var r = await BrainCli.RunAsync("memory", "delete", id, "--json");
+                if (r == null || r.ExitCode != 0)
+                {
+                    _statusText.Text = r?.Stderr ?? "Failed to delete fact.";
+                    return;
+                }
+                await RefreshAsync();
+            }, AppIconKind.Stop));
+            var body = new StackPanel { Spacing = 4, Children = { editBox, UiKit.Text($"Source: {src}", UiTextStyle.Caption) } };
+            _factsList.Children.Add(SettingsUi.Card($"Fact #{id}", null, body, actions));
+        }
+        if (shown == 0)
+        {
+            _factsList.Children.Add(UiKit.Text("No remembered facts.", UiTextStyle.Caption));
+        }
+    }
+}
+
+public sealed partial class ActivitySettingsPage : Page
+{
+    private readonly StackPanel _activityList = new() { Spacing = 8 };
+    private readonly StackPanel _approvalsList = new() { Spacing = 8 };
+    private readonly TextBlock _statusText = UiKit.Text("", UiTextStyle.Caption, wrap: true);
+    private string _filter = "all";
+
+    public ActivitySettingsPage()
+    {
+        InitializeComponent();
+        Loaded += async (_, _) => await RefreshAsync();
+    }
+
+    private void InitializeComponent()
+    {
+        var filters = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        filters.Children.Add(SettingsUi.SmallButton(Loc.Get("activity.filterAll"), () => { _filter = "all"; _ = RefreshAsync(); }));
+        filters.Children.Add(SettingsUi.SmallButton(Loc.Get("activity.filterFailed"), () => { _filter = "failed"; _ = RefreshAsync(); }));
+        filters.Children.Add(SettingsUi.SmallButton(Loc.Get("activity.filterRoutines"), () => { _filter = "routine"; _ = RefreshAsync(); }));
+        filters.Children.Add(SettingsUi.SmallButton(Loc.Get("activity.filterApprovals"), () => { _filter = "approval"; _ = RefreshAsync(); }));
+        filters.Children.Add(SettingsUi.SmallButton(Loc.Get("activity.clear"), async () =>
+        {
+            await BrainCli.RunAsync("activity", "clear", "--json");
+            await RefreshAsync();
+        }, AppIconKind.Stop));
+
+        var activityCard = SettingsUi.Card(
+            Loc.Get("settings.pageActivity"),
+            Loc.Get("settings.pageActivitySubtitle"),
+            filters,
+            _statusText,
+            _activityList);
+
+        var approvalsCard = SettingsUi.Card(
+            Loc.Get("activity.alwaysAllowed"),
+            null,
+            _approvalsList);
+
+        Content = SettingsUi.Page(
+            Loc.Get("settings.pageActivity"),
+            Loc.Get("settings.pageActivitySubtitle"),
+            activityCard,
+            approvalsCard);
+    }
+
+    private async Task RefreshAsync()
+    {
+        _activityList.Children.Clear();
+        _approvalsList.Children.Clear();
+        _statusText.Text = "";
+
+        var actArgs = new List<string> { "activity", "list", "--limit", "50", "--json" };
+        if (_filter == "failed") actArgs.Add("--failed");
+        else if (_filter is "routine" or "approval") { actArgs.Add("--kind"); actArgs.Add(_filter); }
+
+        var actRes = await BrainCli.RunAsync(actArgs.ToArray());
+        if (actRes == null || string.IsNullOrWhiteSpace(actRes.Stdout))
+        {
+            _activityList.Children.Add(UiKit.Text(Loc.Get("activity.empty"), UiTextStyle.Caption));
+        }
+        else
+        {
+            try
+            {
+                using var doc = System.Text.Json.JsonDocument.Parse(actRes.Stdout);
+                if (doc.RootElement.GetArrayLength() == 0)
+                {
+                    _activityList.Children.Add(UiKit.Text(Loc.Get("activity.empty"), UiTextStyle.Caption));
+                }
+                else
+                {
+                    foreach (var row in doc.RootElement.EnumerateArray())
+                    {
+                        var kind = row.TryGetProperty("kind", out var k) ? k.GetString() ?? "" : "";
+                        var status = row.TryGetProperty("status", out var s) ? s.GetString() ?? "" : "";
+                        var summary = row.TryGetProperty("summary", out var sm) ? sm.GetString() ?? "" : "";
+                        var error = row.TryGetProperty("error", out var er) ? er.GetString() ?? "" : "";
+                        var hasRoutineId = row.TryGetProperty("routine_id", out var ridEl) && ridEl.ValueKind == System.Text.Json.JsonValueKind.Number;
+                        var routineId = hasRoutineId ? ridEl.GetInt32() : 0;
+
+                        var stack = new StackPanel
+                        {
+                            Spacing = 4,
+                            Children =
+                            {
+                                UiKit.Text($"[{kind}] {status} — {summary}", UiTextStyle.BodyStrong, wrap: true),
+                            }
+                        };
+                        if (!string.IsNullOrWhiteSpace(error))
+                        {
+                            stack.Children.Add(UiKit.Text(error, UiTextStyle.Caption, wrap: true));
+                        }
+                        if (kind == "routine" && hasRoutineId)
+                        {
+                            var idCopy = routineId;
+                            stack.Children.Add(SettingsUi.SmallButton(Loc.Get("activity.runAgain"), async () =>
+                            {
+                                _statusText.Text = $"Running routine {idCopy}...";
+                                var runRes = await BrainCli.RunAsync("routines", "run", idCopy.ToString(), "--json");
+                                await RefreshAsync();
+                                if (runRes == null || runRes.ExitCode != 0)
+                                {
+                                    _statusText.Text = !string.IsNullOrWhiteSpace(runRes?.Stderr)
+                                        ? runRes.Stderr
+                                        : $"Failed to run routine {idCopy}.";
+                                }
+                            }, AppIconKind.Play));
+                        }
+                        _activityList.Children.Add(new Border
+                        {
+                            Padding = new Thickness(10),
+                            CornerRadius = new CornerRadius(UiTokens.RadiusSmall),
+                            BorderBrush = UiKit.Brush("AppBorderSubtleBrush"),
+                            BorderThickness = new Thickness(1),
+                            Child = stack,
+                        });
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                _statusText.Text = ex.Message;
+            }
+        }
+
+        var appRes = await BrainCli.RunAsync("approvals", "list", "--json");
+        if (appRes == null || string.IsNullOrWhiteSpace(appRes.Stdout))
+        {
+            _approvalsList.Children.Add(UiKit.Text(Loc.Get("activity.emptyApprovals"), UiTextStyle.Caption));
+            return;
+        }
+        try
+        {
+            using var doc = System.Text.Json.JsonDocument.Parse(appRes.Stdout);
+            if (doc.RootElement.GetArrayLength() == 0)
+            {
+                _approvalsList.Children.Add(UiKit.Text(Loc.Get("activity.emptyApprovals"), UiTextStyle.Caption));
+                return;
+            }
+            foreach (var row in doc.RootElement.EnumerateArray())
+            {
+                var id = row.GetProperty("id").GetString() ?? "";
+                var key = row.GetProperty("key").GetString() ?? "";
+                var label = row.TryGetProperty("label", out var lb) ? lb.GetString() ?? key : key;
+                var revokeBtn = SettingsUi.SmallButton(Loc.Get("activity.revoke"), async () =>
+                {
+                    await BrainCli.RunAsync("approvals", "revoke", id, "--json");
+                    await RefreshAsync();
+                }, AppIconKind.Stop);
+                _approvalsList.Children.Add(SettingsUi.Row(label, key, revokeBtn, AppIconKind.Shield));
+            }
+        }
+        catch (Exception ex)
+        {
+            _approvalsList.Children.Add(UiKit.Text(ex.Message, UiTextStyle.Caption, wrap: true));
+        }
+    }
+}
+
 public sealed partial class HistorySettingsPage : Page
 {
     private readonly AppState _state;
@@ -1949,6 +2465,516 @@ public sealed partial class RemindersSettingsPage : Page
             : "";
 }
 
+public sealed partial class RoutinesSettingsPage : Page
+{
+    private readonly StackPanel _list = new() { Spacing = 8 };
+    private readonly TextBox _titleBox = UiKit.TextInput("Title (e.g. Morning weather)");
+    private readonly TextBox _instructionBox = UiKit.TextInput("Instruction (e.g. check weather in Delhi)");
+    private readonly TextBox _whenBox = UiKit.TextInput("Schedule (e.g. daily at 08:30, weekdays at 09:00)");
+    private readonly TextBlock _statusText = UiKit.Text("", UiTextStyle.Caption, wrap: true);
+
+    private sealed record RoutineItem(
+        int Id, string Text, string Instruction, string Repeat, double DueAt,
+        string NextRun, string LastRun, string LastResult, string LastRunId, bool Paused, bool Done);
+
+    private int? _editingId;
+    private readonly Button _addButton;
+
+    public RoutinesSettingsPage()
+    {
+        _addButton = SettingsUi.SmallButton("Add Routine", null, AppIconKind.Plus, primary: true);
+        InitializeComponent();
+        Loaded += async (_, _) => await RefreshAsync();
+    }
+
+    private void InitializeComponent()
+    {
+        _addButton.Click += async (_, _) =>
+        {
+            var title = _titleBox.Text?.Trim() ?? "";
+            var instruction = _instructionBox.Text?.Trim() ?? "";
+            var when = _whenBox.Text?.Trim() ?? "";
+            if (title.Length == 0 || instruction.Length == 0 || when.Length == 0)
+            {
+                _statusText.Text = "Title, instruction, and schedule are required.";
+                return;
+            }
+            _addButton.IsEnabled = false;
+            var res = _editingId is int editId
+                ? await BrainCli.RunAsync("routines", "edit", editId.ToString(), "--title", title, "--instruction", instruction, "--when", when, "--json")
+                : await BrainCli.RunAsync("routines", "add", title, instruction, when, "--json");
+            if (res == null || res.ExitCode != 0)
+            {
+                _statusText.Text = string.IsNullOrWhiteSpace(res?.Stderr) ? "Could not save routine." : res!.Stderr.Trim();
+            }
+            else
+            {
+                _statusText.Text = _editingId != null ? "Routine updated." : "Routine added.";
+                _editingId = null;
+                _addButton.Content = "Add Routine";
+                _titleBox.Text = "";
+                _instructionBox.Text = "";
+                _whenBox.Text = "";
+                await RefreshAsync();
+            }
+            _addButton.IsEnabled = true;
+        };
+
+        var addCard = SettingsUi.Card(
+            "New Routine",
+            "Scheduled agent jobs run their instruction through the normal router and safety gate. Sensitive actions still ask for confirmation.",
+            UiKit.Field("Title", _titleBox),
+            UiKit.Field("Instruction", _instructionBox),
+            UiKit.Field("Schedule", _whenBox),
+            _addButton,
+            _statusText);
+
+        var listCard = SettingsUi.Card(
+            "Routines",
+            "Active and paused scheduled agent jobs.",
+            _list);
+
+        Content = SettingsUi.Page(
+            "Routines",
+            "Scheduled agent jobs with claim-before-run and full safety-gate enforcement.",
+            addCard,
+            listCard);
+    }
+
+    private async Task RefreshAsync()
+    {
+        _list.Children.Clear();
+        var result = await BrainCli.RunAsync("routines", "list", "--json");
+        if (result == null || string.IsNullOrWhiteSpace(result.Stdout))
+        {
+            _list.Children.Add(UiKit.Text("No routines yet.", UiTextStyle.Caption));
+            return;
+        }
+        try
+        {
+            using var doc = System.Text.Json.JsonDocument.Parse(result.Stdout);
+            if (doc.RootElement.ValueKind != System.Text.Json.JsonValueKind.Array || doc.RootElement.GetArrayLength() == 0)
+            {
+                _list.Children.Add(UiKit.Text("No routines yet.", UiTextStyle.Caption));
+                return;
+            }
+            foreach (var el in doc.RootElement.EnumerateArray())
+            {
+                var id = el.GetProperty("id").GetInt32();
+                var text = el.GetProperty("text").GetString() ?? "";
+                var instruction = el.TryGetProperty("instruction", out var inst) ? inst.GetString() ?? "" : "";
+                var nextRun = el.TryGetProperty("next_run", out var nr) ? nr.GetString() ?? "" : "";
+                var lastRun = el.TryGetProperty("last_run", out var lr) ? lr.GetString() ?? "never" : "never";
+                var lastResult = el.TryGetProperty("last_result", out var lres) ? lres.GetString() ?? "" : "";
+                var lastRunId = el.TryGetProperty("last_run_id", out var lrid) ? lrid.GetString() ?? "" : "";
+                var paused = el.TryGetProperty("paused", out var p) && p.GetBoolean();
+                var done = el.TryGetProperty("done", out var d) && d.GetBoolean();
+                var stateLabel = paused ? "Paused" : (done ? "Done" : "Active");
+
+                var titleBlock = UiKit.Text($"{text} [{stateLabel}]", UiTextStyle.BodyStrong, wrap: true);
+                var instBlock = UiKit.Text(instruction, UiTextStyle.Caption, wrap: true);
+                var runInfo = $"Next: {nextRun}  |  Last: {lastRun}";
+                if (!string.IsNullOrWhiteSpace(lastResult)) runInfo += $" ({lastResult})";
+                if (!string.IsNullOrWhiteSpace(lastRunId)) runInfo += $" [{lastRunId}]";
+                var metaBlock = UiKit.Text(runInfo, UiTextStyle.Caption, wrap: true);
+
+                var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+                buttons.Children.Add(SettingsUi.SmallButton("Run now", async () =>
+                {
+                    _statusText.Text = $"Running routine {id}...";
+                    await BrainCli.RunAsync("routines", "run", id.ToString(), "--json");
+                    _statusText.Text = $"Routine {id} finished.";
+                    await RefreshAsync();
+                }, AppIconKind.Play));
+                buttons.Children.Add(SettingsUi.SmallButton(paused ? "Resume" : "Pause", async () =>
+                {
+                    await BrainCli.RunAsync("routines", paused ? "resume" : "pause", id.ToString(), "--json");
+                    await RefreshAsync();
+                }, AppIconKind.Stop));
+                buttons.Children.Add(SettingsUi.SmallButton("Edit", () =>
+                {
+                    _editingId = id;
+                    _titleBox.Text = text;
+                    _instructionBox.Text = instruction;
+                    _whenBox.Text = nextRun;
+                    _addButton.Content = "Save Routine";
+                    _statusText.Text = $"Editing routine {id}.";
+                }, AppIconKind.Sliders));
+                buttons.Children.Add(SettingsUi.SmallButton("Delete", async () =>
+                {
+                    await BrainCli.RunAsync("routines", "delete", id.ToString(), "--json");
+                    await RefreshAsync();
+                }, AppIconKind.Stop));
+
+                var row = new StackPanel { Spacing = 4, Children = { titleBlock, instBlock, metaBlock, buttons } };
+                _list.Children.Add(new Border
+                {
+                    Padding = new Thickness(10),
+                    CornerRadius = new CornerRadius(UiTokens.RadiusSmall),
+                    BorderBrush = UiKit.Brush("AppBorderSubtleBrush"),
+                    BorderThickness = new Thickness(1),
+                    Child = row,
+                });
+            }
+        }
+        catch (Exception ex)
+        {
+            _list.Children.Add(UiKit.Text($"Could not load routines: {ex.Message}", UiTextStyle.Caption, wrap: true));
+        }
+    }
+}
+
+public sealed partial class SkillsSettingsPage : Page
+{
+    private readonly StackPanel _list = new() { Spacing = 8 };
+    private readonly TextBox _urlBox = UiKit.TextInput("https://raw.githubusercontent.com/.../SKILL.md");
+    private readonly TextBlock _previewText = UiKit.Text("", UiTextStyle.Caption, wrap: true);
+    private readonly Button _confirmInstallButton;
+    private string _pendingInstallUrl = "";
+
+    public SkillsSettingsPage()
+    {
+        _confirmInstallButton = SettingsUi.SmallButton("Confirm & Install", () => { _ = ConfirmInstallAsync(); }, AppIconKind.Check, primary: true);
+        _confirmInstallButton.Visibility = Visibility.Collapsed;
+        InitializeComponent();
+        Loaded += async (_, _) => await RefreshAsync();
+    }
+
+    private void InitializeComponent()
+    {
+        var autoToggle = new ToggleSwitch { OnContent = "On", OffContent = "Off" };
+        autoToggle.SetBinding(ToggleSwitch.IsOnProperty, new Microsoft.UI.Xaml.Data.Binding
+        {
+            Source = App.Current.GetService<AppState>(),
+            Path = new PropertyPath(nameof(AppState.LearnSkillsAuto)),
+            Mode = Microsoft.UI.Xaml.Data.BindingMode.TwoWay
+        });
+
+        var learnCard = SettingsUi.Card(
+            "Learn from runs",
+            "Say \"Remember how to do this\" after a successful live run, or enable automatic learning (off by default; never captures passwords or credentials).",
+            SettingsUi.Row("Learn skills automatically", "Successful non-sensitive runs may be saved as shortcuts.", autoToggle, AppIconKind.Check));
+
+        var previewBtn = SettingsUi.SmallButton("Preview URL", () => { _ = PreviewUrlAsync(); }, AppIconKind.Search, primary: true);
+        var urlRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = UiTokens.Space2 };
+        _urlBox.Width = 360;
+        urlRow.Children.Add(_urlBox);
+        urlRow.Children.Add(previewBtn);
+        urlRow.Children.Add(_confirmInstallButton);
+
+        var installCard = SettingsUi.Card(
+            "Install skill by URL",
+            "Fetches and validates a SKILL.md or JSON workflow definition without executing anything. Explicit confirmation is required before saving.",
+            urlRow,
+            _previewText);
+
+        var listCard = SettingsUi.Card(
+            "Saved Skills, Workflows & Shortcuts",
+            "All steps run through the ordinary parser and safety gate.",
+            _list);
+
+        Content = SettingsUi.Page(
+            "Skills",
+            "Unified workflows, learned shortcuts, and URL-installed skills.",
+            learnCard,
+            installCard,
+            listCard);
+    }
+
+    private async Task PreviewUrlAsync()
+    {
+        var url = _urlBox.Text?.Trim() ?? "";
+        if (url.Length == 0) return;
+        _previewText.Text = "Fetching skill preview...";
+        _confirmInstallButton.Visibility = Visibility.Collapsed;
+        var res = await BrainCli.RunAsync("skills", "install", url, "--preview", "--json");
+        if (res == null || res.ExitCode != 0 || string.IsNullOrWhiteSpace(res.Stdout))
+        {
+            _previewText.Text = res?.Stderr?.Trim() ?? "Could not fetch skill.";
+            return;
+        }
+        try
+        {
+            using var doc = System.Text.Json.JsonDocument.Parse(res.Stdout);
+            var preview = doc.RootElement.GetProperty("preview");
+            var name = preview.GetProperty("name").GetString() ?? "";
+            var desc = preview.GetProperty("description").GetString() ?? "";
+            var steps = new List<string>();
+            foreach (var s in preview.GetProperty("steps").EnumerateArray())
+            {
+                steps.Add(s.GetString() ?? "");
+            }
+            _pendingInstallUrl = url;
+            _previewText.Text = $"Name: {name}\nDescription: {desc}\nSteps ({steps.Count}):\n  - " + string.Join("\n  - ", steps);
+            _confirmInstallButton.Visibility = Visibility.Visible;
+        }
+        catch (Exception ex)
+        {
+            _previewText.Text = $"Invalid preview: {ex.Message}";
+        }
+    }
+
+    private async Task ConfirmInstallAsync()
+    {
+        if (string.IsNullOrWhiteSpace(_pendingInstallUrl)) return;
+        var res = await BrainCli.RunAsync("skills", "install", _pendingInstallUrl, "--yes", "--json");
+        _confirmInstallButton.Visibility = Visibility.Collapsed;
+        _pendingInstallUrl = "";
+        _urlBox.Text = "";
+        _previewText.Text = res != null && res.ExitCode == 0 ? "Skill installed." : (res?.Stderr?.Trim() ?? "Install failed.");
+        await RefreshAsync();
+    }
+
+    private async Task RefreshAsync()
+    {
+        _list.Children.Clear();
+        var res = await BrainCli.RunAsync("skills", "list", "--json");
+        if (res == null || string.IsNullOrWhiteSpace(res.Stdout))
+        {
+            _list.Children.Add(UiKit.Text("No skills saved yet.", UiTextStyle.Caption));
+            return;
+        }
+        try
+        {
+            using var doc = System.Text.Json.JsonDocument.Parse(res.Stdout);
+            var root = doc.RootElement;
+            int count = 0;
+
+            void AddItem(string kind, string name, string detail)
+            {
+                count++;
+                var btns = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+                if (kind != "shortcut")
+                {
+                    btns.Children.Add(SettingsUi.SmallButton("Run (dry-run)", async () =>
+                    {
+                        var runRes = await BrainCli.RunAsync("skills", "run", name, "--dry-run", "--json");
+                        if (runRes == null || runRes.ExitCode != 0)
+                        {
+                            _previewText.Text = string.IsNullOrWhiteSpace(runRes?.Stderr)
+                                ? $"Dry-run failed for {name}."
+                                : runRes!.Stderr.Trim();
+                        }
+                        else
+                        {
+                            _previewText.Text = $"Dry-run succeeded for {name}.";
+                        }
+                    }, AppIconKind.Play));
+                }
+                btns.Children.Add(SettingsUi.SmallButton("Delete", async () =>
+                {
+                    var rmRes = await BrainCli.RunAsync("skills", "remove", name, "--json");
+                    if (rmRes == null || rmRes.ExitCode != 0)
+                    {
+                        _previewText.Text = string.IsNullOrWhiteSpace(rmRes?.Stderr)
+                            ? $"Failed to remove {name}."
+                            : rmRes!.Stderr.Trim();
+                        return;
+                    }
+                    await RefreshAsync();
+                }, AppIconKind.Stop));
+                var stack = new StackPanel
+                {
+                    Spacing = 4,
+                    Children =
+                    {
+                        UiKit.Text($"[{kind}] {name}", UiTextStyle.BodyStrong, wrap: true),
+                        UiKit.Text(detail, UiTextStyle.Caption, wrap: true),
+                        btns
+                    }
+                };
+                _list.Children.Add(new Border
+                {
+                    Padding = new Thickness(10),
+                    CornerRadius = new CornerRadius(UiTokens.RadiusSmall),
+                    BorderBrush = UiKit.Brush("AppBorderSubtleBrush"),
+                    BorderThickness = new Thickness(1),
+                    Child = stack,
+                });
+            }
+
+            if (root.TryGetProperty("workflows", out var wfs))
+                foreach (var w in wfs.EnumerateArray())
+                    AddItem("workflow", w.GetProperty("name").GetString() ?? "", w.GetProperty("body").GetString() ?? "");
+
+            if (root.TryGetProperty("installed", out var inst))
+                foreach (var i in inst.EnumerateArray())
+                    AddItem("installed", i.GetProperty("name").GetString() ?? "", i.GetProperty("description").GetString() ?? "");
+
+            if (root.TryGetProperty("shortcuts", out var scs))
+                foreach (var s in scs.EnumerateArray())
+                    AddItem("shortcut", s.GetProperty("template").GetString() ?? "", string.Join("; ", s.GetProperty("lines").EnumerateArray().Select(x => x.GetString() ?? "")));
+
+            if (count == 0)
+                _list.Children.Add(UiKit.Text("No skills saved yet.", UiTextStyle.Caption));
+        }
+        catch (Exception ex)
+        {
+            _list.Children.Add(UiKit.Text($"Could not load skills: {ex.Message}", UiTextStyle.Caption, wrap: true));
+        }
+    }
+}
+
+public sealed partial class ConnectionsSettingsPage : Page
+{
+    private readonly StackPanel _serversList = new() { Spacing = 8 };
+    private readonly TextBox _nameBox = UiKit.TextInput("Server name (e.g. github)");
+    private readonly ComboBox _transportCombo = SettingsUi.Combo(new[] { "stdio", "streamable_http", "sse" });
+    private readonly TextBox _targetBox = UiKit.TextInput("Command (for stdio) or https://... URL");
+    private readonly TextBox _argsBox = UiKit.TextInput("Args (space-separated, stdio) or token env var (HTTP)");
+    private readonly TextBlock _statusText = UiKit.Text("", UiTextStyle.Caption, wrap: true);
+
+    public ConnectionsSettingsPage()
+    {
+        InitializeComponent();
+        Loaded += async (_, _) => await RefreshAsync();
+    }
+
+    private void InitializeComponent()
+    {
+        _transportCombo.SelectedItem = "stdio";
+        var addBtn = SettingsUi.SmallButton("Add Server", () => { _ = AddServerAsync(); }, AppIconKind.Plus, primary: true);
+        var addCard = SettingsUi.Card(
+            "Add MCP Server",
+            "Config is stored owner-only in ~/.voxclick/connections.json. Newly discovered tools default to disabled until you review and enable them.",
+            UiKit.Field("Name", _nameBox),
+            UiKit.Field("Transport", _transportCombo),
+            UiKit.Field("Command / URL", _targetBox),
+            UiKit.Field("Args / Token Env Var", _argsBox),
+            addBtn,
+            _statusText);
+
+        var listCard = SettingsUi.Card(
+            "Configured Connections & Tool Permissions",
+            "Inspect a server to discover its tools, then enable only the tools you trust.",
+            _serversList);
+
+        Content = SettingsUi.Page(
+            "Connections (MCP)",
+            "External MCP servers and per-tool permission review.",
+            addCard,
+            listCard);
+    }
+
+    private async Task AddServerAsync()
+    {
+        var name = _nameBox.Text?.Trim() ?? "";
+        var transport = _transportCombo.SelectedItem as string ?? "stdio";
+        var target = _targetBox.Text?.Trim() ?? "";
+        var extra = _argsBox.Text?.Trim() ?? "";
+        if (name.Length == 0 || target.Length == 0) return;
+
+        BrainCli.Result? res;
+        if (transport == "stdio")
+        {
+            var args = new List<string> { "connections", "add-stdio", name, target };
+            if (extra.Length > 0) args.AddRange(extra.Split(' ', StringSplitOptions.RemoveEmptyEntries));
+            args.Add("--json");
+            res = await BrainCli.RunAsync(args.ToArray());
+        }
+        else
+        {
+            var args = new List<string> { "connections", "add-url", name, target, "--transport", transport };
+            if (extra.Length > 0) { args.Add("--token-env"); args.Add(extra); }
+            args.Add("--json");
+            res = await BrainCli.RunAsync(args.ToArray());
+        }
+        _statusText.Text = res != null && res.ExitCode == 0 ? $"Added {name}." : (res?.Stderr?.Trim() ?? "Failed to add server.");
+        _nameBox.Text = "";
+        _targetBox.Text = "";
+        _argsBox.Text = "";
+        await RefreshAsync();
+    }
+
+    private async Task RefreshAsync()
+    {
+        _serversList.Children.Clear();
+        var res = await BrainCli.RunAsync("connections", "list", "--json");
+        if (res == null || string.IsNullOrWhiteSpace(res.Stdout))
+        {
+            _serversList.Children.Add(UiKit.Text("No MCP connections configured.", UiTextStyle.Caption));
+            return;
+        }
+        try
+        {
+            using var doc = System.Text.Json.JsonDocument.Parse(res.Stdout);
+            var servers = doc.RootElement.GetProperty("servers");
+            if (servers.GetArrayLength() == 0)
+            {
+                _serversList.Children.Add(UiKit.Text("No MCP connections configured.", UiTextStyle.Caption));
+                return;
+            }
+            foreach (var srv in servers.EnumerateArray())
+            {
+                var name = srv.GetProperty("name").GetString() ?? "";
+                var transport = srv.GetProperty("transport").GetString() ?? "";
+                var enabled = srv.GetProperty("enabled").GetBoolean();
+                var target = transport == "stdio"
+                    ? srv.GetProperty("command").GetString() ?? ""
+                    : srv.GetProperty("url").GetString() ?? "";
+                var toolsHost = new StackPanel { Spacing = 4 };
+                var statusLabel = UiKit.Text($"{name} ({transport}) - {(enabled ? "Enabled" : "Disabled")}", UiTextStyle.BodyStrong, wrap: true);
+                var targetLabel = UiKit.Text(target, UiTextStyle.Caption, wrap: true);
+
+                var btns = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+                btns.Children.Add(SettingsUi.SmallButton("Inspect / Connect", async () =>
+                {
+                    toolsHost.Children.Clear();
+                    toolsHost.Children.Add(UiKit.Text("Connecting...", UiTextStyle.Caption));
+                    var insp = await BrainCli.RunAsync("connections", "inspect", name, "--json");
+                    toolsHost.Children.Clear();
+                    if (insp == null || string.IsNullOrWhiteSpace(insp.Stdout))
+                    {
+                        toolsHost.Children.Add(UiKit.Text("Inspect failed.", UiTextStyle.Caption));
+                        return;
+                    }
+                    using var idoc = System.Text.Json.JsonDocument.Parse(insp.Stdout);
+                    var status = idoc.RootElement.GetProperty("status").GetString() ?? "error";
+                    var err = idoc.RootElement.TryGetProperty("error", out var e) ? e.GetString() ?? "" : "";
+                    toolsHost.Children.Add(UiKit.Text($"Status: {status}" + (err.Length > 0 ? $" ({err})" : ""), UiTextStyle.Caption, wrap: true));
+                    foreach (var tool in idoc.RootElement.GetProperty("tools").EnumerateArray())
+                    {
+                        var tName = tool.GetProperty("name").GetString() ?? "";
+                        var ns = tool.GetProperty("namespaced").GetString() ?? "";
+                        var desc = tool.GetProperty("description").GetString() ?? "";
+                        var tEnabled = tool.GetProperty("enabled").GetBoolean();
+                        var toggle = new ToggleSwitch { IsOn = tEnabled, OnContent = "Enabled", OffContent = "Disabled" };
+                        toggle.Toggled += async (_, _) =>
+                        {
+                            await BrainCli.RunAsync("connections", toggle.IsOn ? "enable-tool" : "disable-tool", name, tName, "--json");
+                        };
+                        toolsHost.Children.Add(SettingsUi.Row(ns, desc, toggle, AppIconKind.Shield));
+                    }
+                }, AppIconKind.Refresh));
+                btns.Children.Add(SettingsUi.SmallButton(enabled ? "Disable" : "Enable", async () =>
+                {
+                    await BrainCli.RunAsync("connections", enabled ? "disable" : "enable", name, "--json");
+                    await RefreshAsync();
+                }, AppIconKind.Stop));
+                btns.Children.Add(SettingsUi.SmallButton("Remove", async () =>
+                {
+                    await BrainCli.RunAsync("connections", "remove", name, "--json");
+                    await RefreshAsync();
+                }, AppIconKind.Stop));
+
+                var card = new StackPanel { Spacing = 6, Children = { statusLabel, targetLabel, btns, toolsHost } };
+                _serversList.Children.Add(new Border
+                {
+                    Padding = new Thickness(10),
+                    CornerRadius = new CornerRadius(UiTokens.RadiusSmall),
+                    BorderBrush = UiKit.Brush("AppBorderSubtleBrush"),
+                    BorderThickness = new Thickness(1),
+                    Child = card,
+                });
+            }
+        }
+        catch (Exception ex)
+        {
+            _serversList.Children.Add(UiKit.Text($"Could not load connections: {ex.Message}", UiTextStyle.Caption, wrap: true));
+        }
+    }
+}
+
 public sealed partial class MemorySettingsPage : Page
 {
     private readonly StackPanel _factsList = new() { Spacing = 8 };
@@ -2269,12 +3295,18 @@ public sealed partial class GeneralSettingsPage : Page
             SettingsUi.Divider(),
             CreateToggleSetting("Model sees drawings", "DrawingsVisible", null));
 
+        var liteSection = SettingsUi.Card(
+            "Lite Mode (Small Local Models)",
+            "Recommended for small local models (Ollama / LM Studio). Chat, reminders, memory, web tools, and dictation keep working; screen capture, OCR, overlays, app control, and file/shell actions are disabled.",
+            CreateToggleSetting("Enable Lite mode", "LiteMode", "Enforced in the brain for every turn and command."));
+
         Content = SettingsUi.Page(
             Loc.Get("settings.pageGeneral"),
             Loc.Get("settings.pageGeneralSubtitle"),
             startupSection,
             behaviorSection,
-            drawingsSection);
+            drawingsSection,
+            liteSection);
     }
 
     private UIElement CreateToggleSetting(string label, string propertyName, string? description)
@@ -2332,16 +3364,26 @@ public sealed partial class GeneralSettingsPage : Page
     }
 }
 
-public sealed partial class ModelsSettingsPage : Page
+public sealed partial class ModelsSettingsPage : Page, ISettingsPageWithSave
 {
     private AppState? _state;
     private ComboBox _providerCombo = null!;
     private ComboBox _modelCombo = null!;
     private TextBox _customModelBox = null!;
+    private TextBox _baseUrlBox = null!;
     private Button _chatGptButton = null!;
+    private Button _claudeButton = null!;
+    private TextBlock _claudeStatusText = null!;
+    private TextBlock _usageSummaryText = null!;
     private TextBlock _keyStatusText = null!;
     private TextBlock _apiStatusText = null!;
+    private Border _apiStatusBanner = null!;
+    private Border _providerKeySavedBanner = null!;
+    private Border _openAiKeyStatusBanner = null!;
+    private Func<Task<bool>>? _savePending;
     private bool _autoTested;
+    private CancellationTokenSource? _apiTestCts;
+    private int _apiTestSeq;
     private TextBlock _providerKeyLabel = null!;
     private PasswordBox _providerKeyBox = null!;
     private TextBlock _providerKeySaved = null!;
@@ -2353,20 +3395,32 @@ public sealed partial class ModelsSettingsPage : Page
         InitializeComponent();
     }
 
+    public Task<bool> SavePendingAsync() => _savePending != null ? _savePending() : Task.FromResult(true);
+
     private void InitializeComponent()
     {
         _keyStatusText = UiKit.Text("", UiTextStyle.Caption, wrap: true);
-        _apiStatusText = UiKit.Text("Click Test API to send a real chat request with the selected provider and model.", UiTextStyle.Caption, wrap: true);
+        _apiStatusBanner = UiKit.StatusBanner(out _apiStatusText,
+            "Click Test API to send a real chat request with the selected provider and model.");
+        _apiStatusBanner.MaxWidth = 400;
 
         var testApiButton = SettingsUi.SmallButton("Test API", () => { _ = TestCurrentApiAsync(); }, AppIconKind.Refresh, primary: true);
+        var testRow = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 8,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        testRow.Children.Add(testApiButton);
+        testRow.Children.Add(_apiStatusBanner);
         var providerSection = SettingsUi.Card(
             "Model Provider",
-            "Choose the provider, model and optional custom model id.",
+            "Choose the provider, API endpoint, model and optional custom model id.",
             UiKit.Field("Provider", CreateProviderCombo()),
+            UiKit.Field("API endpoint (Base URL)", CreateBaseUrlBox(), "API root URL, e.g. http://localhost:20128/v1 for 9Router or http://localhost:11434/v1 for Ollama. Empty = provider default."),
             UiKit.Field("Model", CreateModelCombo()),
             UiKit.Field("Custom", CreateCustomModelBox()),
-            testApiButton,
-            _apiStatusText,
+            testRow,
             _keyStatusText);
 
         // API keys, stored in Windows Credential Manager
@@ -2376,17 +3430,19 @@ public sealed partial class ModelsSettingsPage : Page
         _providerKeyBox = UiKit.PasswordInput("Paste your API key");
         _providerKeyBox.Width = 280;
         _providerKeyBox.PasswordChar = "•";
-        _providerKeySaved = UiKit.Text("", UiTextStyle.Caption, wrap: true);
         _openAiKeyBox = UiKit.PasswordInput("Paste your OpenAI key");
         _openAiKeyBox.Width = 280;
         _openAiKeyBox.PasswordChar = "•";
-        _openAiKeyStatus = UiKit.Text("", UiTextStyle.Caption, wrap: true);
+        _providerKeySavedBanner = UiKit.StatusBanner(out _providerKeySaved);
+        _providerKeySavedBanner.MaxWidth = 480;
+        _openAiKeyStatusBanner = UiKit.StatusBanner(out _openAiKeyStatus);
+        _openAiKeyStatusBanner.MaxWidth = 480;
 
         var providerKeyRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = UiTokens.Space2 };
         providerKeyRow.Children.Add(_providerKeyLabel);
         providerKeyRow.Children.Add(_providerKeyBox);
         providerKeyRow.Children.Add(SettingsUi.SmallButton(Loc.Get("common.test"), () => TestKey(_providerKeyLabel.Text, _providerKeyBox, _providerKeySaved)));
-        providerKeyRow.Children.Add(SettingsUi.SmallButton(Loc.Get("common.save"), () => SaveKey(_providerKeyLabel.Text, _providerKeyBox, _providerKeySaved), primary: true));
+        providerKeyRow.Children.Add(SettingsUi.SmallButton(Loc.Get("common.save"), () => { _ = SaveKeyAsync(_providerKeyLabel.Text, _providerKeyBox, _providerKeySaved); }, primary: true));
 
         var openAiKeyLabel = UiKit.Text("OPENAI_API_KEY", UiTextStyle.MonoSmall);
         openAiKeyLabel.Width = 180;
@@ -2395,15 +3451,32 @@ public sealed partial class ModelsSettingsPage : Page
         openAiKeyRow.Children.Add(openAiKeyLabel);
         openAiKeyRow.Children.Add(_openAiKeyBox);
         openAiKeyRow.Children.Add(SettingsUi.SmallButton(Loc.Get("common.test"), () => TestKey("OPENAI_API_KEY", _openAiKeyBox, _openAiKeyStatus)));
-        openAiKeyRow.Children.Add(SettingsUi.SmallButton(Loc.Get("common.save"), () => SaveKey("OPENAI_API_KEY", _openAiKeyBox, _openAiKeyStatus), primary: true));
+        openAiKeyRow.Children.Add(SettingsUi.SmallButton(Loc.Get("common.save"), () => { _ = SaveKeyAsync("OPENAI_API_KEY", _openAiKeyBox, _openAiKeyStatus); }, primary: true));
+
+        _savePending = async () =>
+        {
+            SyncBaseUrlSetting();
+            var ok = true;
+            if (!string.IsNullOrWhiteSpace(_providerKeyBox.Password) &&
+                !await SaveKeyAsync(_providerKeyLabel.Text, _providerKeyBox, _providerKeySaved))
+            {
+                ok = false;
+            }
+            if (!string.IsNullOrWhiteSpace(_openAiKeyBox.Password) &&
+                !await SaveKeyAsync("OPENAI_API_KEY", _openAiKeyBox, _openAiKeyStatus))
+            {
+                ok = false;
+            }
+            return ok;
+        };
 
         var keysSection = SettingsUi.Card(
             "API Keys",
             "Keys are stored in Windows Credential Manager and passed only to the brain process. Speech to text and the safety check use OPENAI_API_KEY, unless you pick another speech engine in Settings > Voice.",
             providerKeyRow,
-            _providerKeySaved,
+            _providerKeySavedBanner,
             openAiKeyRow,
-            _openAiKeyStatus);
+            _openAiKeyStatusBanner);
 
         _chatGptButton = UiKit.PrimaryButton("Connect ChatGPT Plan");
         _chatGptButton.HorizontalAlignment = HorizontalAlignment.Left;
@@ -2411,6 +3484,25 @@ public sealed partial class ModelsSettingsPage : Page
             "ChatGPT Plan",
             "Use your ChatGPT Plus/Pro/Team plan with no API key.",
             _chatGptButton);
+
+        _claudeStatusText = UiKit.Text("Checking Claude Code CLI...", UiTextStyle.Caption, wrap: true);
+        _claudeButton = UiKit.PrimaryButton("Sign in with Claude", () => { _ = SignInWithClaudeAsync(); });
+        _claudeButton.HorizontalAlignment = HorizontalAlignment.Left;
+        var claudeSection = SettingsUi.Card(
+            "Claude Subscription",
+            "Reuse your signed-in Claude Code CLI without storing API keys or OAuth tokens in VoxClick.",
+            _claudeButton,
+            _claudeStatusText);
+
+        _usageSummaryText = UiKit.Text("Loading local token usage...", UiTextStyle.Caption, wrap: true);
+        var usageButtons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = UiTokens.Space2 };
+        usageButtons.Children.Add(SettingsUi.SmallButton("Refresh", () => { _ = RefreshUsageAsync(); }, AppIconKind.Refresh));
+        usageButtons.Children.Add(SettingsUi.SmallButton("Clear", () => { _ = ClearUsageAsync(); }, AppIconKind.Stop));
+        var usageSection = SettingsUi.Card(
+            "Token Usage & Cost (Local-only)",
+            "Estimated from pricing.json. Models without a known price show \"unknown\" (never $0).",
+            _usageSummaryText,
+            usageButtons);
 
         var links = new StackPanel { Spacing = 4 };
         links.Children.Add(CreateLinkButton("Get OpenRouter Key", "https://openrouter.ai/keys"));
@@ -2426,17 +3518,43 @@ public sealed partial class ModelsSettingsPage : Page
         Loaded += async (_, _) =>
         {
             UpdateKeyStatus();
+            _ = RefreshClaudeStatusAsync();
+            _ = RefreshUsageAsync();
             if (_autoTested || XamlRoot == null) return;
             _autoTested = true;
-            await TestCurrentApiAsync(showToast: false);
+            await TestCurrentApiAsync();
         };
+
+        var fallbackBox = UiKit.TextInput("e.g. anthropic:claude-sonnet-4-5, openai:gpt-4.1-mini");
+        fallbackBox.SetBinding(TextBox.TextProperty, new Microsoft.UI.Xaml.Data.Binding
+        {
+            Source = App.Current.GetService<AppState>(),
+            Path = new PropertyPath(nameof(AppState.FallbackProviders)),
+            Mode = Microsoft.UI.Xaml.Data.BindingMode.TwoWay
+        });
+        var offlineBox = UiKit.TextInput("e.g. ollama:qwen3:8b");
+        offlineBox.SetBinding(TextBox.TextProperty, new Microsoft.UI.Xaml.Data.Binding
+        {
+            Source = App.Current.GetService<AppState>(),
+            Path = new PropertyPath(nameof(AppState.OfflineProvider)),
+            Mode = Microsoft.UI.Xaml.Data.BindingMode.TwoWay
+        });
+
+        var fallbackSection = SettingsUi.Card(
+            "Provider Fallback & Offline Degrade",
+            "Cloud fallback providers may receive the screen on transient errors. Offline fallback (local only) runs in Lite mode with no screen/app control.",
+            UiKit.Field(Loc.Get("models.fallbackProviders"), fallbackBox),
+            UiKit.Field(Loc.Get("models.offlineProvider"), offlineBox));
 
         Content = SettingsUi.Page(
             Loc.Get("settings.pageModels"),
             Loc.Get("settings.pageModelsSubtitle"),
             providerSection,
+            fallbackSection,
             keysSection,
             chatGptSection,
+            claudeSection,
+            usageSection,
             infoSection);
     }
 
@@ -2485,6 +3603,54 @@ public sealed partial class ModelsSettingsPage : Page
         return _customModelBox;
     }
 
+    private UIElement CreateBaseUrlBox()
+    {
+        var state = App.Current.GetService<AppState>();
+        var settings = App.Current.GetService<SettingsManager>();
+        var saved = "";
+        if (settings != null)
+        {
+            saved = settings.Get("baseUrl", "");
+            if (string.IsNullOrWhiteSpace(saved)) saved = settings.Get("BaseUrl", "");
+        }
+        if (string.IsNullOrWhiteSpace(saved)) saved = BrainLaunch.BaseUrlForProvider(state?.Provider ?? "OpenRouter");
+        _baseUrlBox = UiKit.TextInput("https://openrouter.ai/api/v1 or http://localhost:20128/v1");
+        _baseUrlBox.Text = saved;
+        _baseUrlBox.LostFocus += (_, _) =>
+        {
+            var value = ModelEndpoints.NormalizeBaseUrl(_baseUrlBox.Text);
+            var st = App.Current.GetService<AppState>();
+            if (st != null)
+            {
+                st.ApplyConnectionSettings(st.Provider, st.Model, reconnect: true, baseUrl: value);
+            }
+            else
+            {
+                App.Current.GetService<SettingsManager>()?.Set("baseUrl", value);
+            }
+        };
+        return _baseUrlBox;
+    }
+
+    private static bool IsPresetOrEmptyBaseUrl(string? url)
+    {
+        var normalized = ModelEndpoints.NormalizeBaseUrl(url ?? "");
+        if (normalized.Length == 0) return true;
+        foreach (var name in BrainLaunch.PlannerProviderNames)
+        {
+            var preset = ModelEndpoints.NormalizeBaseUrl(BrainLaunch.BaseUrlForProvider(name));
+            if (preset.Length > 0 && preset.Equals(normalized, StringComparison.OrdinalIgnoreCase)) return true;
+        }
+        return false;
+    }
+
+    private void SyncBaseUrlSetting()
+    {
+        if (_baseUrlBox == null) return;
+        var value = ModelEndpoints.NormalizeBaseUrl(_baseUrlBox.Text);
+        App.Current.GetService<SettingsManager>()?.Set("baseUrl", value);
+    }
+
     private void ProviderCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (_providerCombo.SelectedItem is string provider)
@@ -2492,10 +3658,25 @@ public sealed partial class ModelsSettingsPage : Page
             var models = GetModelsForProvider(provider);
             _modelCombo.ItemsSource = models;
 
-            var state = App.Current.GetService<AppState>();
-            if (state != null)
+            if (_baseUrlBox != null && IsPresetOrEmptyBaseUrl(_baseUrlBox.Text))
             {
-                state.Model = BrainLaunch.DefaultModelForProvider(provider);
+                var nextBaseUrl = BrainLaunch.BaseUrlForProvider(provider);
+                _baseUrlBox.Text = nextBaseUrl;
+                var state = App.Current.GetService<AppState>();
+                if (state != null)
+                {
+                    state.ApplyConnectionSettings(provider, BrainLaunch.DefaultModelForProvider(provider), reconnect: true, baseUrl: nextBaseUrl);
+                }
+                else
+                {
+                    App.Current.GetService<SettingsManager>()?.Set("baseUrl", ModelEndpoints.NormalizeBaseUrl(nextBaseUrl));
+                }
+            }
+
+            var currentState = App.Current.GetService<AppState>();
+            if (currentState != null)
+            {
+                currentState.Model = BrainLaunch.DefaultModelForProvider(provider);
                 UpdateKeyStatus();
                 if (_apiStatusText != null)
                 {
@@ -2563,13 +3744,9 @@ public sealed partial class ModelsSettingsPage : Page
         if (_openAiKeyStatus != null)
         {
             var hasOpenAi = state.HasOpenAIKey();
-            _openAiKeyStatus.Text = hasOpenAi
+            SetModelStatus(_openAiKeyStatus, hasOpenAi
                 ? "OPENAI_API_KEY is saved."
-                : "No OPENAI_API_KEY saved. Voice and the safety check need it, or pick another speech engine in Settings > Voice.";
-            _openAiKeyStatus.Foreground = UiKit.Brush(hasOpenAi ? "AppTextSecondaryBrush" : "AppTextPrimaryBrush");
-            _openAiKeyStatus.FontWeight = hasOpenAi
-                ? Microsoft.UI.Text.FontWeights.Normal
-                : Microsoft.UI.Text.FontWeights.SemiBold;
+                : "No OPENAI_API_KEY saved. Voice and the safety check need it, or pick another speech engine in Settings > Voice.");
         }
     }
 
@@ -2579,6 +3756,12 @@ public sealed partial class ModelsSettingsPage : Page
 
     private static void SetModelStatus(TextBlock status, string message, bool error = false, bool pending = false)
     {
+        var tone = error ? UiStatusTone.Error : pending ? UiStatusTone.Pending : UiStatusTone.Neutral;
+        if (status.Parent is Border banner)
+        {
+            UiKit.SetStatusBanner(banner, status, message, tone);
+            return;
+        }
         status.Text = message;
         status.Foreground = UiKit.Brush(error ? "AppTextPrimaryBrush" : "AppTextSecondaryBrush");
         status.FontWeight = error
@@ -2615,51 +3798,56 @@ public sealed partial class ModelsSettingsPage : Page
             name => Environment.GetEnvironmentVariable(name));
     }
 
-    private async Task TestCurrentApiAsync(bool showToast = true)
+    private CancellationToken BeginApiTest(out int seq)
+    {
+        seq = ++_apiTestSeq;
+        _apiTestCts?.Cancel();
+        _apiTestCts?.Dispose();
+        _apiTestCts = new CancellationTokenSource();
+        return _apiTestCts.Token;
+    }
+
+    private async Task TestCurrentApiAsync()
     {
         var state = App.Current.GetService<AppState>();
         if (state == null) return;
+        var token = BeginApiTest(out var seq);
         try
         {
+            SyncBaseUrlSetting();
             var ep = state.CurrentModelEndpoint();
             if (!SupportsHttpApiTest(ep))
             {
                 var skip = $"{ep.Label} does not use an HTTP chat API test (it runs locally or through its own app).";
                 SetModelStatus(_apiStatusText, skip);
-                if (showToast) UiKit.ShowSuccess(skip, XamlRoot);
                 return;
             }
             if (ep.RequiresApiKey && string.IsNullOrWhiteSpace(ep.ApiKey))
             {
                 var message = ep.Vendor.Equals("opencode", StringComparison.OrdinalIgnoreCase)
-                    ? "No OPENCODE_API_KEY saved. OpenCode Zen free models only work inside the OpenCode app; external clients need an OpenCode Go/paid key (opencode.ai). Paste it below and Save, then Test API."
+                    ? "No OPENCODE_API_KEY saved. OpenCode Zen free models only work inside the OpenCode app; external clients need an OpenCode API key (opencode.ai). Paste it below and Save, then Test API."
                     : $"No API key saved for {ep.Label}. Paste the key below and Save first.";
                 SetModelStatus(_apiStatusText, message, error: true);
-                if (showToast) UiKit.ShowError(message, XamlRoot);
                 return;
             }
             if (string.IsNullOrWhiteSpace(ep.Model))
             {
-                const string noModel = "No model selected. Type or pick a model first.";
-                SetModelStatus(_apiStatusText, noModel, error: true);
-                if (showToast) UiKit.ShowError(noModel, XamlRoot);
+                SetModelStatus(_apiStatusText, "No model selected. Type or pick a model first.", error: true);
                 return;
             }
 
             SetModelStatus(_apiStatusText, $"Testing a real API request with {ep.Label} ({ep.Model})…", pending: true);
-            var result = await ModelClient.TestConnectionAsync(ep, CancellationToken.None);
+            var result = await ModelClient.TestConnectionAsync(ep, token);
+            if (seq != _apiTestSeq) return;
             SetModelStatus(_apiStatusText, result.Ok ? $"API OK: {result.Message}" : $"API test failed: {result.Message}", error: !result.Ok);
-            if (showToast)
-            {
-                if (result.Ok) UiKit.ShowSuccess(result.Message, XamlRoot);
-                else UiKit.ShowError(result.Message, XamlRoot);
-            }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
         }
         catch (Exception ex)
         {
-            var message = $"Could not test API: {ex.Message}";
-            SetModelStatus(_apiStatusText, message, error: true);
-            if (showToast) UiKit.ShowError(message, XamlRoot);
+            if (seq != _apiTestSeq) return;
+            SetModelStatus(_apiStatusText, $"Could not test API: {ex.Message}", error: true);
         }
     }
 
@@ -2677,6 +3865,7 @@ public sealed partial class ModelsSettingsPage : Page
             return;
         }
 
+        SyncBaseUrlSetting();
         var ep = EndpointForKey(envVar, key);
         if (!SupportsHttpApiTest(ep))
         {
@@ -2697,20 +3886,21 @@ public sealed partial class ModelsSettingsPage : Page
         SetModelStatus(status, result.Ok ? $"OK: {result.Message}" : $"API test failed: {result.Message}", error: !result.Ok);
     }
 
-    private async void SaveKey(string envVar, PasswordBox box, TextBlock status)
+    private async Task<bool> SaveKeyAsync(string envVar, PasswordBox box, TextBlock status)
     {
         if (string.IsNullOrWhiteSpace(envVar) || envVar == "No key needed")
         {
             SetModelStatus(status, "This provider needs no API key; use Save in Settings > Connection to apply the provider.");
-            return;
+            return false;
         }
         var key = box.Password.Trim();
         if (key.Length == 0)
         {
             SetModelStatus(status, "Paste a key first.", error: true);
-            return;
+            return false;
         }
 
+        SyncBaseUrlSetting();
         var ep = EndpointForKey(envVar, key);
         ModelClient.ConnectionTestResult? test = null;
         if (SupportsHttpApiTest(ep))
@@ -2720,14 +3910,14 @@ public sealed partial class ModelsSettingsPage : Page
             if (test.AuthRejected)
             {
                 SetModelStatus(status, $"Not saved: {test.Message}", error: true);
-                return;
+                return false;
             }
         }
 
         if (!CredentialManager.Write(envVar, key))
         {
             SetModelStatus(status, $"Windows did not save {envVar}.", error: true);
-            return;
+            return false;
         }
 
         box.Password = "";
@@ -2757,6 +3947,7 @@ public sealed partial class ModelsSettingsPage : Page
         }
 
         UpdateKeyStatus();
+        return true;
     }
 
     private UIElement CreateLinkButton(string text, string url)
@@ -2768,6 +3959,111 @@ public sealed partial class ModelsSettingsPage : Page
         btn.Padding = new Thickness(0, 4, 8, 4);
         btn.MinHeight = 28;
         return btn;
+    }
+
+    private async Task RefreshClaudeStatusAsync()
+    {
+        var result = await BrainCli.RunAsync("claude-status", "--json");
+        if (result == null || string.IsNullOrWhiteSpace(result.Stdout))
+        {
+            _claudeStatusText.Text = "Unavailable: Python brain not found. Use an Anthropic API key above.";
+            return;
+        }
+        try
+        {
+            using var doc = System.Text.Json.JsonDocument.Parse(result.Stdout);
+            var root = doc.RootElement;
+            var signedIn = root.TryGetProperty("signed_in", out var s) && s.GetBoolean();
+            var detail = root.TryGetProperty("detail", out var d) ? d.GetString() : null;
+            _claudeStatusText.Text = detail ?? (signedIn ? "Connected via Claude Code CLI." : "Unavailable.");
+        }
+        catch
+        {
+            _claudeStatusText.Text = result.Stdout.Trim();
+        }
+    }
+
+    private async Task SignInWithClaudeAsync()
+    {
+        _claudeStatusText.Text = "Checking Claude Code CLI...";
+        var result = await BrainCli.RunAsync("claude-status", "--json");
+        if (result == null || string.IsNullOrWhiteSpace(result.Stdout))
+        {
+            _claudeStatusText.Text = "Unavailable: Python brain not found. Use an Anthropic API key above.";
+            return;
+        }
+        try
+        {
+            using var doc = System.Text.Json.JsonDocument.Parse(result.Stdout);
+            var root = doc.RootElement;
+            var signedIn = root.TryGetProperty("signed_in", out var s) && s.GetBoolean();
+            var detail = root.TryGetProperty("detail", out var d) ? d.GetString() : null;
+            if (signedIn)
+            {
+                var state = App.Current.GetService<AppState>();
+                if (state != null)
+                {
+                    state.Provider = "Claude Plan";
+                    state.Model = "sonnet";
+                    _providerCombo.SelectedItem = "Claude Plan";
+                }
+                _claudeStatusText.Text = detail ?? "Connected via Claude Code CLI.";
+            }
+            else
+            {
+                _claudeStatusText.Text = detail ?? "Unavailable: run `claude login` in your terminal or use an Anthropic API key above.";
+            }
+        }
+        catch
+        {
+            _claudeStatusText.Text = result.Stdout.Trim();
+        }
+    }
+
+    private async Task RefreshUsageAsync()
+    {
+        var result = await BrainCli.RunAsync("usage", "--json");
+        if (result == null || string.IsNullOrWhiteSpace(result.Stdout))
+        {
+            _usageSummaryText.Text = "No usage data recorded yet.";
+            return;
+        }
+        try
+        {
+            using var doc = System.Text.Json.JsonDocument.Parse(result.Stdout);
+            var root = doc.RootElement;
+            var total = root.GetProperty("total");
+            var turns = total.GetProperty("turns").GetInt32();
+            var inTok = total.GetProperty("input_tokens").GetInt64();
+            var outTok = total.GetProperty("output_tokens").GetInt64();
+            var costDisplay = total.GetProperty("cost_display").GetString() ?? "unknown";
+            var lines = new List<string>
+            {
+                $"All-time: {turns} turn(s) | {inTok:N0} in / {outTok:N0} out | est. cost: {costDisplay}"
+            };
+            if (root.TryGetProperty("by_provider", out var byProv) && byProv.ValueKind == System.Text.Json.JsonValueKind.Object)
+            {
+                foreach (var prop in byProv.EnumerateObject())
+                {
+                    var pTurns = prop.Value.GetProperty("turns").GetInt32();
+                    var pIn = prop.Value.GetProperty("input_tokens").GetInt64();
+                    var pOut = prop.Value.GetProperty("output_tokens").GetInt64();
+                    var pCost = prop.Value.GetProperty("cost_display").GetString() ?? "unknown";
+                    lines.Add($"  {prop.Name}: {pTurns} turn(s), {pIn:N0} in / {pOut:N0} out ({pCost})");
+                }
+            }
+            _usageSummaryText.Text = string.Join("\n", lines);
+        }
+        catch
+        {
+            _usageSummaryText.Text = result.Stdout.Trim();
+        }
+    }
+
+    private async Task ClearUsageAsync()
+    {
+        await BrainCli.RunAsync("usage", "--clear", "--json");
+        await RefreshUsageAsync();
     }
 }
 
@@ -2804,7 +4100,7 @@ public sealed partial class VoiceSettingsPage : Page
 
         var sttSection = SettingsUi.Card(
             "Speech to Text",
-            "Cloud engines need their key in Settings > Models (OpenAI, DeepSeek or Gemini). The local Whisper server needs a Whisper server on 127.0.0.1:8178. On-device models (Parakeet, Canary, Whisper) need no key and no server. When 'Voice stays on this PC' is on, the local Whisper server is always used.",
+            "Cloud engines need their key in Settings > Models (OpenAI, DeepSeek or Gemini). The local Whisper server runs on this PC at 127.0.0.1:8178 and starts automatically. Download a model under Speech Models (Local) — no API key or server setup needed. When 'Voice stays on this PC' is on, the local Whisper server is always used.",
             CreateToggleSetting("Voice stays on this PC (local Whisper)", "VoiceLocal"),
             UiKit.Field("Language", languageCombo),
             UiKit.Field("STT Engine", engineCombo));
@@ -2891,7 +4187,7 @@ public sealed partial class VoiceSettingsPage : Page
         var modelsStatus = UiKit.Text("Checking installed models...", UiTextStyle.Caption, wrap: true);
         var modelsSection = SettingsUi.Card(
             "Speech Models (Local)",
-            "Download models for offline speech-to-text. Models stay on this PC and need no API key.",
+            "Download speech models for offline speech-to-text: Parakeet, Canary or Whisper. Models stay on this PC and need no API key. Already downloaded models are detected automatically.",
             modelsPanel,
             modelsStatus);
 
@@ -2905,34 +4201,48 @@ public sealed partial class VoiceSettingsPage : Page
         Loaded += async (_, _) => await RefreshModelsAsync(modelsPanel, modelsStatus);
     }
 
-    private static async Task RefreshModelsAsync(StackPanel panel, TextBlock status)
+    private static async Task RefreshModelsAsync(StackPanel panel, TextBlock status, string? message = null)
     {
+        var voiceState = App.Current.GetService<AppState>();
         var result = await SpeechModels.StatusAsync();
         panel.Children.Clear();
-        if (result == null)
-        {
-            status.Text = "The brain's Python was not found; local models cannot be managed.";
-            return;
-        }
 
-        status.Text = result.Runtime
-            ? "Models download from Hugging Face and stay on this PC."
-            : result.Error ?? "The local speech runtime is not installed with this brain.";
+        if (message != null)
+        {
+            status.Text = message;
+        }
+        else if (result.Runtime)
+        {
+            var activeLabel = SpeechModels.LabelFor(result.ActiveModel);
+            var missing = SpeechModels.Catalog
+                .Where(item => !LocalWhisperServer.IsRuntimeInstalled(item.Spec))
+                .Select(item => SpeechModels.LabelFor(item.Spec))
+                .ToList();
+            var suffix = missing.Count > 0
+                ? $" Runtime not installed for: {string.Join(", ", missing)}."
+                : "";
+            status.Text = $"Local speech runtime is ready. Active model: {activeLabel}. Models download from Hugging Face and stay on this PC; downloaded models are detected automatically.{suffix}";
+        }
+        else
+        {
+            status.Text = result.Error ?? "Local speech runtime is not installed.";
+        }
 
         foreach (var (spec, label, detail) in SpeechModels.Catalog)
         {
-            var state = result.Models.TryGetValue(spec, out var value) ? value : "missing";
-            var ready = state == "ready";
+            var runtimeReady = LocalWhisperServer.IsRuntimeInstalled(spec);
+            var downloaded = result.Downloaded.TryGetValue(spec, out var isDownloaded) && isDownloaded;
+            var active = downloaded && string.Equals(spec, result.ActiveModel, StringComparison.OrdinalIgnoreCase);
 
             var info = new StackPanel { Spacing = 2 };
             info.Children.Add(UiKit.Text(label, UiTextStyle.BodyStrong));
             info.Children.Add(UiKit.Text(detail, UiTextStyle.Caption, wrap: true));
 
             var stateText = UiKit.Text(
-                ready ? "Ready" : "Not downloaded",
+                active ? "Active" : downloaded ? "Downloaded" : runtimeReady ? "Not downloaded" : "Runtime missing",
                 UiTextStyle.Caption);
             stateText.VerticalAlignment = VerticalAlignment.Center;
-            stateText.Foreground = UiKit.Brush(ready ? "AppTextSecondaryBrush" : "AppTextMutedBrush");
+            stateText.Foreground = UiKit.Brush(active || downloaded ? "AppTextSecondaryBrush" : "AppTextMutedBrush");
 
             var actions = new StackPanel
             {
@@ -2941,41 +4251,81 @@ public sealed partial class VoiceSettingsPage : Page
                 VerticalAlignment = VerticalAlignment.Center,
             };
 
-            var actionButton = SettingsUi.SmallButton(ready ? "Remove" : "Download", null, ready ? AppIconKind.Trash : AppIconKind.ArrowDown, primary: !ready);
-            actionButton.IsEnabled = result.Runtime;
-            actionButton.Click += async (_, _) =>
+            if (downloaded)
             {
-                actionButton.IsEnabled = false;
-                stateText.Text = ready ? "Removing..." : "Downloading...";
-                var (ok, message) = ready
-                    ? await SpeechModels.RemoveAsync(spec)
-                    : await SpeechModels.InstallAsync(spec);
-                if (ok && !ready && App.Current.GetService<AppState>() is { } voiceState)
+                if (!active)
                 {
-                    voiceState.VoiceEngine = spec;
-                    status.Text = $"{label} ready. Selected as STT engine.";
-                }
-                else
-                {
-                    status.Text = ok ? $"{label} removed." : message;
-                }
-
-                await RefreshModelsAsync(panel, status);
-            };
-            actions.Children.Add(actionButton);
-
-            if (ready)
-            {
-                var useButton = SettingsUi.SmallButton("Use", null);
-                useButton.Click += (_, _) =>
-                {
-                    if (App.Current.GetService<AppState>() is { } voiceState)
+                    var useButton = SettingsUi.SmallButton("Use", null, primary: true);
+                    useButton.IsEnabled = runtimeReady;
+                    useButton.Click += async (_, _) =>
                     {
-                        voiceState.VoiceEngine = spec;
-                        status.Text = $"{label} selected as STT engine.";
-                    }
+                        useButton.IsEnabled = false;
+                        stateText.Text = "Switching...";
+                        status.Text = $"Starting local speech with {label}...";
+                        if (voiceState != null)
+                        {
+                            voiceState.LocalWhisperModel = spec;
+                        }
+                        var started = await LocalWhisperServer.SwitchModelAsync(spec);
+                        await RefreshModelsAsync(
+                            panel,
+                            status,
+                            started
+                                ? $"{label} is now the active local speech model."
+                                : $"Could not start the local speech model {label}. Check the startup log.");
+                    };
+                    actions.Children.Add(useButton);
+                }
+
+                var removeButton = SettingsUi.SmallButton("Remove", null, AppIconKind.Trash);
+                removeButton.IsEnabled = !active;
+                removeButton.Click += async (_, _) =>
+                {
+                    removeButton.IsEnabled = false;
+                    stateText.Text = "Removing...";
+                    var (_, removeMessage) = await SpeechModels.RemoveAsync(spec);
+                    await RefreshModelsAsync(panel, status, removeMessage);
                 };
-                actions.Children.Add(useButton);
+                actions.Children.Add(removeButton);
+            }
+            else
+            {
+                var downloadButton = SettingsUi.SmallButton("Download", null, AppIconKind.ArrowDown, primary: true);
+                downloadButton.IsEnabled = runtimeReady;
+                downloadButton.Click += async (_, _) =>
+                {
+                    downloadButton.IsEnabled = false;
+                    stateText.Text = "Downloading... 0%";
+                    status.Text = $"Downloading {label} from Hugging Face...";
+
+                    void OnProgress(double value)
+                    {
+                        var percent = (int)Math.Round(Math.Clamp(value, 0, 1) * 100);
+                        stateText.DispatcherQueue.TryEnqueue(() =>
+                        {
+                            stateText.Text = percent >= 100
+                                ? "Finishing..."
+                                : $"Downloading... {percent}%";
+                        });
+                    }
+
+                    var (ok, installMessage) = await SpeechModels.InstallAsync(spec, OnProgress);
+                    if (ok && voiceState != null &&
+                        !SpeechModels.IsDownloaded(voiceState.LocalWhisperModel))
+                    {
+                        voiceState.LocalWhisperModel = spec;
+                        var started = await LocalWhisperServer.SwitchModelAsync(spec);
+                        installMessage = started
+                            ? $"{label} downloaded and selected."
+                            : $"{label} downloaded, but the local speech server could not start. Check the startup log.";
+                    }
+                    else if (ok)
+                    {
+                        installMessage = $"{label} downloaded. Click Use to switch to it.";
+                    }
+                    await RefreshModelsAsync(panel, status, installMessage);
+                };
+                actions.Children.Add(downloadButton);
             }
 
             var row = new Grid { ColumnSpacing = UiTokens.Space3 };

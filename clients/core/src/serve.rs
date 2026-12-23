@@ -196,6 +196,7 @@ impl<T: Transport> Engine<T> {
             "audio.chunk" => self.audio_chunk(&msg),
             "audio.end" => self.audio_end(),
             "confirm.reply" => self.confirm_reply(&msg),
+            "approval.set" => self.approval_mode(&msg),
             "live.start" | "live.stop" => self.live_command(&kind, &msg),
             "state" => self.state(&msg),
             "task.activate" | "task.dismiss" | "task.finish" | "task.cancel" => self.task(&kind, &msg),
@@ -285,7 +286,10 @@ impl<T: Transport> Engine<T> {
         };
         let mut client = Client::new(cfg, transport, backends);
         client.set_user_monitor(hooks.user_events);
-        let (created, data) = match client.start_raw(Duration::from_secs(5)) {
+        // The brain has already been started by the GUI, but its first session
+        // can still wait behind a slow host import or disk; do not turn that
+        // startup cost into "no session.created from the brain".
+        let (created, data) = match client.start_raw(Duration::from_secs(15)) {
             Ok(v) => v,
             Err(e) => {
                 client.release_input();
@@ -395,8 +399,22 @@ impl<T: Transport> Engine<T> {
         self.pending.remove(at);
         // Anything but an explicit true is a denial.
         let accept = msg.get("accept").and_then(Value::as_bool).unwrap_or(false);
+        let always_allow = msg.get("always_allow").and_then(Value::as_bool);
         let id = id.to_string();
-        self.with_client("confirm.reply", |c| c.reply_confirm(&id, accept));
+        self.with_client("confirm.reply", |c| c.reply_confirm_with_scope(&id, accept, always_allow));
+    }
+
+    fn approval_mode(&mut self, msg: &Value) {
+        let Some(mode) = msg.get("approval_mode").and_then(Value::as_str) else {
+            return self.error("bad_request", "approval.set needs approval_mode");
+        };
+        if !matches!(mode, "smart" | "every" | "never") {
+            return self.error("bad_request", "approval_mode is smart, every or never");
+        }
+        let mode = mode.to_string();
+        self.with_client("approval.set", |c| {
+            c.send_event(ev::APPROVAL_SET, &json!({"approval_mode": mode}))
+        });
     }
 
     fn live_command(&mut self, kind: &str, msg: &Value) {

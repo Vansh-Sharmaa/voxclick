@@ -30,10 +30,10 @@ public static class HudPresentation
 {
     public const int WindowWidthDip = 560;
     public const int CapsuleMaxWidthDip = 520;
-    public const int CapsuleMinWidthDip = 360;
-    public const int MinHeightDip = 84;
+    public const int CapsuleMinWidthDip = 264;
+    public const int MinHeightDip = 44;
     public const int MaxHeightDip = 330;
-    public const int TopOffsetDip = 12;
+    public const int TopOffsetDip = 8;
 
     public const int DoneLingerMs = 1600;
     public const int ErrorLingerMs = 6000;

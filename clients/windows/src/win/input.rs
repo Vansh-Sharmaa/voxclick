@@ -6,7 +6,7 @@
 //! on the target's window in Private mode; what the agent holds is tracked
 //! and released (`keys::drive`, `Input::release_all`).
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use voxclick_client_core::backend::Input;
 use voxclick_client_core::plan::{Held, PlannedEvent};
@@ -28,11 +28,27 @@ use crate::background::{self, Msg};
 use crate::keys::{self, EXTRA_INFO, Record};
 use crate::winlist;
 
+const TAKEOVER_DEADBAND_PX: i32 = 18;
+const TAKEOVER_WINDOW: Duration = Duration::from_secs(3);
+
 /// Holds what the agent holds down in drive mode, so the modifier guard
 /// skips it and `release_all` lets go of it.
 #[derive(Default)]
 pub struct WinInput {
     held: Held,
+    last_agent_cursor: Option<(i32, i32, Instant)>,
+}
+
+fn cursor_moved_beyond_deadband(expected: (i32, i32), actual: (i32, i32)) -> bool {
+    (actual.0 - expected.0).abs() > TAKEOVER_DEADBAND_PX
+        || (actual.1 - expected.1).abs() > TAKEOVER_DEADBAND_PX
+}
+
+fn is_active_takeover(last: Option<(i32, i32, Instant)>, actual: (i32, i32), now: Instant) -> bool {
+    match last {
+        Some((x, y, at)) => now.duration_since(at) < TAKEOVER_WINDOW && cursor_moved_beyond_deadband((x, y), actual),
+        None => false,
+    }
 }
 
 fn err(what: &'static str) -> impl Fn(windows::core::Error) -> String {
@@ -209,6 +225,26 @@ fn layout_fn(layout: HKL) -> impl Fn(char) -> Option<i16> {
 
 impl WinInput {
     fn drive(&mut self, events: &[PlannedEvent], target: Option<TargetBinding>) -> Result<&'static str, String> {
+        let has_pointer_event = events.iter().any(|e| {
+            matches!(
+                e,
+                PlannedEvent::MouseMove { .. }
+                    | PlannedEvent::MouseDown { .. }
+                    | PlannedEvent::MouseUp { .. }
+                    | PlannedEvent::Scroll { .. }
+            )
+        });
+        if has_pointer_event {
+            let mut now = POINT::default();
+            // SAFETY: plain cursor query.
+            if unsafe { GetCursorPos(&mut now) }.is_ok()
+                && is_active_takeover(self.last_agent_cursor, (now.x, now.y), Instant::now())
+            {
+                self.last_agent_cursor = None;
+                let _ = self.release_all();
+                return Err("user_takeover: pointer moved by user".into());
+            }
+        }
         // SAFETY: GetAsyncKeyState only reads key state.
         keys::modifier_guard(
             &|vk| unsafe { GetAsyncKeyState(vk as i32) } < 0,
@@ -251,6 +287,13 @@ impl WinInput {
             &mut send,
             &mut |ms| std::thread::sleep(Duration::from_millis(ms)),
         )?;
+        if has_pointer_event {
+            let mut end = POINT::default();
+            // SAFETY: plain cursor query.
+            self.last_agent_cursor = unsafe { GetCursorPos(&mut end) }
+                .is_ok()
+                .then_some((end.x, end.y, Instant::now()));
+        }
         Ok("hid-events")
     }
 }
@@ -290,6 +333,7 @@ type Records = fn(&Held, keys::VirtualScreen, &dyn Fn(char) -> Option<i16>) -> V
 
 impl WinInput {
     fn release_with(&mut self, records_for: Records) -> Result<Vec<String>, String> {
+        self.last_agent_cursor = None;
         if self.held.is_empty() {
             return Ok(Vec::new());
         }
@@ -302,5 +346,27 @@ impl WinInput {
             return Err(format!("input: Windows blocked releasing {}", names.join(", ")));
         }
         Ok(names)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use super::{cursor_moved_beyond_deadband, is_active_takeover};
+
+    #[test]
+    fn takeover_deadband_detects_user_mouse_movement() {
+        assert!(!cursor_moved_beyond_deadband((100, 100), (110, 110)));
+        assert!(cursor_moved_beyond_deadband((100, 100), (125, 100)));
+        assert!(cursor_moved_beyond_deadband((100, 100), (100, 75)));
+    }
+
+    #[test]
+    fn takeover_expires_after_window() {
+        let now = Instant::now();
+        let stale = now - Duration::from_secs(5);
+        assert!(!is_active_takeover(Some((100, 100, stale)), (500, 500), now));
+        assert!(is_active_takeover(Some((100, 100, now)), (500, 500), now));
     }
 }

@@ -35,6 +35,14 @@ def belt_with(handler, **settings):
 def test_match_requests_understands_email_calendar_weather_news_youtube_read_search():
     assert match_requests("summarize my last 5 emails") == [ToolRequest("email", query="latest", count=5, source="summarize my last 5 emails")]
     assert match_requests("check my inbox")[0].count == 5
+    sent = match_requests("check the latest mail I sent someone on Gmail")[0]
+    assert sent.tool == "email" and sent.folder == "sent" and sent.count == 1
+    hinglish = match_requests("gmail se latest mail mene kisi ko di check kr")[0]
+    assert hinglish.tool == "email" and hinglish.folder == "sent" and hinglish.count == 1
+    last_five = match_requests("show my last 5 sent emails")[0]
+    assert last_five.tool == "email" and last_five.folder == "sent" and last_five.count == 5
+    assert match_requests("read my latest email")[0].folder == "inbox"
+    assert match_requests("send email to someone@example.com subject hi body there") is None
     assert match_requests("what's on my calendar today")[0] == ToolRequest("calendar", query="today", period="today", source="what's on my calendar today")
     assert match_requests("what's the weather in Paris")[0] == ToolRequest("weather", query="paris", source="what's the weather in Paris")
     assert match_requests("latest news about space")[0].query == "space"
@@ -72,6 +80,20 @@ def test_safe_url_refuses_non_http_credentials_and_localhost():
     with pytest.raises(ToolUnavailable):
         safe_url("http://127.0.0.1/secret")
     assert safe_url("https://example.com/a") == "https://example.com/a"
+
+
+def test_sent_email_request_formats_recipient_and_subject():
+    belt = ToolBelt(
+        ToolSettings(email_address="me@example.com", email_password="pw"),
+        email_reader=lambda _n: [
+            {"to": "friend@example.com", "subject": "Trip photos", "date": "today", "text": "Here they are"}
+        ],
+    )
+    request = match_requests("check the latest mail I sent someone on Gmail")[0]
+    out = run(belt.execute_request(request))
+    assert "latest sent emails" in out
+    assert "To friend@example.com" in out
+    assert "Trip photos" in out
 
 
 def test_unavailable_without_keys_is_clear():

@@ -6,6 +6,17 @@
       "installedAt": "2026-12-22T19:41:34.975Z",
       "platform": "opencode",
       "contentHash": "47c35055fb9a554a3e2239a7d30511466c8ceb23794f5f35d82fc6963595f371"
+    },
+    "spellbook-review-agent-harness": {
+      "version": "1.0.2",
+      "installedAt": "2026-12-23T02:10:04.955Z",
+      "platform": "opencode"
+    },
+    "product-engineering-test-harness": {
+      "version": "1.0.3",
+      "installedAt": "2026-12-23T02:10:35.847Z",
+      "platform": "opencode",
+      "contentHash": "936460b74a65326f604083bc161e71e4261311bef641fdaed3a2afeeda9cd9ca"
     }
   }
 }

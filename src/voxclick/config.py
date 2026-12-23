@@ -135,6 +135,11 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         "dexter_url",
         "dexter_allow_cleartext",
         "codex_bin",
+        "claude_bin",
+        "lite_mode",
+        "learn_skills_auto",
+        "fallback_providers",
+        "offline_provider",
         # Where the screen and the voice go: a cloned repo must not pick
         # another company than the one the user chose.
         "provider",
@@ -313,6 +318,16 @@ class Config:
     # Typed dependency graphs from the planner (Phase B). Off by default;
     # a working-directory config may not switch it on.
     plans: bool = True
+    # Lite mode for small local models: chat, reminders/schedules, memory, web
+    # search/tools and dictation keep working; screen capture, OCR, overlays,
+    # app control (click/type/press) and file/shell actions are disabled.
+    lite_mode: bool = False
+    # Automatic skill learning from successful non-sensitive runs (default OFF).
+    learn_skills_auto: bool = False
+    # Ordered fallback provider specs tried after the primary on transient errors.
+    fallback_providers: list[str] = field(default_factory=list)
+    # Local/offline provider spec used with Lite-mode semantics when all others fail.
+    offline_provider: str = ""
     # Planner loop tuning (brain/loop.py). verify_done: ask the decision model
     # whether a step finished. done_threshold: a step score below this keeps the
     # task going or reports it unverified. early_done_threshold: after an acting
@@ -361,6 +376,7 @@ class Config:
     # installed or downloaded by VoxClick, and never set by ./voxclick.toml.
     codex_bin: str = ""
     codex_effort: str = "low"  # reasoning effort per planner turn; "" = the model's default
+    claude_bin: str = ""  # optional path to Claude Code CLI for provider "claude-plan:"
 
     # Ollama: thinking is off by default so thinking models
     # answer with command lines fast. [ollama] think = true keeps it on for
@@ -688,6 +704,40 @@ def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None
             f"phone_port must be 0 (Wi-Fi off) or a port number, not {cfg.phone_port!r} "
             "(check VOXCLICK_PHONE_PORT or the config file)"
         )
+
+    from .brain.fallback import OFFLINE_VENDORS
+    from .providers import VENDORS
+
+    cleaned_fallbacks: list[str] = []
+    seen_fb = {cfg.provider.strip()}
+    for raw_spec in cfg.fallback_providers:
+        spec = str(raw_spec or "").strip()
+        if not spec or spec in seen_fb:
+            continue
+        vendor, model = split_spec(spec)
+        if vendor not in VENDORS:
+            raise ConfigError(
+                f"unknown fallback provider {spec!r} (check VOXCLICK_FALLBACK_PROVIDERS or the config file)"
+            )
+        if not model and vendor not in ("fake", "chatgpt", "codex", "claude-plan", "claude-code", "local", "local-only", "offline"):
+            raise ConfigError(
+                f"fallback provider {spec!r} needs a model (e.g. {vendor}:<model>)"
+            )
+        seen_fb.add(spec)
+        cleaned_fallbacks.append(spec)
+    cfg.fallback_providers = cleaned_fallbacks
+
+    off_spec = str(cfg.offline_provider or "").strip()
+    if off_spec:
+        off_vendor, off_model = split_spec(off_spec)
+        if off_vendor not in OFFLINE_VENDORS:
+            raise ConfigError(
+                f"offline_provider must be a local/offline vendor ({', '.join(sorted(OFFLINE_VENDORS))}), "
+                f"not {off_spec!r} (check VOXCLICK_OFFLINE_PROVIDER or the config file)"
+            )
+        if not off_model and off_vendor not in ("local", "local-only", "offline"):
+            raise ConfigError(f"offline_provider {off_spec!r} needs a model (e.g. {off_vendor}:<model>)")
+    cfg.offline_provider = off_spec
 
     return cfg
 

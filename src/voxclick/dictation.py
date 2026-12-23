@@ -10,10 +10,14 @@ Config.data_dir:
 
 from __future__ import annotations
 
+import asyncio
+import ctypes
 import json
 import os
 import re
+import sys
 import tempfile
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -258,6 +262,67 @@ def _variants(term: str) -> list[re.Pattern[str]]:
     return re.compile(r"(?<!\w)(?:" + body + r")(?!\w)", re.IGNORECASE)
 
 
+_REPAIR_MARKER_RE = re.compile(
+    r"(?:^|[.,;!?—–-]\s+|\s+)(?:scratch that|no,?\s+i mean|make that)(?:[,:;—–-]|\s+|$)",
+    re.IGNORECASE,
+)
+_PROTECTED_TOKEN_RE = re.compile(
+    r"https?://[^\s,;\")]+|"
+    r"\b[\w.+-]+@[\w-]+\.[\w.-]+\b|"
+    r"[A-Za-z]:\\[^\s,;\")]+|"
+    r"\b\d+(?:[.,:/-]\d+)*\b"
+)
+
+
+def apply_spoken_repairs(text: str) -> str:
+    """Apply bounded spoken self-corrections within an utterance.
+
+    Handles explicit markers ("scratch that", "no, I mean", "make that")
+    by dropping the immediately preceding clause up to the marker.
+    Bare "actually" without punctuation is intentionally left untouched.
+    """
+    if not text:
+        return text
+    out = text
+    for _ in range(4):
+        match = _REPAIR_MARKER_RE.search(out)
+        if not match:
+            break
+        before = out[: match.start()].rstrip(" ,;:-—–")
+        after = out[match.end() :].lstrip(" ,;:-—–")
+        # Keep everything up to the previous sentence/clause boundary.
+        boundary = max(
+            before.rfind("."),
+            before.rfind("!"),
+            before.rfind("?"),
+            before.rfind(";"),
+            before.rfind("\n"),
+            before.rfind(","),
+        )
+        prefix = before[: boundary + 1].rstrip() if boundary >= 0 else ""
+        if prefix and after:
+            out = f"{prefix} {after}"
+        elif after:
+            out = after
+        else:
+            out = prefix
+    return " ".join(out.split()) if out != text else out
+
+
+def preserve_protected_tokens(source: str, cleaned: str) -> str:
+    """Return `cleaned` only if it preserves all URLs, emails, paths, and numbers from `source`."""
+    if not cleaned or not cleaned.strip():
+        return source
+    tokens = _PROTECTED_TOKEN_RE.findall(source)
+    if not tokens:
+        return cleaned
+    lowered = cleaned.casefold()
+    for tok in tokens:
+        if tok.casefold() not in lowered:
+            return source
+    return cleaned
+
+
 def apply_vocabulary(text: str, terms: list[str]) -> str:
     """Fix the spelling of known terms in a transcript, longest term first."""
     if not text or not terms:
@@ -363,20 +428,28 @@ class Dictation:
     def postprocess(self, text: str) -> str:
         from .audio.utterance import clean_transcript
 
-        return apply_vocabulary(clean_transcript(text), self.terms)
+        repaired = apply_spoken_repairs(clean_transcript(text))
+        return apply_vocabulary(repaired, self.terms)
 
-    async def cleanup(self, text: str) -> str:
+    async def cleanup(self, text: str, *, timeout_s: float = 15.0) -> str:
         from .providers import get_provider
         from .types import Message
 
-        provider = get_provider(self.cfg.provider, self.cfg)
-        chunks: list[str] = []
-        async for delta in provider.stream(
-            [Message("system", CLEANUP_SYSTEM), Message("user", text)], max_tokens=600
-        ):
-            chunks.append(str(delta))
-        out = "".join(chunks).strip()
-        return out or text
+        async def _run() -> str:
+            provider = get_provider(self.cfg.provider, self.cfg)
+            chunks: list[str] = []
+            async for delta in provider.stream(
+                [Message("system", CLEANUP_SYSTEM), Message("user", text)], max_tokens=600
+            ):
+                chunks.append(str(delta))
+            return "".join(chunks).strip()
+
+        try:
+            async with asyncio.timeout(timeout_s):
+                out = await _run()
+        except Exception:
+            return text
+        return preserve_protected_tokens(text, out)
 
     async def transcribe(self, pcm: bytes, rate: int, *, app: str = "", cleanup: bool = False) -> str:
         raw = await self.stt.transcribe(pcm, rate)
@@ -400,12 +473,62 @@ class Dictation:
         return cleaned
 
 
-async def paste_text(cfg, text: str, *, live: bool = True) -> None:
-    """Type `text` at the cursor through the same executor a `type` line uses."""
+@dataclass(frozen=True)
+class TargetWindowLock:
+    """Captures foreground window identity at dictation start for fail-closed paste."""
+
+    hwnd: int = 0
+    title: str = ""
+
+    @classmethod
+    def capture_foreground(cls) -> TargetWindowLock:
+        if sys.platform != "win32":
+            return cls(0, "")
+        try:
+            user32 = ctypes.windll.user32
+            hwnd = int(user32.GetForegroundWindow())
+            if not hwnd:
+                return cls(0, "")
+            buf = ctypes.create_unicode_buffer(512)
+            user32.GetWindowTextW(hwnd, buf, 512)
+            return cls(hwnd, buf.value)
+        except Exception:
+            return cls(0, "")
+
+    def verify(self, current_hwnd: int | None = None) -> bool:
+        if self.hwnd == 0:
+            return True
+        if current_hwnd is not None:
+            return int(current_hwnd) == self.hwnd
+        if sys.platform != "win32":
+            return True
+        try:
+            return int(ctypes.windll.user32.GetForegroundWindow()) == self.hwnd
+        except Exception:
+            return False
+
+
+async def paste_text(
+    cfg,
+    text: str,
+    *,
+    live: bool = True,
+    expected_lock: TargetWindowLock | None = None,
+) -> None:
+    """Type `text` at the cursor through the same executor a `type` line uses.
+
+    When `expected_lock` is provided and `live=True`, verifies that the foreground
+    window still matches the captured target before typing (fail-closed).
+    """
     from .act.backend import make_input_backend
     from .act.executor import Executor
     from .clock import SessionClock
     from .commands import Command, parse_line, quote
+
+    if live and expected_lock is not None and not expected_lock.verify():
+        raise DictationError(
+            f"target window changed before paste (expected {expected_lock.title or expected_lock.hwnd!r}); aborted"
+        )
 
     line = "type " + quote(text)
     cmd = parse_line(line)

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -21,6 +22,7 @@ public sealed partial class ConfirmWindow : Window
     private DispatcherQueueTimer? _timer;
     private double _remaining;
     private bool _answered;
+    private static readonly Dictionary<string, ConfirmWindow> Active = new();
 
     public ConfirmWindow(AppState state, string confirmId, string summary, double countdownSeconds)
     {
@@ -101,12 +103,20 @@ public sealed partial class ConfirmWindow : Window
         UiKit.ApplyControlResources(root);
         Content = root;
 
-        Closed += (_, _) => Answer(false, close: false);
+        Closed += (_, _) =>
+        {
+            if (Active.TryGetValue(_confirmId, out var open) && ReferenceEquals(open, this))
+            {
+                Active.Remove(_confirmId);
+            }
+            Answer(false, close: false);
+        };
 
         // Deny is what a stray Enter or Space would press.
         Activated += (_, _) => _denyButton.Focus(FocusState.Programmatic);
 
         StartCountdown();
+        Active[_confirmId] = this;
     }
 
     public static void Show(AppState state, string confirmId, string summary, double countdownSeconds)
@@ -114,6 +124,15 @@ public sealed partial class ConfirmWindow : Window
         (App.Current as App)?.GetOrCreateWindow(
             $"confirm:{confirmId}",
             () => new ConfirmWindow(state, confirmId, summary, countdownSeconds));
+    }
+
+    /// <summary>Closes the window for a confirmation another surface already answered.</summary>
+    public static void CloseIfOpen(string confirmId)
+    {
+        if (!Active.TryGetValue(confirmId, out var window)) return;
+        window._answered = true;
+        window._timer?.Stop();
+        try { window.Close(); } catch { }
     }
 
     private void StartCountdown()

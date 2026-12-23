@@ -426,6 +426,7 @@ impl<T: Transport> Client<T> {
                     &ConfirmReply {
                         confirm_id: r.confirm_id.clone(),
                         approved,
+                        always_allow: None,
                     },
                 )?;
             }
@@ -838,11 +839,21 @@ impl<T: Transport> Client<T> {
     /// Answer a `confirm.request` the front end asked the user about. Only
     /// called by a front end that asked; see [`ConfirmPolicy::Defer`].
     pub fn reply_confirm(&mut self, confirm_id: &str, approved: bool) -> Result<(), String> {
+        self.reply_confirm_with_scope(confirm_id, approved, None)
+    }
+
+    pub fn reply_confirm_with_scope(
+        &mut self,
+        confirm_id: &str,
+        approved: bool,
+        always_allow: Option<bool>,
+    ) -> Result<(), String> {
         self.send(
             ev::CONFIRM_REPLY,
             &ConfirmReply {
                 confirm_id: confirm_id.to_string(),
                 approved,
+                always_allow,
             },
         )
     }

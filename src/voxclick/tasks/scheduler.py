@@ -23,8 +23,8 @@ from typing import Any
 ROLES = ("navigator", "operator", "verifier", "reporter")
 # Concrete workers the brain can dispatch. Each maps to one of the roles
 # above when a step names a worker without an explicit role.
-WORKERS = ("desktop", "browser", "verifier", "reporter", "research", "mail", "calendar")
-TOOL_WORKERS = frozenset({"research", "mail", "calendar"})
+WORKERS = ("desktop", "browser", "verifier", "reporter", "research", "mail", "calendar", "mcp")
+TOOL_WORKERS = frozenset({"research", "mail", "calendar", "mcp"})
 WORKER_ROLES = {
     "desktop": "operator",
     "browser": "navigator",
@@ -33,6 +33,7 @@ WORKER_ROLES = {
     "research": "navigator",
     "mail": "operator",
     "calendar": "navigator",
+    "mcp": "operator",
 }
 EXCLUSIVE_ROLES = frozenset({"operator"})
 SAFE_ACTIONS = frozenset({"query", "read", "inspect", "say", "note", "open"})

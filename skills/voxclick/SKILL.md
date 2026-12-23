@@ -24,11 +24,11 @@ On macOS, the one-line installer also works:
 curl -fsSL https://vansh-sharmaa.github.io/voxclick/install.sh | sh
 ```
 
-Verify the command resolves (the package installs the `freefall` console script; some
+Verify the command resolves (the package installs the `voxclick` console script; some
 builds also expose `VoxClick`):
 
 ```bash
-command -v freefall || command -v VoxClick
+command -v voxclick || command -v VoxClick
 ```
 
 ## 2. Check readiness
@@ -36,7 +36,7 @@ command -v freefall || command -v VoxClick
 Run the JSON diagnostic so missing dependencies are parseable:
 
 ```bash
-freefall doctor --json
+voxclick doctor --json
 ```
 
 The report is a single JSON object:
@@ -54,12 +54,12 @@ The report is a single JSON object:
 | `fixes` | ordered list of things to fix |
 
 If `ok` is `false`, apply each entry in `fixes` in order. A no-key demo run works with
-`freefall run --text "open the Downloads folder"` (dry-run by default).
+`voxclick run --text "open the Downloads folder"` (dry-run by default).
 
 ## 3. Print the MCP config
 
 ```bash
-freefall mcp --print-config
+voxclick mcp --print-config
 ```
 
 This prints a JSON object with the resolved executable path and ready-to-merge snippets
@@ -73,9 +73,9 @@ under `clients`:
 Print just one client's object to merge:
 
 ```bash
-freefall mcp --print-config --client cursor
-freefall mcp --print-config --client codex
-freefall mcp --print-config --client claude-code
+voxclick mcp --print-config --client cursor
+voxclick mcp --print-config --client codex
+voxclick mcp --print-config --client claude-code
 ```
 
 Rules when editing host configs:
@@ -87,25 +87,25 @@ Rules when editing host configs:
 
 ## 4. What the MCP server exposes
 
-`freefall mcp` serves stdio by default. Tools:
+`voxclick mcp` serves stdio by default. Tools:
 
 | Tool | Purpose |
 | --- | --- |
-| `freefall_observe` | Latest screen frame plus label, mode and tasks |
-| `freefall_run_task` | Start a task (`text`, `mode`, optional provider/decider) |
-| `freefall_task_status`, `freefall_tasks` | Follow one task or list them |
-| `freefall_act` | Send command lines through the safety gate |
-| `freefall_decide` | Ask the decision model about the current frame |
-| `freefall_point` | One pointer step through the optional pointer lane |
-| `freefall_stop` | Stop the planner and cancel pending commands |
-| `freefall_set_mode` | Switch `dry-run`, `background`, `drive`, `guide` while idle |
+| `voxclick_observe` | Latest screen frame plus label, mode and tasks |
+| `voxclick_run_task` | Start a task (`text`, `mode`, optional provider/decider) |
+| `voxclick_task_status`, `voxclick_tasks` | Follow one task or list them |
+| `voxclick_act` | Send command lines through the safety gate |
+| `voxclick_decide` | Ask the decision model about the current frame |
+| `voxclick_point` | One pointer step through the optional pointer lane |
+| `voxclick_stop` | Stop the planner and cancel pending commands |
+| `voxclick_set_mode` | Switch `dry-run`, `background`, `drive`, `guide` while idle |
 
-For HTTP, set a random `FREEFALL_MCP_TOKEN` (32+ printable ASCII characters), run
-`freefall mcp --http 127.0.0.1:8766`, and send `Authorization: Bearer <token>`.
+For HTTP, set a random `VOXCLICK_MCP_TOKEN` (32+ printable ASCII characters), run
+`voxclick mcp --http 127.0.0.1:8766`, and send `Authorization: Bearer <token>`.
 
 ## 5. Safety behavior
 
-- Every command line (from the planner or from `freefall_act`) passes the same safety
+- Every command line (from the planner or from `voxclick_act`) passes the same safety
   gate: confirmation before sending, deleting, paying or entering credentials.
 - MCP calls cannot clear a confirmation prompt or flip the approval mode.
 - `Esc` twice stops everything; touching the mouse or keyboard pauses execution.
@@ -116,9 +116,9 @@ For HTTP, set a random `FREEFALL_MCP_TOKEN` (32+ printable ASCII characters), ru
 ## 6. Useful commands
 
 ```bash
-freefall run --text "open the Downloads folder"     # dry-run by default
-freefall run --text "..." --live --yes-live         # real input
-freefall bench --json -n 5                          # capture latency JSON
-freefall workflow list --json                       # saved workflows
-freefall speech-model status                        # on-device speech model state
+voxclick run --text "open the Downloads folder"     # dry-run by default
+voxclick run --text "..." --live --yes-live         # real input
+voxclick bench --json -n 5                          # capture latency JSON
+voxclick workflow list --json                       # saved workflows
+voxclick speech-model status                        # on-device speech model state
 ```

@@ -250,7 +250,7 @@ internal static class ModelClient
         }
     }
 
-    private static ConnectionTestResult ClassifyFailure(
+    internal static ConnectionTestResult ClassifyFailure(
         ModelEndpoint endpoint, int statusCode, string detail, bool timedOut)
     {
         var name = EndpointName(endpoint);
@@ -286,6 +286,20 @@ internal static class ModelClient
                     : "";
                 return new ConnectionTestResult(false, false, statusCode,
                     $"OpenCode Zen: HTTP 429 — {keyNote}free models only work inside the OpenCode app. Use an OpenCode Go/paid API key or switch provider.{suffix}");
+            }
+            if (lower.Contains("free allowance") || lower.Contains("free_tier_limit_reached"))
+            {
+                var resetWindow = Between(detail, "starts on ", " UTC");
+                var paidModel = Between(detail, "paid model '", "'");
+                var host = Uri.TryCreate(endpoint.BaseUrl, UriKind.Absolute, out var uri) && !string.IsNullOrWhiteSpace(uri.Host)
+                    ? $" ({uri.Host})"
+                    : "";
+                var resetNote = resetWindow.Length > 0 ? $" Next free window starts {resetWindow} UTC." : "";
+                var paidNote = paidModel.Length > 0
+                    ? $" Use the paid model '{paidModel}' (uses credits) or wait/switch provider."
+                    : " Wait for the next free window or switch provider.";
+                return new ConnectionTestResult(false, false, statusCode,
+                    $"{name}{host}: free-model allowance exhausted (HTTP 429).{resetNote}{paidNote}");
             }
             return new ConnectionTestResult(false, false, statusCode,
                 $"{name}: rate limit or quota exceeded (HTTP 429). Wait or check credits/billing.{suffix}");
@@ -432,6 +446,16 @@ internal static class ModelClient
         {
         }
         return Truncate(body, 160);
+    }
+
+    private static string Between(string text, string start, string end)
+    {
+        if (string.IsNullOrEmpty(text)) return "";
+        var i = text.IndexOf(start, StringComparison.OrdinalIgnoreCase);
+        if (i < 0) return "";
+        i += start.Length;
+        var j = text.IndexOf(end, i, StringComparison.OrdinalIgnoreCase);
+        return (j < 0 ? text[i..] : text[i..j]).Trim();
     }
 
     private static string Truncate(string text, int max)

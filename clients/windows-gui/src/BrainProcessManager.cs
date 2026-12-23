@@ -54,11 +54,62 @@ public sealed class BrainProcessManager : IDisposable
         var (checkHost, checkPort) = BrainEndpoint(_state.BrainUrl);
         if (await CanConnectAsync(checkHost, checkPort))
         {
-            return false; // another brain already listens here
+            if (!await ReplaceStaleBrainAsync())
+            {
+                return false; // a brain VoxClick does not own already listens here
+            }
         }
 
         await StartBrainAsync();
         return true;
+    }
+
+    /// <summary>
+    /// After a crash a brain VoxClick started earlier can still hold the port
+    /// with old provider/settings. A real VoxClick brain answers "ping" on its
+    /// token-protected control channel; stop that process so the next start
+    /// uses the settings currently saved in the app.
+    /// </summary>
+    private async Task<bool> ReplaceStaleBrainAsync()
+    {
+        var identity = await BrainControl.PingAsync(_state!.BrainUrl);
+        if (identity == null)
+        {
+            return false;
+        }
+
+        try
+        {
+            using var process = Process.GetProcessById(identity.Pid);
+            var name = process.ProcessName;
+            if (!name.StartsWith("python", StringComparison.OrdinalIgnoreCase))
+            {
+                StartupLog.Note("brain", $"stale brain pid {identity.Pid} is '{name}', not replacing it");
+                return false;
+            }
+
+            process.Kill(true);
+            await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
+            StartupLog.Note("brain", $"stopped stale brain pid {identity.Pid} to apply current settings");
+        }
+        catch (Exception ex)
+        {
+            StartupLog.Note("brain", $"could not replace stale brain pid {identity.Pid}: {ex.Message}");
+            return false;
+        }
+
+        var (host, port) = BrainEndpoint(_state.BrainUrl);
+        for (var i = 0; i < 30; i++)
+        {
+            if (!await CanConnectAsync(host, port))
+            {
+                return true;
+            }
+
+            await Task.Delay(100);
+        }
+
+        return false;
     }
 
     private async Task StartBrainAsync()
@@ -91,6 +142,10 @@ public sealed class BrainProcessManager : IDisposable
             psi.EnvironmentVariables["PYTHONPATH"] = BrainRuntime.PythonPathFor(runtime.ModuleRoot);
         }
         psi.EnvironmentVariables["VOXCLICK_APP_KEYS"] = string.Join(",", _state.KeyAccountsForBrain);
+        psi.EnvironmentVariables["VOXCLICK_LITE_MODE"] = _state.LiteMode ? "1" : "0";
+        psi.EnvironmentVariables["VOXCLICK_LEARN_SKILLS_AUTO"] = _state.LearnSkillsAuto ? "1" : "0";
+        psi.EnvironmentVariables["VOXCLICK_FALLBACK_PROVIDERS"] = _state.FallbackProviders ?? "";
+        psi.EnvironmentVariables["VOXCLICK_OFFLINE_PROVIDER"] = _state.OfflineProvider ?? "";
 
         // Dynamic endpoint: the brain reads VOXCLICK_<VENDOR>_BASE_URL, so a
         // user pointed Settings at 9Router/a custom server and the brain
@@ -208,6 +263,7 @@ public sealed class BrainProcessManager : IDisposable
 
     private void Append(string line)
     {
+        StartupLog.Note("brain", line);
         lock (_lock)
         {
             _output.Add(line);

@@ -28,7 +28,7 @@ public sealed class VoiceOverlayWindow : Window
     private readonly TextBlock _hintText;
     private readonly Grid _glyphHost;
     private readonly StackPanel _wavePanel;
-    private readonly Border[] _waveBars = new Border[5];
+    private readonly Border[] _waveBars = new Border[7];
     private readonly ScrollViewer _bodyScroller;
     private readonly TextBlock _bodyText;
     private readonly DispatcherQueueTimer _animTimer;
@@ -68,12 +68,12 @@ public sealed class VoiceOverlayWindow : Window
 
         _markBadge = new Border
         {
-            Width = 30,
-            Height = 30,
-            CornerRadius = new CornerRadius(9),
+            Width = 24,
+            Height = 24,
+            CornerRadius = new CornerRadius(12),
             Background = UiKit.Brush("AppAccentBrush"),
-            VerticalAlignment = VerticalAlignment.Top,
-            Child = AppIcons.Create(AppIconKind.Mark, 18, UiKit.Brush("AppAccentTextBrush")),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = AppIcons.Create(AppIconKind.Mark, 13, UiKit.Brush("AppAccentTextBrush")),
         };
 
         _glyphHost = new Grid
@@ -86,7 +86,7 @@ public sealed class VoiceOverlayWindow : Window
         _wavePanel = new StackPanel
         {
             Orientation = Orientation.Horizontal,
-            Spacing = 2,
+            Spacing = 2.5,
             Height = 18,
             VerticalAlignment = VerticalAlignment.Center,
             Visibility = Visibility.Collapsed,
@@ -98,7 +98,7 @@ public sealed class VoiceOverlayWindow : Window
                 Width = 2.5,
                 Height = 4,
                 CornerRadius = new CornerRadius(2),
-                Background = UiKit.Brush("AppTextPrimaryBrush"),
+                Background = UiKit.Brush("AppAccentBrush"),
                 VerticalAlignment = VerticalAlignment.Center,
             };
             _waveBars[i] = bar;
@@ -107,7 +107,7 @@ public sealed class VoiceOverlayWindow : Window
 
         var activityHost = new Grid
         {
-            Width = 22,
+            Width = 34,
             Height = 18,
             VerticalAlignment = VerticalAlignment.Center,
         };
@@ -118,13 +118,15 @@ public sealed class VoiceOverlayWindow : Window
         _stateText.VerticalAlignment = VerticalAlignment.Center;
 
         _hintText = UiKit.Text(Loc.Get("voice.release"), UiTextStyle.Caption);
+        _hintText.FontSize = 11;
+        _hintText.Opacity = 0.7;
         _hintText.VerticalAlignment = VerticalAlignment.Center;
         _hintText.HorizontalAlignment = HorizontalAlignment.Right;
-        _hintText.Margin = new Thickness(12, 0, 0, 0);
+        _hintText.Margin = new Thickness(10, 0, 0, 0);
 
         var topRow = new Grid
         {
-            ColumnSpacing = 10,
+            ColumnSpacing = 8,
             ColumnDefinitions =
             {
                 new ColumnDefinition { Width = GridLength.Auto },
@@ -182,10 +184,10 @@ public sealed class VoiceOverlayWindow : Window
         _capsule = new Border
         {
             Background = UiKit.Brush("AppHudSurfaceBrush"),
-            BorderBrush = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
-            BorderThickness = new Thickness(0),
+            BorderBrush = UiKit.Brush("AppBorderStrongBrush"),
+            BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(22),
-            Padding = new Thickness(14, 10, 16, 10),
+            Padding = new Thickness(12, 8, 14, 8),
             MinWidth = HudPresentation.CapsuleMinWidthDip,
             MaxWidth = HudPresentation.CapsuleMaxWidthDip,
             HorizontalAlignment = HorizontalAlignment.Center,
@@ -303,10 +305,24 @@ public sealed class VoiceOverlayWindow : Window
         var scale = DpiScale();
         var physW = (int)Math.Ceiling(HudPresentation.WindowWidthDip * scale);
         var physH = (int)Math.Ceiling(heightDip * scale);
-        var area = DisplayArea.Primary?.WorkArea ?? new RectInt32(0, 0, 1920, 1080);
+        DisplayArea? area = null;
+        try
+        {
+            var fg = GetForegroundWindow();
+            if (fg != IntPtr.Zero)
+            {
+                var wid = Microsoft.UI.Win32Interop.GetWindowIdFromWindow(fg);
+                area = DisplayArea.GetFromWindowId(wid, DisplayAreaFallback.Primary);
+            }
+        }
+        catch
+        {
+            area = null;
+        }
+        var work = area?.WorkArea ?? DisplayArea.Primary?.WorkArea ?? new RectInt32(0, 0, 1920, 1080);
         return (
-            area.X + Math.Max(0, (area.Width - physW) / 2),
-            area.Y + (int)Math.Round(HudPresentation.TopOffsetDip * scale),
+            work.X + Math.Max(0, (work.Width - physW) / 2),
+            work.Y + (int)Math.Round(HudPresentation.TopOffsetDip * scale),
             physW,
             physH);
     }
@@ -341,6 +357,12 @@ public sealed class VoiceOverlayWindow : Window
         _bodyInterim = interim;
         _bodyText.Foreground = BodyBrush();
         _capsule.CornerRadius = new CornerRadius(hasBody ? 18 : 22);
+        if (!_orbMode)
+        {
+            _capsule.Padding = hasBody
+                ? new Thickness(14, 10, 16, 10)
+                : new Thickness(12, 8, 14, 8);
+        }
 
         if (state == HudState.Listening && _visible) StartWaveTimer();
         else StopWaveTimer();
@@ -392,14 +414,14 @@ public sealed class VoiceOverlayWindow : Window
     {
         if (_closed) return;
         _markBadge.Background = UiKit.Brush("AppAccentBrush");
-        _markBadge.Child = AppIcons.Create(AppIconKind.Mark, 18, UiKit.Brush("AppAccentTextBrush"));
+        _markBadge.Child = AppIcons.Create(AppIconKind.Mark, 13, UiKit.Brush("AppAccentTextBrush"));
         _capsule.Background = UiKit.Brush("AppHudSurfaceBrush");
-        _capsule.BorderBrush = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+        _capsule.BorderBrush = UiKit.Brush("AppBorderStrongBrush");
         _stateText.Foreground = UiKit.Brush("AppTextPrimaryBrush");
         _hintText.Foreground = UiKit.Brush("AppTextMutedBrush");
         foreach (var bar in _waveBars)
         {
-            bar.Background = UiKit.Brush("AppTextPrimaryBrush");
+            bar.Background = UiKit.Brush("AppAccentBrush");
         }
         _bodyText.Foreground = BodyBrush();
         if (_glyphHost.Visibility == Visibility.Visible)
@@ -445,10 +467,12 @@ public sealed class VoiceOverlayWindow : Window
         if (_closed) return;
         var drive = Math.Clamp(_level, 0, 1);
         var amplitude = 0.35 + Math.Pow(drive, 0.7) * 0.65;
+        var mid = (_waveBars.Length - 1) / 2.0;
         for (var i = 0; i < _waveBars.Length; i++)
         {
-            var shape = 0.25 + 0.75 * Math.Abs(Math.Sin(_wavePhase * 0.55 + i * 1.25) * Math.Cos(_wavePhase * 0.33 + 0.9 + i * 0.4));
-            var height = 3.5 + 14.5 * shape * amplitude;
+            var centerWeight = 1.0 - 0.35 * (Math.Abs(i - mid) / Math.Max(1.0, mid));
+            var shape = 0.25 + 0.75 * Math.Abs(Math.Sin(_wavePhase * 0.55 + i * 1.15) * Math.Cos(_wavePhase * 0.33 + 0.9 + i * 0.35));
+            var height = 3.5 + 14.5 * shape * amplitude * centerWeight;
             _waveBars[i].Height = Math.Clamp(height, 3, 18);
         }
     }
@@ -677,6 +701,48 @@ public sealed class VoiceOverlayWindow : Window
         EnqueueState(() => RenderState(HudState.Answer, text, interim: false, header: title ?? "Answer"));
     }
 
+    /// <summary>
+    /// Displays a capture-excluded teleprompter strip for a spoken script.
+    /// </summary>
+    public void ShowTeleprompter(string script)
+    {
+        if (string.IsNullOrWhiteSpace(script)) return;
+        EnqueueState(() => RenderState(HudState.Answer, script.Trim(), interim: false, header: "Teleprompter"));
+    }
+
+    /// <summary>
+    /// Returns true if the current foreground window fills its monitor (game or fullscreen video).
+    /// </summary>
+    public static bool IsFullscreenForegroundActive()
+    {
+        try
+        {
+            var fg = GetForegroundWindow();
+            if (fg == IntPtr.Zero || fg == GetDesktopWindow()) return false;
+            var cls = new char[64];
+            var len = GetClassNameW(fg, cls, cls.Length);
+            if (len > 0)
+            {
+                var name = new string(cls, 0, len);
+                if (name is "Progman" or "WorkerW" or "Shell_TrayWnd" or "Shell_SecondaryTrayWnd")
+                {
+                    return false;
+                }
+            }
+            if (!GetWindowRect(fg, out var rect)) return false;
+            var wid = Microsoft.UI.Win32Interop.GetWindowIdFromWindow(fg);
+            var area = DisplayArea.GetFromWindowId(wid, DisplayAreaFallback.Primary);
+            if (area == null) return false;
+            var b = area.OuterBounds;
+            return rect.Left <= b.X && rect.Top <= b.Y
+                && rect.Right >= b.X + b.Width && rect.Bottom >= b.Y + b.Height;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     /// <summary>Legacy header-based status entry point. Emoji prefixes are stripped and mapped to typed states.</summary>
     public void ShowStatus(string header, string message)
     {
@@ -708,7 +774,9 @@ public sealed class VoiceOverlayWindow : Window
                 _capsule.CornerRadius = new CornerRadius(22);
                 _capsule.MinWidth = HudPresentation.CapsuleMinWidthDip;
                 _capsule.MaxWidth = HudPresentation.CapsuleMaxWidthDip;
-                _capsule.Padding = new Thickness(14, 10, 16, 10);
+                _capsule.Padding = _bodyScroller.Visibility == Visibility.Visible
+                    ? new Thickness(14, 10, 16, 10)
+                    : new Thickness(12, 8, 14, 8);
                 _bodyScroller.Visibility = Visibility.Visible;
             }
         });
@@ -754,6 +822,21 @@ public sealed class VoiceOverlayWindow : Window
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativeRect { public int Left, Top, Right, Bottom; }
+
+    [DllImport("user32.dll")]
+    private static extern bool GetWindowRect(IntPtr hWnd, out NativeRect lpRect);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetDesktopWindow();
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetClassNameW(IntPtr hWnd, [Out] char[] lpClassName, int nMaxCount);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetForegroundWindow();
 
     [DllImport("user32.dll")]
     private static extern uint GetDpiForWindow(IntPtr hwnd);

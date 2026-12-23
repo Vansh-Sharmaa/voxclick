@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import sys
 from contextlib import asynccontextmanager
 
@@ -34,11 +35,14 @@ def test_control_port_needs_the_run_token_and_removes_its_endpoint(tmp_path):
         control = await server._start_windows_control(server.Hub(Config()), path)
         async with control:
             endpoint = json.loads(path.read_text(encoding="utf-8"))
-            assert set(endpoint) == {"port", "token"} and len(endpoint["token"]) == 64
+            assert set(endpoint) == {"port", "token", "pid"} and len(endpoint["token"]) == 64
+            assert endpoint["pid"] == os.getpid()
             port = endpoint["port"]
             assert await ask(port, {"op": "tasks"}) == {"error": "unauthorized"}
             assert await ask(port, {"op": "tasks", "token": "wrong"}) == {"error": "unauthorized"}
             assert await ask(port, {"op": "tasks", "token": endpoint["token"]}) == {"offline": True}
+            ping = await ask(port, {"op": "ping", "token": endpoint["token"]})
+            assert ping == {"value": {"app": "voxclick", "pid": os.getpid()}}
         assert not path.exists()
 
     asyncio.run(run())

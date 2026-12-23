@@ -187,11 +187,8 @@ internal sealed class Program
                         var trayManager = host.Services.GetRequiredService<SystemTrayManager>();
                         trayManager.Initialize(appState);
                         appState.Notice += trayManager.ShowBalloon;
-                        if (!appState.InlineConfirmEnabled)
-                        {
-                            appState.ConfirmRequested += (id, summary, countdown) =>
-                                ConfirmWindow.Show(appState, id, summary, countdown);
-                        }
+                        appState.ConfirmRequested += (id, summary, countdown) =>
+                            ConfirmWindow.Show(appState, id, summary, countdown);
                     }
 
                     step = "overlay";

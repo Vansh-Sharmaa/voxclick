@@ -170,8 +170,8 @@ public sealed class EngineClient : IDisposable
 
     public bool SendAudioEnd() => Send(new { type = "audio.end" });
 
-    public bool SendConfirmReply(string id, bool accept)
-        => Send(new { type = "confirm.reply", id, accept });
+    public bool SendConfirmReply(string id, bool accept, bool alwaysAllow = false)
+        => Send(new { type = "confirm.reply", id, accept, always_allow = alwaysAllow ? true : (bool?)null });
 
     public bool SendLiveStart(string provider, bool speak)
         => Send(new { type = "live.start", provider, speak });

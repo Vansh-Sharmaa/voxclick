@@ -17,7 +17,7 @@ public class ActivityFeedTests
         using var doc = JsonDocument.Parse(
             "{\"index\":2,\"label\":\"Click\",\"verb\":\"click\",\"line\":\"click 30 30\"," +
             "\"cmd_id\":\"c_000000000002\",\"status\":\"running\",\"step_id\":\"b\"," +
-            "\"run_id\":\"r1\",\"worker\":\"operator\",\"app\":\"Gmail\",\"lane\":\"operator\"," +
+            "\"run_id\":\"r1\",\"task_id\":\"42\",\"worker\":\"operator\",\"app\":\"Gmail\",\"lane\":\"operator\"," +
             "\"parallel\":true,\"duration_ms\":42.5,\"error\":\"\"}");
         var step = StepRecord.FromWire(doc.RootElement);
 

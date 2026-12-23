@@ -125,7 +125,9 @@ class Hub:
                 presented = req.pop("token", None) if isinstance(req, dict) else None
                 if not isinstance(presented, str) or not hmac.compare_digest(presented, token):
                     raise ValueError("unauthorized")
-            if not self.sessions:
+            if isinstance(req, dict) and req.get("op") == "ping":
+                result = {"value": {"app": "voxclick", "pid": os.getpid()}}
+            elif not self.sessions:
                 result = {"offline": True}
             elif len(self.sessions) > 1:
                 raise ValueError("connect only one app for MCP control")
@@ -168,7 +170,7 @@ async def _start_windows_control(hub, path):
         fd, name = tempfile.mkstemp(dir=str(path.parent), prefix=path.name + ".", suffix=".tmp")
         tmp = Path(name)
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(json.dumps({"port": server.sockets[0].getsockname()[1], "token": token}))
+            fh.write(json.dumps({"port": server.sockets[0].getsockname()[1], "token": token, "pid": os.getpid()}))
         os.replace(tmp, path)
     except BaseException:
         if tmp is not None:

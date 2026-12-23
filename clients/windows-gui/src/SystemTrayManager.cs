@@ -484,6 +484,8 @@ public sealed class SystemTrayManager : IDisposable
         AppendMenu(menu, MF_SEPARATOR, 0, null);
         AppendMenu(menu, MF_STRING, 1004, Loc.Get("tray.today"));
         AppendMenu(menu, MF_STRING, 1005, Loc.Get("tray.apps"));
+        AppendMenu(menu, MF_STRING, 1006, "System Check");
+        AppendMenu(menu, MF_STRING, 1007, "Export Support Bundle");
         AppendMenu(menu, MF_STRING, 1002, Loc.Get("tray.settings"));
         AppendMenu(menu, MF_SEPARATOR, 0, null);
         AppendMenu(menu, MF_STRING, 1003, Loc.Get("tray.quit"));
@@ -504,12 +506,49 @@ public sealed class SystemTrayManager : IDisposable
             case 1005:
                 ShowApps();
                 break;
+            case 1006:
+                _ = RunSystemCheckAsync();
+                break;
+            case 1007:
+                _ = ExportSupportBundleAsync();
+                break;
             case 1002:
                 ShowSettings();
                 break;
             case 1003:
                 Quit();
                 break;
+        }
+    }
+
+    private async System.Threading.Tasks.Task RunSystemCheckAsync()
+    {
+        if (_state == null) return;
+        var items = await SystemCheckService.RunAsync(_state);
+        var lines = new System.Text.StringBuilder();
+        foreach (var item in items)
+        {
+            lines.AppendLine($"{(item.Ok ? "OK" : "FAIL")}  {item.Name}: {item.Detail}");
+        }
+        _state.Overlay?.ShowAnswer($"System Check\n{lines.ToString().TrimEnd()}", spoken: false);
+    }
+
+    private async System.Threading.Tasks.Task ExportSupportBundleAsync()
+    {
+        if (_state == null) return;
+        var desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+        var dest = System.IO.Path.Combine(desktop, "voxclick-support.zip");
+        try
+        {
+            var result = await BrainCli.RunAsync("privacy", "support-bundle", "--out", dest, "--json");
+            var ok = result != null && result.ExitCode == 0 && System.IO.File.Exists(dest);
+            _state.Overlay?.ShowAnswer(
+                ok ? $"Support bundle saved to {dest}" : (string.IsNullOrWhiteSpace(result?.Stderr) ? "Could not export support bundle." : result.Stderr),
+                spoken: false);
+        }
+        catch (Exception ex)
+        {
+            _state.Overlay?.ShowAnswer($"Support bundle export failed: {ex.Message}", spoken: false);
         }
     }
 

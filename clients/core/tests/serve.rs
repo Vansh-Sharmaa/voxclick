@@ -329,6 +329,29 @@ fn a_confirmation_waits_for_the_gui_and_never_is_accepted_alone() {
 }
 
 #[test]
+fn approval_mode_updates_reach_the_brain() {
+    let mut r = rig();
+    r.start("dry-run", None, false);
+    r.brain.expect("session.create");
+    r.brain.drain();
+
+    r.send(r#"{"type":"approval.set","approval_mode":"every"}"#);
+    assert_eq!(
+        r.brain.expect("approval.set"),
+        json!({"approval_mode": "every"})
+    );
+    r.send(r#"{"type":"approval.set","approval_mode":"never"}"#);
+    assert_eq!(
+        r.brain.expect("approval.set"),
+        json!({"approval_mode": "never"})
+    );
+
+    r.send(r#"{"type":"approval.set","approval_mode":"sometimes"}"#);
+    assert_eq!(r.find("error")[0]["code"], json!("bad_request"));
+    assert!(r.brain.idle());
+}
+
+#[test]
 fn a_denial_is_the_default_when_the_gui_does_not_say_yes() {
     let mut r = rig();
     r.start("dry-run", None, false);

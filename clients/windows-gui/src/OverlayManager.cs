@@ -385,6 +385,58 @@ public sealed class OverlayManager : IDisposable
         _elements.Clear();
     }
 
+    public void ShowGuideStep(GuideWalkthroughSession session)
+    {
+        ClearGuideStep();
+        if (_paused || !_visible || _canvas == null || !session.IsActive || session.CurrentStep == null)
+            return;
+
+        UpdateWindowBounds();
+        var vLeft = GetSystemMetrics(76);
+        var vTop = GetSystemMetrics(77);
+        var step = session.CurrentStep;
+        var rect = step.TargetRect;
+
+        if (rect.Width > 0 && rect.Height > 0)
+        {
+            var box = new Border
+            {
+                Width = rect.Width,
+                Height = rect.Height,
+                BorderBrush = UiKit.Brush("AppAccentBrush"),
+                BorderThickness = new Thickness(3),
+                CornerRadius = new CornerRadius(6),
+                Background = new SolidColorBrush(global::Windows.UI.Color.FromArgb(24, 255, 140, 0)),
+                IsHitTestVisible = false,
+            };
+            Canvas.SetLeft(box, rect.X - vLeft);
+            Canvas.SetTop(box, rect.Y - vTop);
+            _canvas.Children.Add(box);
+            _elements["guide_box"] = box;
+        }
+
+        var banner = new Border
+        {
+            Padding = new Thickness(10, 6, 10, 6),
+            CornerRadius = new CornerRadius(8),
+            Background = UiKit.Brush("AppSurfaceBrush"),
+            BorderBrush = UiKit.Brush("AppAccentBrush"),
+            BorderThickness = new Thickness(1),
+            IsHitTestVisible = false,
+            Child = UiKit.Text($"{session.StepBanner}: {step.Instruction}", UiTextStyle.BodyStrong, wrap: true),
+        };
+        Canvas.SetLeft(banner, Math.Max(8, rect.X - vLeft));
+        Canvas.SetTop(banner, Math.Max(8, rect.Y - vTop - 38));
+        _canvas.Children.Add(banner);
+        _elements["guide_banner"] = banner;
+    }
+
+    public void ClearGuideStep()
+    {
+        RemoveElement("guide_box");
+        RemoveElement("guide_banner");
+    }
+
     private void RemoveElement(string key)
     {
         if (_elements.TryGetValue(key, out var element))

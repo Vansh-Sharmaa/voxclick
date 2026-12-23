@@ -153,6 +153,38 @@ public class VoiceActivityTests
     }
 
     [Fact]
+    public void Sensitive_Batch_Threshold_Hears_Quiet_Speech()
+    {
+        var vad = new VoiceActivityDetector
+        {
+            SilenceStopMs = 900,
+            StartTimeoutMs = 6000,
+            MaxDurationMs = 15000,
+            MinSpeechMs = 100,
+            MinThreshold = 0.07,
+            NoiseMargin = 0.06,
+            MaxThreshold = 0.35,
+            InitialNoiseFloor = 0.02,
+        };
+        vad.AddFrame(0.12, 80).Should().Be(VadState.Waiting);
+        vad.AddFrame(0.12, 80).Should().Be(VadState.Hearing);
+        vad.HasSpeech.Should().BeTrue();
+    }
+
+    [Theory]
+    [InlineData(45, false, "no-speech", true, false, true)]
+    [InlineData(45, false, "no-speech", false, false, false)]
+    [InlineData(45, true, "silence", false, false, true)]
+    [InlineData(45, false, "no-speech", false, true, true)]
+    [InlineData(44, true, "silence", true, true, false)]
+    public void BatchVoiceGate_Transcribes_When_Mic_Signal_Was_Heard(
+        int wavLength, bool vadHeard, string vadStop, bool heardSignal, bool stopRequested, bool expected)
+    {
+        BatchVoiceGate.ShouldTranscribe(wavLength, vadHeard, vadStop, heardSignal, stopRequested)
+            .Should().Be(expected);
+    }
+
+    [Fact]
     public void Noise_Floor_Adapts_Down_In_A_Quiet_Room()
     {
         var vad = NewDetector();

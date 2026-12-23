@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -23,6 +24,7 @@ public sealed class EngineProcessManager : IDisposable
     private readonly object _lock = new();
     private readonly SemaphoreSlim _startGate = new(1, 1);
     private readonly List<string> _stderrTail = new();
+    private readonly EngineJob _job = new();
     private Process? _process;
     private bool _disposed;
 
@@ -192,6 +194,10 @@ public sealed class EngineProcessManager : IDisposable
             ?? throw new FileNotFoundException(
                 $"{string.Join(" or ", EngineFileNames)} was not found. Set VOXCLICK_ENGINE to its path, or build it with cargo.");
 
+        // Engines from earlier GUI runs can keep listening after the GUI was
+        // killed; they are never reusable because their handshake is dropped.
+        StopOtherEngines();
+
         // A handshake file left by an engine that is gone would make us wait on
         // a port nobody listens on.
         DeleteHandshake();
@@ -213,6 +219,7 @@ public sealed class EngineProcessManager : IDisposable
             if (!string.IsNullOrEmpty(e.Data))
             {
                 Debug.WriteLine($"[engine] {e.Data}");
+                StartupLog.Note("engine", e.Data);
             }
         };
         process.ErrorDataReceived += (_, e) =>
@@ -223,6 +230,7 @@ public sealed class EngineProcessManager : IDisposable
             }
 
             Debug.WriteLine($"[engine stderr] {e.Data}");
+            StartupLog.Note("engine stderr", e.Data);
             lock (_lock)
             {
                 _stderrTail.Add(e.Data);
@@ -234,6 +242,7 @@ public sealed class EngineProcessManager : IDisposable
         };
 
         process.Start();
+        _job.Add(process);
         process.BeginOutputReadLine();
         process.BeginErrorReadLine();
 
@@ -394,6 +403,51 @@ public sealed class EngineProcessManager : IDisposable
         }
     }
 
+    private void StopOtherEngines()
+    {
+        var keepPid = 0;
+        lock (_lock)
+        {
+            if (_process is { HasExited: false })
+            {
+                keepPid = _process.Id;
+            }
+        }
+
+        var name = Path.GetFileNameWithoutExtension(EngineFileNames[0]);
+        Process[] engines;
+        try
+        {
+            engines = Process.GetProcessesByName(name);
+        }
+        catch
+        {
+            return;
+        }
+
+        foreach (var engine in engines)
+        {
+            try
+            {
+                if (engine.Id == Environment.ProcessId || engine.Id == keepPid)
+                {
+                    continue;
+                }
+
+                engine.Kill(true);
+                engine.WaitForExit(2000);
+                StartupLog.Note("engine cleanup", $"stopped stale engine pid {engine.Id}");
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException)
+            {
+            }
+            finally
+            {
+                engine.Dispose();
+            }
+        }
+    }
+
     private string StderrTail()
     {
         lock (_lock)
@@ -447,5 +501,126 @@ public sealed class EngineProcessManager : IDisposable
 
         _disposed = true;
         Stop();
+        _job.Dispose();
+    }
+
+    /// <summary>
+    /// A Windows job with KILL_ON_JOB_CLOSE: the engine cannot outlive this
+    /// process even when the GUI is killed from Task Manager or crashes.
+    /// </summary>
+    private sealed class EngineJob : IDisposable
+    {
+        private const int ExtendedLimitInformationClass = 9;
+        private const uint JobObjectLimitKillOnJobClose = 0x2000;
+
+        private IntPtr _handle;
+
+        public EngineJob()
+        {
+            _handle = CreateJobObject(IntPtr.Zero, null);
+            if (_handle == IntPtr.Zero)
+            {
+                return;
+            }
+
+            var info = new JobObjectExtendedLimitInformation
+            {
+                BasicLimitInformation = new JobObjectBasicLimitInformation
+                {
+                    LimitFlags = JobObjectLimitKillOnJobClose
+                }
+            };
+            if (!SetInformationJobObject(
+                    _handle,
+                    ExtendedLimitInformationClass,
+                    ref info,
+                    (uint)Marshal.SizeOf<JobObjectExtendedLimitInformation>()))
+            {
+                StartupLog.Note("engine job", $"SetInformationJobObject failed: {Marshal.GetLastWin32Error()}");
+                CloseHandle(_handle);
+                _handle = IntPtr.Zero;
+            }
+        }
+
+        public void Add(Process process)
+        {
+            if (_handle == IntPtr.Zero)
+            {
+                return;
+            }
+
+            try
+            {
+                if (!AssignProcessToJobObject(_handle, process.Handle))
+                {
+                    StartupLog.Note("engine job", $"AssignProcessToJobObject failed: {Marshal.GetLastWin32Error()}");
+                }
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
+            {
+                StartupLog.Note("engine job", $"AssignProcessToJobObject failed: {ex.Message}");
+            }
+        }
+
+        public void Dispose()
+        {
+            if (_handle != IntPtr.Zero)
+            {
+                CloseHandle(_handle);
+                _handle = IntPtr.Zero;
+            }
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct JobObjectBasicLimitInformation
+        {
+            public long PerProcessUserTimeLimit;
+            public long PerJobUserTimeLimit;
+            public uint LimitFlags;
+            public UIntPtr MinimumWorkingSetSize;
+            public UIntPtr MaximumWorkingSetSize;
+            public uint ActiveProcessLimit;
+            public UIntPtr Affinity;
+            public uint PriorityClass;
+            public uint SchedulingClass;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct IoCounters
+        {
+            public ulong ReadOperationCount;
+            public ulong WriteOperationCount;
+            public ulong OtherOperationCount;
+            public ulong ReadTransferCount;
+            public ulong WriteTransferCount;
+            public ulong OtherTransferCount;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct JobObjectExtendedLimitInformation
+        {
+            public JobObjectBasicLimitInformation BasicLimitInformation;
+            public IoCounters IoInfo;
+            public UIntPtr ProcessMemoryLimit;
+            public UIntPtr JobMemoryLimit;
+            public UIntPtr PeakProcessMemoryUsed;
+            public UIntPtr PeakJobMemoryUsed;
+        }
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern IntPtr CreateJobObject(IntPtr attributes, string? name);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool SetInformationJobObject(
+            IntPtr job,
+            int infoClass,
+            ref JobObjectExtendedLimitInformation info,
+            uint length);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool CloseHandle(IntPtr handle);
     }
 }

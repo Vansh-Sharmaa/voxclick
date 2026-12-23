@@ -34,6 +34,13 @@ public sealed class SettingsManager
         }
     }
 
+    internal SettingsManager(string filePath)
+    {
+        _key = null;
+        _file = filePath;
+        Load();
+    }
+
     private void Load()
     {
         if (_file is null || !File.Exists(_file)) return;

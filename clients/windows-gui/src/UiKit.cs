@@ -1,4 +1,5 @@
 using System;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
@@ -31,6 +32,14 @@ public enum UiButtonKind
     Primary,
     Secondary,
     Ghost,
+}
+
+public enum UiStatusTone
+{
+    Neutral,
+    Pending,
+    Success,
+    Error,
 }
 
 /// <summary>
@@ -164,6 +173,101 @@ public static class UiKit
             Padding = new Thickness(padding),
             Child = child,
         };
+    }
+
+    public static Border StatusBanner(out TextBlock text, string initial = "", UiStatusTone tone = UiStatusTone.Neutral)
+    {
+        text = Text(initial, UiTextStyle.Caption, wrap: true);
+        var banner = new Border
+        {
+            CornerRadius = new CornerRadius(8),
+            Padding = new Thickness(10, 6, 10, 6),
+            BorderThickness = new Thickness(1),
+            HorizontalAlignment = HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = text,
+        };
+        ApplyStatusTone(banner, text, tone);
+        if (string.IsNullOrWhiteSpace(initial)) banner.Visibility = Visibility.Collapsed;
+        return banner;
+    }
+
+    public static void SetStatusBanner(Border? banner, TextBlock? text, string message, UiStatusTone tone)
+    {
+        if (banner == null || text == null) return;
+        text.Text = message ?? "";
+        ApplyStatusTone(banner, text, tone);
+        AutomationProperties.SetLiveSetting(text, Microsoft.UI.Xaml.Automation.Peers.AutomationLiveSetting.Polite);
+        AutomationProperties.SetName(banner, message ?? "");
+        banner.Visibility = string.IsNullOrWhiteSpace(message) ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    public static void AddEscapeAccelerator(UIElement target, Action onEscape)
+    {
+        var esc = new Microsoft.UI.Xaml.Input.KeyboardAccelerator
+        {
+            Key = global::Windows.System.VirtualKey.Escape,
+        };
+        esc.Invoked += (_, args) =>
+        {
+            args.Handled = true;
+            onEscape();
+        };
+        target.KeyboardAccelerators.Add(esc);
+    }
+
+    private static void ApplyStatusTone(Border banner, TextBlock text, UiStatusTone tone)
+    {
+        if (tone == UiStatusTone.Neutral)
+        {
+            banner.Background = Brush("AppSurfaceSunkenBrush");
+            banner.BorderBrush = Brush("AppBorderSubtleBrush");
+            text.Foreground = Brush("AppTextSecondaryBrush");
+            text.FontWeight = Microsoft.UI.Text.FontWeights.Normal;
+            return;
+        }
+        if (tone == UiStatusTone.Pending)
+        {
+            banner.Background = Brush("AppSurfaceRaisedBrush");
+            banner.BorderBrush = Brush("AppBorderStrongBrush");
+            text.Foreground = Brush("AppTextSecondaryBrush");
+            text.FontWeight = Microsoft.UI.Text.FontWeights.Normal;
+            return;
+        }
+
+        var dark = ThemeManager.CurrentTheme == AppTheme.Dark;
+        var success = tone == UiStatusTone.Success;
+        global::Windows.UI.Color background;
+        global::Windows.UI.Color border;
+        global::Windows.UI.Color foreground;
+        if (success)
+        {
+            background = dark
+                ? global::Windows.UI.Color.FromArgb(48, 34, 197, 94)
+                : global::Windows.UI.Color.FromArgb(28, 22, 163, 74);
+            border = dark
+                ? global::Windows.UI.Color.FromArgb(140, 74, 222, 128)
+                : global::Windows.UI.Color.FromArgb(120, 22, 163, 74);
+            foreground = dark
+                ? global::Windows.UI.Color.FromArgb(255, 134, 239, 172)
+                : global::Windows.UI.Color.FromArgb(255, 22, 101, 52);
+        }
+        else
+        {
+            background = dark
+                ? global::Windows.UI.Color.FromArgb(48, 239, 68, 68)
+                : global::Windows.UI.Color.FromArgb(28, 220, 38, 38);
+            border = dark
+                ? global::Windows.UI.Color.FromArgb(150, 248, 113, 113)
+                : global::Windows.UI.Color.FromArgb(120, 220, 38, 38);
+            foreground = dark
+                ? global::Windows.UI.Color.FromArgb(255, 252, 165, 165)
+                : global::Windows.UI.Color.FromArgb(255, 153, 27, 27);
+        }
+        banner.Background = new SolidColorBrush(background);
+        banner.BorderBrush = new SolidColorBrush(border);
+        text.Foreground = new SolidColorBrush(foreground);
+        text.FontWeight = Microsoft.UI.Text.FontWeights.SemiBold;
     }
 
     public static Border Root(UIElement child, Thickness? padding = null)
@@ -348,6 +452,10 @@ public static class UiKit
             {
                 element.HorizontalAlignment = HorizontalAlignment.Stretch;
             }
+            if (string.IsNullOrEmpty(AutomationProperties.GetName(element)) && !string.IsNullOrWhiteSpace(label))
+            {
+                AutomationProperties.SetName(element, label);
+            }
         }
         stack.Children.Add(control);
         if (!string.IsNullOrWhiteSpace(hint))
@@ -375,6 +483,10 @@ public static class UiKit
             CornerRadius = new CornerRadius(UiTokens.RadiusSmall),
         };
         StyleInput(box);
+        if (!string.IsNullOrWhiteSpace(placeholder))
+        {
+            AutomationProperties.SetName(box, placeholder);
+        }
         return box;
     }
 
@@ -394,6 +506,10 @@ public static class UiKit
             CornerRadius = new CornerRadius(UiTokens.RadiusSmall),
         };
         StyleInput(box);
+        if (!string.IsNullOrWhiteSpace(placeholder))
+        {
+            AutomationProperties.SetName(box, placeholder);
+        }
         return box;
     }
 
@@ -436,10 +552,13 @@ public static class UiKit
         resources["TextControlButtonForeground"] = Brush("AppTextSecondaryBrush");
     }
 
+    private static readonly SemaphoreSlim DialogGate = new(1, 1);
+
     /// <summary>Show a user-facing error message.</summary>
     /// <param name="xamlRoot">The XamlRoot to associate the dialog with (e.g., page's this.XamlRoot).</param>
     public static void ShowError(string message, Microsoft.UI.Xaml.XamlRoot xamlRoot)
     {
+        if (xamlRoot == null) return;
         var dialog = new ContentDialog
         {
             Title = Loc.Get("common.error"),
@@ -447,13 +566,14 @@ public static class UiKit
             CloseButtonText = Loc.Get("common.ok"),
             XamlRoot = xamlRoot,
         };
-        _ = dialog.ShowAsync();
+        _ = ShowQueuedAsync(dialog);
     }
 
     /// <summary>Show a user-facing success message.</summary>
     /// <param name="xamlRoot">The XamlRoot to associate the dialog with (e.g., page's this.XamlRoot).</param>
     public static void ShowSuccess(string message, Microsoft.UI.Xaml.XamlRoot xamlRoot)
     {
+        if (xamlRoot == null) return;
         var dialog = new ContentDialog
         {
             Title = Loc.Get("common.success"),
@@ -461,13 +581,33 @@ public static class UiKit
             CloseButtonText = Loc.Get("common.ok"),
             XamlRoot = xamlRoot,
         };
-        _ = dialog.ShowAsync();
+        _ = ShowQueuedAsync(dialog);
+    }
+
+    private static async Task ShowQueuedAsync(ContentDialog dialog)
+    {
+        await DialogGate.WaitAsync();
+        try
+        {
+            await dialog.ShowAsync();
+        }
+        catch
+        {
+            // WinUI throws COMException when a dialog cannot open (root
+            // unloaded, another ContentDialog still active). Notifications
+            // must never take the app down.
+        }
+        finally
+        {
+            DialogGate.Release();
+        }
     }
 
     /// <summary>Show a confirmation dialog and return true when the user confirms.</summary>
     /// <param name="xamlRoot">The XamlRoot to associate the dialog with (e.g., page's this.XamlRoot).</param>
     public static async Task<bool> ShowConfirm(string message, Microsoft.UI.Xaml.XamlRoot xamlRoot)
     {
+        if (xamlRoot == null) return false;
         var content = new ContentDialog
         {
             Title = Loc.Get("common.confirm"),
@@ -477,8 +617,20 @@ public static class UiKit
             DefaultButton = ContentDialogButton.Secondary,
             XamlRoot = xamlRoot,
         };
-        var result = await content.ShowAsync();
-        return result == ContentDialogResult.Primary;
+        await DialogGate.WaitAsync();
+        try
+        {
+            var result = await content.ShowAsync();
+            return result == ContentDialogResult.Primary;
+        }
+        catch
+        {
+            return false;
+        }
+        finally
+        {
+            DialogGate.Release();
+        }
     }
 
     /// <summary>Monochrome dropdown styling, including its popup items.</summary>
@@ -760,6 +912,10 @@ public static class UiKit
             Content = BuildButtonContent(text, kind, icon),
         };
         ApplyButtonVisuals(button, kind, compact: false);
+        if (!string.IsNullOrWhiteSpace(text))
+        {
+            AutomationProperties.SetName(button, text);
+        }
         if (onClick != null) button.Click += (_, _) => onClick();
         return button;
     }

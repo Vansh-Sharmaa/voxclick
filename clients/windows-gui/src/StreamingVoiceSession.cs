@@ -61,6 +61,7 @@ public sealed class StreamingVoiceSession : IDisposable
     private Task? _sendPump;
     private volatile bool _stopped;
     private volatile bool _disposed;
+    private volatile bool _started;
     private volatile bool _completed;
     private volatile bool _heardSpeech;
     private volatile bool _vadDetected;
@@ -242,6 +243,7 @@ public sealed class StreamingVoiceSession : IDisposable
                 _preReady.Clear();
             }
             _sendPump = Task.Run(PumpAudioAsync);
+            _started = true;
 
             StartupLog.Note("stream voice",
                 $"started device='{DeviceName}' model={GeminiLiveTranscriber.DefaultModel}");
@@ -632,6 +634,11 @@ public sealed class StreamingVoiceSession : IDisposable
     /// </summary>
     public void Stop(int finalizeTimeoutMs = 650)
     {
+        if (!_started)
+        {
+            _stopped = true;
+            return;
+        }
         if (_stopped && _mic == null && _live == null) return;
         _stopped = true;
         DetachWarmSubscription();

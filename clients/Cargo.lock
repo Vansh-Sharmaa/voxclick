@@ -111,42 +111,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "voxclick-client-core"
-version = "0.2.0"
-dependencies = [
- "voxclick-protocol",
- "serde",
- "serde_json",
- "tungstenite",
-]
-
-[[package]]
-name = "voxclick-gate"
-version = "0.2.0"
-dependencies = [
- "fancy-regex",
- "regex",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "voxclick-protocol"
-version = "0.2.0"
-dependencies = [
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "voxclick-windows"
-version = "0.2.0"
-dependencies = [
- "voxclick-client-core",
- "windows",
-]
-
-[[package]]
 name = "getrandom"
 version = "0.4.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -400,6 +364,42 @@ name = "unicode-ident"
 version = "1.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
+
+[[package]]
+name = "voxclick-client-core"
+version = "0.2.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tungstenite",
+ "voxclick-protocol",
+]
+
+[[package]]
+name = "voxclick-gate"
+version = "0.2.0"
+dependencies = [
+ "fancy-regex",
+ "regex",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "voxclick-protocol"
+version = "0.2.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "voxclick-windows"
+version = "0.2.0"
+dependencies = [
+ "voxclick-client-core",
+ "windows",
+]
 
 [[package]]
 name = "windows"

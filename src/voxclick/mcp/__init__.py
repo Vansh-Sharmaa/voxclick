@@ -9,51 +9,10 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
 
-from mcp.server.fastmcp import FastMCP
-from mcp.server.fastmcp.server import Settings
-from mcp.types import ImageContent, TextContent
-from starlette.responses import Response
-from pydantic import BaseModel, Field
-
 from ..config import load_config
 from ..server import Session, socket_path
 
 Mode = Literal["dry-run", "background", "drive", "guide"]
-
-
-class LocalHTTP(FastMCP):
-    def streamable_http_app(self):
-        token = os.environ.get("VOXCLICK_MCP_TOKEN") or os.environ.get("VOXCLICK_MCP_TOKEN", "")
-        if len(token) < 32 or not token.isascii() or not token.isprintable() or " " in token:
-            raise ValueError(
-                "Set VOXCLICK_MCP_TOKEN (legacy: VOXCLICK_MCP_TOKEN) to a random token "
-                "(32+ printable ASCII characters, no spaces)"
-            )
-        expected = ("Bearer " + token).encode()
-        app = super().streamable_http_app()
-
-        def authenticate(next_app):
-            async def handle(scope, receive, send):
-                if scope["type"] == "http":
-                    values = [v for k, v in scope["headers"] if k.lower() == b"authorization"]
-                    if len(values) != 1 or not hmac.compare_digest(values[0], expected):
-                        return await Response(status_code=401, headers={"WWW-Authenticate": "Bearer"})(
-                            scope, receive, send
-                        )
-                await next_app(scope, receive, send)
-
-            return handle
-
-        app.add_middleware(authenticate)
-        return app
-
-
-class Decision(BaseModel):
-    name: str
-    kind: Literal["predicate", "choice", "score"]
-    instructions: str
-    options: list[str] | None = None
-    levels: int | None = Field(None, ge=2, le=10)
 
 
 class Bridge:
@@ -116,6 +75,48 @@ class Bridge:
 
 
 def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
+    # The MCP SDK pulls in FastMCP, jsonschema and lark at import time, which is
+    # several seconds on a cold start. Importing it only when the MCP server is
+    # actually built keeps the brain's session handshake off that path.
+    from mcp.server.fastmcp import FastMCP
+    from mcp.server.fastmcp.server import Settings
+    from mcp.types import ImageContent, TextContent
+    from pydantic import BaseModel, Field
+    from starlette.responses import Response
+
+    class LocalHTTP(FastMCP):
+        def streamable_http_app(self):
+            token = os.environ.get("VOXCLICK_MCP_TOKEN") or os.environ.get("VOXCLICK_MCP_TOKEN", "")
+            if len(token) < 32 or not token.isascii() or not token.isprintable() or " " in token:
+                raise ValueError(
+                    "Set VOXCLICK_MCP_TOKEN (legacy: VOXCLICK_MCP_TOKEN) to a random token "
+                    "(32+ printable ASCII characters, no spaces)"
+                )
+            expected = ("Bearer " + token).encode()
+            app = super().streamable_http_app()
+
+            def authenticate(next_app):
+                async def handle(scope, receive, send):
+                    if scope["type"] == "http":
+                        values = [v for k, v in scope["headers"] if k.lower() == b"authorization"]
+                        if len(values) != 1 or not hmac.compare_digest(values[0], expected):
+                            return await Response(status_code=401, headers={"WWW-Authenticate": "Bearer"})(
+                                scope, receive, send
+                            )
+                    await next_app(scope, receive, send)
+
+                return handle
+
+            app.add_middleware(authenticate)
+            return app
+
+    class Decision(BaseModel):
+        name: str
+        kind: Literal["predicate", "choice", "score"]
+        instructions: str
+        options: list[str] | None = None
+        levels: int | None = Field(None, ge=2, le=10)
+
     bridge = bridge or Bridge()
 
     @asynccontextmanager

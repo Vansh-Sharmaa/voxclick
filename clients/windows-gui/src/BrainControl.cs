@@ -23,6 +23,8 @@ public static class BrainControl
         public static Reply Fail(string error) => new(false, default, error);
     }
 
+    public sealed record BrainIdentity(int Pid, string App);
+
     public static string ControlFilePath(int brainPort) =>
         Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
@@ -63,6 +65,19 @@ public static class BrainControl
         }
 
         return Encoding.UTF8.GetString(buffer.ToArray()) + "\n";
+    }
+
+    /// <summary>Ask the live control server who it is; null when no VoxClick brain answers.</summary>
+    public static async Task<BrainIdentity?> PingAsync(string brainUrl, int timeoutMs = 2000)
+    {
+        var reply = await CallAsync(brainUrl, "ping", timeoutMs: timeoutMs);
+        if (!reply.Ok || reply.Value.ValueKind != JsonValueKind.Object)
+            return null;
+        if (!reply.Value.TryGetProperty("app", out var app) || app.GetString() != "voxclick")
+            return null;
+        if (!reply.Value.TryGetProperty("pid", out var pid) || !pid.TryGetInt32(out var parsed) || parsed <= 0)
+            return null;
+        return new BrainIdentity(parsed, "voxclick");
     }
 
     /// <summary>Call one brain op; never throws: a failure is a Reply with Error set.</summary>

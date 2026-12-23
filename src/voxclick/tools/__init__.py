@@ -182,6 +182,7 @@ class ToolRequest:
     count: int = 0
     period: str = "today"
     source: str = ""
+    folder: str = "inbox"
 
     def as_dict(self) -> dict[str, Any]:
         return {"tool": self.tool, "query": self.query, "count": self.count, "period": self.period}
@@ -209,6 +210,49 @@ def _match_one(text: str, default_location: str = "") -> ToolRequest | None:
     m = re.fullmatch(r"(?:my\s+)?(?:last|latest|recent)\s+(\d{1,2})\s+(?:e-?mails?|mails?)", low)
     if m:
         return ToolRequest("email", query="latest", count=max(1, min(int(m.group(1)), 20)), source=s)
+
+    # Sent mail: "check the latest mail I sent", "show my last 5 sent emails",
+    # "gmail se latest mail maine kisi ko diya check karo".
+    mail_word = re.search(r"\b(?:gmail|e-?mails?|mails?|messages?|inbox)\b", low)
+    sent_word = re.search(
+        r"\b(?:sent|send|maine|mene|bheja|bheji|bheje|diya|diyaa|di|diye)\b",
+        low,
+    )
+    read_word = re.search(
+        r"\b(?:check|read|show|list|get|find|summari[sz]e|dekh\w*|bata\w*|dikha\w*|kro|karo|kar\w*)\b",
+        low,
+    )
+    send_instruction = re.match(r"^(?:please\s+)?(?:send|email|mail)\b", low)
+    if mail_word and sent_word and not send_instruction:
+        looks_like_sent = bool(
+            read_word
+            or re.search(
+                r"\b(?:last|latest|recent|newest)\b.*\b(?:sent|send|bheja|bheji|diya|diye|di)\b",
+                low,
+            )
+            or re.match(
+                r"^(?:my\s+|the\s+)?(?:last|latest|recent|newest)\b.*\b(?:mail|e-?mail|message)s?\b.*\b(?:i\s+)?(?:sent|send)\b",
+                low,
+            )
+            or re.search(r"\b(?:mail|e-?mail|message)s?\b.*\b(?:i|maine|mene)\b.*\b(?:sent|diya|di|bheja|bheji)\b", low)
+        )
+        if looks_like_sent:
+            n_match = re.search(r"\b(?:last|latest|recent|newest|pichhle|pichla)\s+(\d{1,2})\b", low)
+            count = int(n_match.group(1)) if n_match else 1
+            return ToolRequest(
+                "email", query="latest", count=max(1, min(count, 20)), source=s, folder="sent"
+            )
+
+    # Hinglish inbox: "gmail se latest mail check karo".
+    if (
+        mail_word
+        and re.search(r"\b(?:check|read|show|get|list|dekh\w*|bata\w*|dikha\w*)\b", low)
+        and not sent_word
+        and not send_instruction
+    ):
+        n_match = re.search(r"\b(\d{1,2})\b", low)
+        count = int(n_match.group(1)) if n_match else 5
+        return ToolRequest("email", query="latest", count=max(1, min(count, 20)), source=s)
 
     # Calendar: "what's on my calendar today"
     m = re.fullmatch(
@@ -480,18 +524,49 @@ def parse_email_bytes(raw: bytes, seq: str = "") -> dict[str, str]:
     }
 
 
-def _imap_latest(settings: ToolSettings, n: int) -> list[dict[str, str]]:
+def _imap_select(conn, folder: str) -> None:
+    if folder != "sent":
+        typ, _ = conn.select(folder, readonly=True)
+        if typ != "OK":
+            raise ToolUnavailable("The mail server did not open the inbox.")
+        return
+
+    candidates: list[str] = []
+    try:
+        typ, rows = conn.list()
+        if typ == "OK" and rows:
+            for row in rows:
+                if isinstance(row, bytes) and b"\\sent" in row.lower():
+                    match = re.search(rb'"([^"]*)"\s*$', row.strip())
+                    if match:
+                        candidates.append(match.group(1).decode("utf-8", "replace"))
+    except Exception:
+        pass
+    candidates.extend(["[Gmail]/Sent Mail", "[Google Mail]/Sent Mail", "Sent Mail", "Sent", "Sent Items", "INBOX.Sent"])
+    for name in candidates:
+        target = f'"{name}"' if " " in name else name
+        try:
+            typ, _ = conn.select(target, readonly=True)
+        except Exception:
+            continue
+        if typ == "OK":
+            return
+    raise ToolUnavailable("The mail server did not open the sent folder.")
+
+
+def _imap_latest(settings: ToolSettings, n: int, folder: str = "inbox") -> list[dict[str, str]]:
     conn = imaplib.IMAP4_SSL(settings.imap_host, settings.imap_port, timeout=30)
     try:
         conn.login(settings.email_address, settings.email_password)
-        typ, data = conn.select("INBOX", readonly=True)
+        _imap_select(conn, folder)
+        typ, data = conn.search(None, "ALL")
         if typ != "OK":
-            raise ToolUnavailable("The mail server did not open the inbox.")
-        total = int((data[0] or b"0").decode()) if data and data[0] else 0
-        if total <= 0:
+            raise ToolUnavailable("The mail server did not list messages.")
+        ids = (data[0] or b"").split() if data else []
+        if not ids:
             return []
-        first = max(total - n + 1, 1)
-        typ, rows = conn.fetch(f"{first}:{total}", "(BODY.PEEK[])")
+        selected = ids[-n:]
+        typ, rows = conn.fetch(b",".join(selected).decode(), "(BODY.PEEK[])")
         if typ != "OK":
             raise ToolUnavailable("The mail server did not return messages.")
         out: list[dict[str, str]] = []
@@ -594,7 +669,10 @@ class ToolBelt:
             return (bool(s.tavily_key), "" if s.tavily_key else "Web search needs TAVILY_API_KEY.")
         if tool == "email":
             ok = bool(s.email_address and s.email_password)
-            return (ok, "" if ok else "Email needs EMAIL_ADDRESS and EMAIL_PASSWORD (an app password).")
+            return (
+                ok,
+                "" if ok else "Email needs EMAIL_ADDRESS and EMAIL_PASSWORD (a Gmail/IMAP app password) to read or send mail.",
+            )
         if tool == "calendar":
             ok = s.calendar_url.startswith(("http://", "https://"))
             return (ok, "" if ok else "Calendar needs CALENDAR_ICS_URL (a private iCal link).")
@@ -785,7 +863,7 @@ class ToolBelt:
             raise ToolUnavailable(f"YouTube is unreachable ({type(exc).__name__}).") from exc
 
     # ---------------------------------------------------------------- mail
-    async def emails_latest(self, n: int = 5) -> list[dict[str, str]]:
+    async def emails_latest(self, n: int = 5, folder: str = "inbox") -> list[dict[str, str]]:
         ok, message = self.available("email")
         if not ok:
             raise ToolUnavailable(message)
@@ -796,7 +874,7 @@ class ToolBelt:
                 if asyncio.iscoroutine(result):
                     result = await result
                 return list(result)[:count]
-            return await asyncio.to_thread(_imap_latest, self.settings, count)
+            return await asyncio.to_thread(_imap_latest, self.settings, count, folder)
         except ToolUnavailable:
             raise
         except Exception as exc:
@@ -854,7 +932,14 @@ class ToolBelt:
         return {"period": period, "events": events, "source": "calendar"}
 
     async def run(
-        self, tool: str, query: str = "", *, count: int = 0, period: str = "today", now: float | None = None
+        self,
+        tool: str,
+        query: str = "",
+        *,
+        count: int = 0,
+        period: str = "today",
+        folder: str = "inbox",
+        now: float | None = None,
     ) -> dict[str, Any]:
         if tool == "search":
             return await self.search(query)
@@ -867,7 +952,7 @@ class ToolBelt:
         if tool == "youtube":
             return await self.youtube_latest(query)
         if tool == "email":
-            return {"emails": await self.emails_latest(count or 5)}
+            return {"emails": await self.emails_latest(count or 5, folder=folder)}
         if tool == "calendar":
             return await self.calendar_events(period or query or "today", now=now)
         raise ToolUnavailable(f"Unknown tool {tool!r}.")
@@ -879,15 +964,32 @@ class ToolBelt:
         the message as a completed result, so a failed step is not reported as
         done."""
         try:
-            out = await self.run(request.tool, request.query, count=request.count, period=request.period, now=now)
+            out = await self.run(
+                request.tool,
+                request.query,
+                count=request.count,
+                period=request.period,
+                folder=request.folder,
+                now=now,
+            )
         except ToolUnavailable as exc:
             if strict:
                 raise
             return f"{exc}"
         if request.tool == "email":
             emails = out.get("emails") or []
+            sent = request.folder == "sent"
             if not emails:
-                return fence_untrusted("email", "No emails found in the inbox.")
+                return fence_untrusted(
+                    "email", "No sent emails found." if sent else "No emails found in the inbox."
+                )
+            if sent:
+                rows = [
+                    f"{i}. To {e.get('to', '')} — {e.get('subject', '(no subject)')} "
+                    f"({e.get('date', '')}): {_clip(e.get('text', ''), 260)}"
+                    for i, e in enumerate(emails, 1)
+                ]
+                return "These are your latest sent emails:\n" + fence_untrusted("email", "\n".join(rows))
             rows = [
                 f"{i}. From {e.get('from', '')} — {e.get('subject', '(no subject)')} "
                 f"({e.get('date', '')}): {_clip(e.get('text', ''), 260)}"

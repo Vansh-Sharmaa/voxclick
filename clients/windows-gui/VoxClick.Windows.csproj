@@ -50,6 +50,13 @@
     <Content Include="..\..\src\voxclick\providers.json" Link="providers.json">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
+    <!-- Local Whisper sidecar script started on demand for on-device speech. -->
+    <Content Include="..\..\scripts\local_whisper_server.py" Link="local_whisper_server.py">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="assets\voice\**\*">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
   </ItemGroup>
 
   <PropertyGroup Condition="'$(Configuration)'=='Release'">

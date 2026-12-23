@@ -245,4 +245,29 @@ public class ModelEndpointTests
         content[1].GetProperty("type").GetString().Should().Be("image");
         content[1].GetProperty("source").GetProperty("media_type").GetString().Should().Be("image/png");
     }
+
+    [Fact]
+    public void TokenHarborFreeAllowance429_ExplainsResetAndPaidOption()
+    {
+        var ep = new ModelEndpoint(
+            ModelProtocol.OpenAICompatible,
+            "openai-compatible",
+            "https://tokenharbor.ai/v1",
+            "key",
+            "deepseek-v4.1-flash:free",
+            false,
+            "OpenAI-compatible (custom)");
+        var detail = "You've used this period's free allowance. Your next rolling 7-day period starts on " +
+            "26 Dec 2026 at 13:01 UTC. Use the paid model 'deepseek-v4.1-flash' to keep going, or subscribe to a Token Harbor Pass.";
+
+        var result = ModelClient.ClassifyFailure(ep, 429, detail, timedOut: false);
+
+        result.Ok.Should().BeFalse();
+        result.AuthRejected.Should().BeFalse();
+        result.StatusCode.Should().Be(429);
+        result.Message.Should().Contain("free-model allowance exhausted");
+        result.Message.Should().Contain("tokenharbor.ai");
+        result.Message.Should().Contain("26 Dec 2026 at 13:01 UTC");
+        result.Message.Should().Contain("'deepseek-v4.1-flash'");
+    }
 }

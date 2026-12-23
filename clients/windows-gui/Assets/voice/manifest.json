@@ -1,0 +1,46 @@
+{
+  "schema": 1,
+  "clips": {
+    "listening": {
+      "cue": "listening",
+      "file": "clips/listening.wav",
+      "ms": 150,
+      "phrases": [
+        "listening",
+        "ready"
+      ]
+    },
+    "done": {
+      "cue": "done",
+      "file": "clips/done.wav",
+      "ms": 170,
+      "phrases": [
+        "done",
+        "done.",
+        "finished",
+        "all set",
+        "all set."
+      ]
+    },
+    "stopped": {
+      "cue": "stopped",
+      "file": "clips/stopped.wav",
+      "ms": 160,
+      "phrases": [
+        "stopped",
+        "stopped.",
+        "cancelled",
+        "canceled"
+      ]
+    },
+    "error": {
+      "cue": "error",
+      "file": "clips/error.wav",
+      "ms": 220,
+      "phrases": [
+        "error",
+        "failed"
+      ]
+    }
+  }
+}

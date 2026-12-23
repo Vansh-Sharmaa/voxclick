@@ -1512,6 +1512,10 @@
         },
         "approved": {
           "type": "boolean"
+        },
+        "always_allow": {
+          "type": "boolean",
+          "description": "True when the user explicitly chose Always allow for the request's scope_key."
         }
       },
       "examples": [
@@ -2344,6 +2348,20 @@
         "target_label": {
           "type": "string",
           "description": "Exact target label shown to the user (for example button \"Delete selected\")."
+        },
+        "scope_key": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Exact scope key for optional Always allow persistence (e.g. mcp_tool:mcp.server.tool)."
+        },
+        "scope_label": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Human-readable label for the approval scope."
         }
       },
       "examples": [

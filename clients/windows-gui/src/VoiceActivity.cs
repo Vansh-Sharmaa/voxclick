@@ -130,6 +130,26 @@ public sealed class VoiceActivityDetector
 }
 
 /// <summary>
+/// Decides whether a recorded batch clip should be sent to speech-to-text.
+/// A real microphone signal outweighs a conservative VAD "no-speech" verdict,
+/// so quiet speakers are not silently dropped before transcription.
+/// </summary>
+public static class BatchVoiceGate
+{
+    public static bool ShouldTranscribe(
+        int wavLength,
+        bool vadHeard,
+        string? vadStop,
+        bool heardSignal,
+        bool stopRequested)
+    {
+        if (wavLength <= 44) return false;
+        if (vadHeard || heardSignal || stopRequested) return true;
+        return !string.Equals(vadStop, "no-speech", StringComparison.Ordinal);
+    }
+}
+
+/// <summary>
 /// Pure adaptive end-of-turn timing: ends the turn quickly when the partial
 /// transcript looks finished or the room is quiet, and waits a little longer
 /// over trailing connectives or noisy input.

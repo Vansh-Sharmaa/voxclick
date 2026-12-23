@@ -44,8 +44,8 @@ VoxClick is an open-source, free alternative to OpenAI Skydive for Windows, runn
 2. Build the Rust engine and the GUI:
 
    ```bat
-   cargo build --release --locked --manifest-path clients\Cargo.toml -p freefall-windows
-   dotnet build clients\windows-gui\Freefall.Windows.csproj -c Release -r win-x64
+   cargo build --release --locked --manifest-path clients\Cargo.toml -p voxclick-windows
+   dotnet build clients\windows-gui\VoxClick.Windows.csproj -c Release -r win-x64
    ```
 
 3. Start the app by double-clicking **`run-voxclick.bat`**.
@@ -56,7 +56,7 @@ On first launch, onboarding walks you through picking a model and pasting a key 
 | --- | --- |
 | Command box | Type or speak a request. Switch between Dry-run, Background, Drive and Guide. |
 | Settings (7 tabs) | General, Models, Voice, Safety, Privacy, Shortcuts and Advanced. |
-| Overlay companion | Shows where Freefall will act and draws guide labels, circles and arrows. |
+| Overlay companion | Shows where VoxClick will act and draws guide labels, circles and arrows. |
 | Hotkeys | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Space</kbd> opens the box, hold <kbd>Ctrl</kbd>+<kbd>Space</kbd> to talk, <kbd>Esc</kbd> twice stops everything. |
 
 See [clients/windows-gui/README.md](clients/windows-gui/README.md) for the architecture, and [clients/windows/README.md](clients/windows/README.md) for the engine, the end-to-end test and the MSI packaging.
@@ -211,9 +211,9 @@ whisper.cpp/build/bin/whisper-server --host 127.0.0.1 --port 8178 \
 VoxClick doctor --stt whisper-local --stt-language es   # does the local server answer?
 ```
 
-Use a multilingual model (not `.en`) for other languages, and `-l auto` (the server's own default is English). Another port: `VoxClick_WHISPER_LOCAL_BASE_URL=http://127.0.0.1:PORT/v1`. `--stt-language` takes an ISO 639-1 code (`es`, `fr`, `de`, `pt-BR`, `ar`, `hi`, `zh`, `ja`, `ko`, `ru` ...).
+Use a multilingual model (not `.en`) for other languages, and `-l auto` (the server's own default is English). Another port: `VOXCLICK_WHISPER_LOCAL_BASE_URL=http://127.0.0.1:PORT/v1`. `--stt-language` takes an ISO 639-1 code (`es`, `fr`, `de`, `pt-BR`, `ar`, `hi`, `zh`, `ja`, `ko`, `ru` ...).
 
-Per-app notes are instructions the model follows in one app only. They are sent with a request only while that app is the target app or in front, never for other apps, and they never turn confirmations off. Up to 10 apps, 5 notes each; stored in `~/.VoxClick/app-notes.json`. In the app: Settings > Privacy > Notes for one app, which lists the apps that are running under the names your Mac gives them (so on a French Mac, Mail is Courrier). Set `app_notes = false` in the config to never send them:
+Per-app notes are instructions the model follows in one app only. They are sent with a request only while that app is the target app or in front, never for other apps, and they never turn confirmations off. Up to 10 apps, 5 notes each; stored in `~/.voxclick/app-notes.json`. In the app: Settings > Privacy > Notes for one app, which lists the apps that are running under the names your Mac gives them (so on a French Mac, Mail is Courrier). Set `app_notes = false` in the config to never send them:
 
 ```bash
 VoxClick notes add Mail "Sign emails with 'Best, Sam'"
@@ -264,17 +264,17 @@ VoxClick serve --provider openrouter:anthropic/claude-haiku-5.5 --decider openai
 
 **Talk: hold ⌃Space** (Control and Space) from any app, and let go when you are done. The default is ⌃⇧Space (Control+Shift+Space) on a Mac with more than one keyboard layout, because macOS switches the input source on ⌃Space there. Or type in the popover. The shortcut is shown on the last onboarding screen, under the popover's ask field and in Settings > Shortcuts. Before you have a model key, try an instant command such as "scroll down" from the onboarding dry run.
 
-If short push-to-talk clips are transcribed in the wrong language, add an ISO 639-1 language code (such as `fr` for French or `zh` for Chinese) at the top level of the brain's `~/.config/VoxClick/config.toml`:
+If short push-to-talk clips are transcribed in the wrong language, add an ISO 639-1 language code (such as `fr` for French or `zh` for Chinese) at the top level of the brain's `~/.config/voxclick/config.toml`:
 
 ```toml
 stt_language = "fr"
 ```
 
-Restart the brain for the change to take effect (quit and reopen the app if it starts the brain for you). For a brain you start yourself, you can also set `VoxClick_STT_LANGUAGE=fr`. The code goes to speech-to-text (OpenAI, Groq, a compatible server, whisper-local or Gemini) and tells the planner how to read you; Live mode detects the language itself. Leave it unset or empty to keep automatic language detection.
+Restart the brain for the change to take effect (quit and reopen the app if it starts the brain for you). For a brain you start yourself, you can also set `VOXCLICK_STT_LANGUAGE=fr`. The code goes to speech-to-text (OpenAI, Groq, a compatible server, whisper-local or Gemini) and tells the planner how to read you; Live mode detects the language itself. Leave it unset or empty to keep automatic language detection.
 
 The on-device Canary model uses this setting for English (`en`), French (`fr`), German (`de`) and Spanish (`es`). With `auto` or another language, Canary keeps its usual language preference. On-device Parakeet and Whisper still detect the language themselves.
 
-**Voice that feels like an assistant.** Three brain settings make spoken sessions calmer. Put them at the top level of `~/.config/VoxClick/config.toml` (or set the matching `FREEFALL_*` environment variable) and restart the brain:
+**Voice that feels like an assistant.** Three brain settings make spoken sessions calmer. Put them at the top level of `~/.config/voxclick/config.toml` (or set the matching `VOXCLICK_*` environment variable) and restart the brain:
 
 ```toml
 # Only act on speech that begins with one of these phrases (comma-separated).
@@ -292,14 +292,14 @@ language = "hi"
 voice_profile = "conversation"
 ```
 
-`wake_word` and the language lock cannot be set from a `./freefall.toml` that ships in a cloned checkout. Before planning, transcripts are also checked for empty audio, noise tags and word counts that are impossible for a clip of that length; your dictation vocabulary is used both as a transcription hint and as a guard against the transcriber echoing it back. In the Windows app, Settings > Voice has a **Conversation voice** toggle, and the command box's Activity panel shows a live, labelled feed of the agent's recent steps above the task list.
+`wake_word` and the language lock cannot be set from a `./voxclick.toml` that ships in a cloned checkout. Before planning, transcripts are also checked for empty audio, noise tags and word counts that are impossible for a clip of that length; your dictation vocabulary is used both as a transcription hint and as a guard against the transcriber echoing it back. In the Windows app, Settings > Voice has a **Conversation voice** toggle, and the command box's Activity panel shows a live, labelled feed of the agent's recent steps above the task list.
 
 **Doing several things at once.** Four additions to the brain cover compound requests:
 
 - **Chained instant commands.** "open Brave and open GitHub" splits into two instant commands and runs with zero model calls. Connectors inside quotes and phrases that are not real commands stay on the planner path.
-- **Typed plans** (opt-in). Set `plans = true` in the config or pass `--plans` to `run` / `serve`. The planner may emit one `plan [...]` line whose steps carry an `id`, a command `line`, optional `depends_on`, and a role (`navigator`, `operator`, `verifier`, `reporter`). A bounded scheduler runs independent steps in parallel, serializes input steps, retries only safe steps, and skips dependants when a step fails. Every step still goes through the normal safety gate. `plans` cannot be enabled from a cloned repo's `freefall.toml`.
-- **Reminders.** Say "remind me in 5 minutes", "remind me at 6", "tomorrow at 9", or "every day at 8", or use `freefall remind add "buy milk" "at 18:00"` / `list` / `remove`. Reminders are stored in `~/.freefall/schedules.json` and spoken by the app session when due. Repeating reminders roll forward instead of being marked done.
-- **Restart recovery.** Typed plan steps are journalled to `runs/recovery.jsonl`. After a crash, `freefall recover list` shows what happened and `freefall recover run <run_id>` replays only the safe, unfinished steps once. Side-effecting steps (clicks, typing, launches) are never replayed. `recover run` is a dry run unless you pass `--live`.
+- **Typed plans** (opt-in). Set `plans = true` in the config or pass `--plans` to `run` / `serve`. The planner may emit one `plan [...]` line whose steps carry an `id`, a command `line`, optional `depends_on`, and a role (`navigator`, `operator`, `verifier`, `reporter`). A bounded scheduler runs independent steps in parallel, serializes input steps, retries only safe steps, and skips dependants when a step fails. Every step still goes through the normal safety gate. `plans` cannot be enabled from a cloned repo's `voxclick.toml`.
+- **Reminders.** Say "remind me in 5 minutes", "remind me at 6", "tomorrow at 9", or "every day at 8", or use `voxclick remind add "buy milk" "at 18:00"` / `list` / `remove`. Reminders are stored in `~/.voxclick/schedules.json` and spoken by the app session when due. Repeating reminders roll forward instead of being marked done.
+- **Restart recovery.** Typed plan steps are journalled to `runs/recovery.jsonl`. After a crash, `voxclick recover list` shows what happened and `voxclick recover run <run_id>` replays only the safe, unfinished steps once. Side-effecting steps (clicks, typing, launches) are never replayed. `recover run` is a dry run unless you pass `--live`.
 
 Approval presets are available as `approval_mode = "smart" | "every" | "never"` (or `--approval`), with tests covering all three.
 
@@ -363,47 +363,47 @@ cd app && ./scripts/test.sh                # use this rather than plain `swift t
 **One-paste setup for a coding agent.** Paste this into Claude Code, Codex, Cursor or any agent that can run shell commands:
 
 ```text
-Read https://raw.githubusercontent.com/Vansh-Sharmaa/voxclick/main/skills/voxclick/SKILL.md and set up VoxClick for me. Install the CLI if needed, run `freefall doctor --json`, and add the `voxclick` stdio entry from `freefall mcp --print-config` without modifying existing providers, keys or environment variables.
+Read https://raw.githubusercontent.com/Vansh-Sharmaa/voxclick/main/skills/voxclick/SKILL.md and set up VoxClick for me. Install the CLI if needed, run `voxclick doctor --json`, and add the `voxclick` stdio entry from `voxclick mcp --print-config` without modifying existing providers, keys or environment variables.
 ```
 
-The skill is also in this repo at [`skills/voxclick/SKILL.md`](skills/voxclick/SKILL.md). To see the exact JSON for each client (with the resolved executable path), run `freefall mcp --print-config`; add `--client cursor`, `--client codex` or `--client claude-code` for a single snippet.
+The skill is also in this repo at [`skills/voxclick/SKILL.md`](skills/voxclick/SKILL.md). To see the exact JSON for each client (with the resolved executable path), run `voxclick mcp --print-config`; add `--client cursor`, `--client codex` or `--client claude-code` for a single snippet.
 
-`freefall mcp` serves MCP over stdio. For HTTP, set `FREEFALL_MCP_TOKEN` to a random secret generated with `openssl rand -hex 32`, start `freefall mcp --http 127.0.0.1:8766`, and send `Authorization: Bearer <token>` on every request to `http://127.0.0.1:8766/mcp`. Put your provider keys in the environment the server starts in. If a client cannot find `freefall`, use the full path from `command -v freefall`.
+`voxclick mcp` serves MCP over stdio. For HTTP, set `VOXCLICK_MCP_TOKEN` to a random secret generated with `openssl rand -hex 32`, start `voxclick mcp --http 127.0.0.1:8766`, and send `Authorization: Bearer <token>` on every request to `http://127.0.0.1:8766/mcp`. Put your provider keys in the environment the server starts in. If a client cannot find `voxclick`, use the full path from `command -v voxclick`.
 
 Claude Code:
 
 ```bash
-claude mcp add voxclick -- freefall mcp
+claude mcp add voxclick -- voxclick mcp
 ```
 
 Codex (`~/.codex/config.toml`):
 
 ```toml
 [mcp_servers.voxclick]
-command = "freefall"
+command = "voxclick"
 args = ["mcp"]
 ```
 
 Cursor (`.cursor/mcp.json`):
 
 ```json
-{ "mcpServers": { "voxclick": { "command": "freefall", "args": ["mcp"] } } }
+{ "mcpServers": { "voxclick": { "command": "voxclick", "args": ["mcp"] } } }
 ```
 
 Tools:
 
 | Tool | What it does |
 |---|---|
-| `freefall_observe` | Latest screen frame plus label, mode and tasks |
-| `freefall_run_task` | Start a task (`text`, `mode`, optional `provider` and `decider`); returns a task id |
-| `freefall_task_status`, `freefall_tasks` | Follow one task or list them |
-| `freefall_act` | Send command lines, validated and passed through the safety gate |
-| `freefall_decide` | Ask the decision model typed questions about the current frame |
-| `freefall_point` | Hand one mouse step (`Click the "Apply" button`) to the optional pointer lane |
-| `freefall_stop` | Stop the planner and cancel pending commands |
-| `freefall_set_mode` | Switch between `dry-run`, `background`, `drive` and `guide` while idle |
+| `voxclick_observe` | Latest screen frame plus label, mode and tasks |
+| `voxclick_run_task` | Start a task (`text`, `mode`, optional `provider` and `decider`); returns a task id |
+| `voxclick_task_status`, `voxclick_tasks` | Follow one task or list them |
+| `voxclick_act` | Send command lines, validated and passed through the safety gate |
+| `voxclick_decide` | Ask the decision model typed questions about the current frame |
+| `voxclick_point` | Hand one mouse step (`Click the "Apply" button`) to the optional pointer lane |
+| `voxclick_stop` | Stop the planner and cancel pending commands |
+| `voxclick_set_mode` | Switch between `dry-run`, `background`, `drive` and `guide` while idle |
 
-Run `freefall serve` with the app connected and the MCP server drives the app through the same brain. With no app connected, it captures the screen itself and runs in dry-run only.
+Run `voxclick serve` with the app connected and the MCP server drives the app through the same brain. With no app connected, it captures the screen itself and runs in dry-run only.
 
 ## Use any model
 
@@ -420,7 +420,7 @@ Run `freefall serve` with the app connected and the MCP server drives the app th
 | `ollama:<model>`, `lmstudio:<model>`, `vllm:<model>`, `openai-compatible:<model>` | local or self-hosted servers |
 | `chatgpt:` or `chatgpt:<model>` | your ChatGPT plan, no API key: runs the Codex CLI you installed and signed in with (`codex login`), locked down (no shell, apps, web search or MCP servers, read-only, ephemeral) to one tool that returns command lines. In the app: Settings > Models > Use my ChatGPT plan |
 
-Decision models (`--decider`): `openai:gpt-6-luna` (OpenAI Decisions API), `structured:<provider string>` (JSON answers from any provider above), `jev` (TypeSafe), `jev:openrouter:typesafe/jev-1.14` (Jev through OpenRouter's Decisions API, same OpenRouter key as the planner), `nemotron` (NVIDIA Nemotron 3.5 Decision 8B on your own vLLM or SGLang server, no key, text only: frames are not sent, the safety gate keeps its offline check as a floor, a malformed or empty reply asks instead of running, and Live mode's `check` tool and MCP `decide` do not work; `VoxClick_NEMOTRON_BASE_URL`, default `http://127.0.0.1:8000/v1`), `local` (offline heuristics, used when no key is set).
+Decision models (`--decider`): `openai:gpt-6-luna` (OpenAI Decisions API), `structured:<provider string>` (JSON answers from any provider above), `jev` (TypeSafe), `jev:openrouter:typesafe/jev-1.14` (Jev through OpenRouter's Decisions API, same OpenRouter key as the planner), `nemotron` (NVIDIA Nemotron 3.5 Decision 8B on your own vLLM or SGLang server, no key, text only: frames are not sent, the safety gate keeps its offline check as a floor, a malformed or empty reply asks instead of running, and Live mode's `check` tool and MCP `decide` do not work; `VOXCLICK_NEMOTRON_BASE_URL`, default `http://127.0.0.1:8000/v1`), `local` (offline heuristics, used when no key is set).
 
 With `run --voice`, VoxClick keeps listening if speech-to-text fails or the decision model cannot tell whether you were addressing it. While waiting for the first request, it reports each kind of failure once and points you to `--stt` or `--decider`.
 
@@ -441,7 +441,7 @@ To remove a downloaded model, run `VoxClick speech-model remove <model>`, for ex
 
 Keys are read from environment variables (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, `DEEPSEEK_API_KEY`, ...) at call time and never written to disk. Use another variable name with `--key-env anthropic=MY_CLAUDE_KEY`. See `.env.example`.
 
-Pointer lane (optional): with `VoxClick_POINTER=dexter` and `VoxClick_DEXTER_URL=ws://host:port/ws` pointing at a running Dexter-1 server, the planner can write `point "Click the \"Apply\" button"` and a small pointer model finds the target. The clicks, scrolls and drags it returns go through the same safety gate and modes. It only sees frames of the one app the client targets. On an M1 Pro (MLX) a step takes about 0.95 s; a 4090-class GPU is built for about 0.13 s. `VoxClick doctor` checks the connection. The instruction text and the app's frames go to that server: for a remote one use `wss://` or an SSH tunnel and set `DEXTER_SERVER_KEY` (server) and `VoxClick_DEXTER_KEY` (VoxClick); `ws://` to another host is refused unless `VoxClick_DEXTER_ALLOW_CLEARTEXT=1`.
+Pointer lane (optional): with `VOXCLICK_POINTER=dexter` and `VOXCLICK_DEXTER_URL=ws://host:port/ws` pointing at a running Dexter-1 server, the planner can write `point "Click the \"Apply\" button"` and a small pointer model finds the target. The clicks, scrolls and drags it returns go through the same safety gate and modes. It only sees frames of the one app the client targets. On an M1 Pro (MLX) a step takes about 0.95 s; a 4090-class GPU is built for about 0.13 s. `VoxClick doctor` checks the connection. The instruction text and the app's frames go to that server: for a remote one use `wss://` or an SSH tunnel and set `DEXTER_SERVER_KEY` (server) and `VOXCLICK_DEXTER_KEY` (VoxClick); `ws://` to another host is refused unless `VOXCLICK_DEXTER_ALLOW_CLEARTEXT=1`.
 
 ## Why it feels fast
 
@@ -534,7 +534,21 @@ VoxClick acts for you and stays out of your way, and you can always stop it:
 - **No telemetry.** Timing logs stay on your machine under `runs/`. Frames go only to the model providers you choose; use a local model if that is not acceptable.
 - **MCP stays local.** HTTP binds to `127.0.0.1` and requires a bearer token. Anyone with the token can use the same brain and see screen images. Share it only with trusted clients.
 
-Report vulnerabilities privately; see [SECURITY.md](SECURITY.md).
+Report vulnerabilities privately; see [SECURITY.md](SECURITY.md). For full data handling and third-party license details, see [PRIVACY.md](PRIVACY.md) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+## Uninstall
+
+To completely remove VoxClick on Windows:
+
+1. **Exit the tray app**: Right-click the VoxClick icon in the system tray and choose **Quit** (or close any running `VoxClick.exe` / `VoxClick-windows.exe` / `python` brain processes).
+2. **Uninstall the app**: If installed via the MSI, uninstall **VoxClick** from **Windows Settings > Apps > Installed apps**. If running from source, delete the cloned repository folder and run `pip uninstall voxclick` if installed into a Python environment.
+3. **Remove startup registration** (if "Start VoxClick at login" was enabled): Delete the `VoxClick` value under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` in Registry Editor (the MSI removes this automatically).
+4. **Remove stored API keys**: Open **Windows Credential Manager > Windows Credentials** and delete any entries starting with `VoxClick/`.
+5. **Delete local data & settings**:
+   - `%LOCALAPPDATA%\VoxClick` (app settings fallback, logs, downloaded speech models)
+   - `%APPDATA%\VoxClick` (if present)
+   - `%USERPROFILE%\.voxclick` and `%USERPROFILE%\.config\voxclick` (memory, schedules, workflows, app notes, config)
+   - Registry key `HKCU\Software\VoxClick` (app preferences)
 
 ## FAQ
 

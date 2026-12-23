@@ -151,6 +151,13 @@ public sealed partial class CommandBoxWindow : Window
         header.Children.Add(dragRegion);
 
         var settingsButton = UiKit.IconButton(AppIconKind.Settings, "Settings", OpenSettings, 32);
+        var settingsAccel = new Microsoft.UI.Xaml.Input.KeyboardAccelerator
+        {
+            Key = (global::Windows.System.VirtualKey)188, // OemComma
+            Modifiers = global::Windows.System.VirtualKeyModifiers.Control,
+        };
+        settingsAccel.Invoked += (_, args) => { args.Handled = true; OpenSettings(); };
+        settingsButton.KeyboardAccelerators.Add(settingsAccel);
         settingsButton.Margin = new Thickness(0, 0, 140, 0);
         Grid.SetColumn(settingsButton, 1);
         header.Children.Add(settingsButton);
@@ -174,6 +181,7 @@ public sealed partial class CommandBoxWindow : Window
             VerticalAlignment = VerticalAlignment.Center,
         };
         ApplyTextBoxResources(_inputBox);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(_inputBox, Loc.Get("commandbox.placeholder"));
         _inputBox.PreviewKeyDown += InputBox_KeyDown;
 
         var segmentPanel = new StackPanel
@@ -206,6 +214,7 @@ public sealed partial class CommandBoxWindow : Window
                 _state.SelectMode(mode);
                 UpdateUI();
             };
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, $"Mode: {option.Label}");
             _modeButtons[mode] = button;
             segmentPanel.Children.Add(button);
         }
@@ -234,6 +243,11 @@ public sealed partial class CommandBoxWindow : Window
             Loc.Get("commandbox.region"),
             PickRegion,
             32);
+        var circleButton = UiKit.IconButton(
+            AppIconKind.Pointer,
+            "Circle an area on screen",
+            PickCircleRegion,
+            32);
         var referenceButton = UiKit.IconButton(
             AppIconKind.Image,
             Loc.Get("commandbox.image"),
@@ -258,6 +272,7 @@ public sealed partial class CommandBoxWindow : Window
             "Transparent", "Transparent", "Transparent",
             bordered: false);
         ToolTipService.SetToolTip(_micButton, Loc.Format("commandbox.voiceTip", _state.Companion.Talk.Display));
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(_micButton, Loc.Format("commandbox.voiceTip", _state.Companion.Talk.Display));
         _micButton.Click += (_, _) => StartLocalVoice();
 
         _sendButton = UiKit.SecondaryButton(Loc.Get("commandbox.send"), SendCommand, AppIconKind.Send);
@@ -272,6 +287,7 @@ public sealed partial class CommandBoxWindow : Window
             {
                 new ColumnDefinition { Width = GridLength.Auto },
                 new ColumnDefinition { Width = GridLength.Auto },
+                new ColumnDefinition { Width = GridLength.Auto },
                 new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) },
                 new ColumnDefinition { Width = GridLength.Auto },
                 new ColumnDefinition { Width = GridLength.Auto },
@@ -279,13 +295,15 @@ public sealed partial class CommandBoxWindow : Window
         };
         Grid.SetColumn(regionButton, 0);
         actionRow.Children.Add(regionButton);
-        Grid.SetColumn(referenceButton, 1);
+        Grid.SetColumn(circleButton, 1);
+        actionRow.Children.Add(circleButton);
+        Grid.SetColumn(referenceButton, 2);
         actionRow.Children.Add(referenceButton);
-        Grid.SetColumn(_contextHost, 2);
+        Grid.SetColumn(_contextHost, 3);
         actionRow.Children.Add(_contextHost);
-        Grid.SetColumn(_micButton, 3);
+        Grid.SetColumn(_micButton, 4);
         actionRow.Children.Add(_micButton);
-        Grid.SetColumn(_sendButton, 4);
+        Grid.SetColumn(_sendButton, 5);
         actionRow.Children.Add(_sendButton);
 
         var composerStack = new StackPanel { Spacing = 10 };
@@ -581,7 +599,7 @@ public sealed partial class CommandBoxWindow : Window
     {
         _state.PropertyChanged += (s, e) =>
         {
-            if (e.PropertyName is nameof(AppState.Status) or nameof(AppState.Label) or nameof(AppState.LabelText) or nameof(AppState.Listening) or nameof(AppState.Live) or nameof(AppState.Tasks) or nameof(AppState.Steps) or nameof(AppState.CurrentConfirm) or nameof(AppState.CurrentRecovery) or nameof(AppState.ContextNote) or nameof(AppState.ApprovalMode))
+            if (e.PropertyName is nameof(AppState.Status) or nameof(AppState.Label) or nameof(AppState.LabelText) or nameof(AppState.Listening) or nameof(AppState.Live) or nameof(AppState.Tasks) or nameof(AppState.Steps) or nameof(AppState.CurrentConfirm) or nameof(AppState.CurrentRecovery) or nameof(AppState.ContextNote) or nameof(AppState.ApprovalMode) or nameof(AppState.Answer) or nameof(AppState.AnswerNote) or nameof(AppState.AnswerIsProblem) or nameof(AppState.ActiveGuide))
             {
                 _ = Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread().TryEnqueue(UpdateUI);
             }
@@ -850,10 +868,20 @@ public sealed partial class CommandBoxWindow : Window
     {
         _inlineHost.Children.Clear();
 
+        if (!string.IsNullOrWhiteSpace(_state.Answer))
+        {
+            _inlineHost.Children.Add(BuildAnswerCard());
+        }
+
         var recovery = _state.CurrentRecovery;
         if (recovery != null)
         {
             _inlineHost.Children.Add(BuildRecoveryCard(recovery));
+        }
+
+        if (_state.ActiveGuide is { IsActive: true } guide && guide.CurrentStep != null)
+        {
+            _inlineHost.Children.Add(BuildGuideCard(guide));
         }
 
         var confirm = _state.CurrentConfirm;
@@ -918,6 +946,17 @@ public sealed partial class CommandBoxWindow : Window
             : Loc.Get("confirm.noAnswer");
     }
 
+    private Border BuildGuideCard(GuideWalkthroughSession guide)
+    {
+        var step = guide.CurrentStep!;
+        var title = UiKit.Text($"{guide.StepBanner}: {step.Instruction}", UiTextStyle.BodyStrong, wrap: true);
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        actions.Children.Add(UiKit.PrimaryButton("Next", () => _state.NextGuideStep()));
+        actions.Children.Add(UiKit.GhostButton("Skip", () => _state.SkipGuideStep()));
+        actions.Children.Add(UiKit.GhostButton("Exit", () => _state.ExitGuideWalkthrough()));
+        return UiKit.Card(new StackPanel { Spacing = 8, Children = { title, actions } });
+    }
+
     private FrameworkElement BuildConfirmCard(ConfirmPrompt prompt)
     {
         var title = UiKit.Text(Loc.Get("commandbox.permissionNeeded"), UiTextStyle.BodyStrong);
@@ -937,6 +976,15 @@ public sealed partial class CommandBoxWindow : Window
         header.Children.Add(_confirmCountdown);
 
         var summary = UiKit.Text(prompt.Summary, UiTextStyle.Body, wrap: true);
+        CheckBox? alwaysAllowCheck = null;
+        if (!string.IsNullOrWhiteSpace(prompt.ScopeKey))
+        {
+            alwaysAllowCheck = new CheckBox
+            {
+                Content = Loc.Get("confirm.alwaysAllow"),
+                IsChecked = false,
+            };
+        }
         var no = SettingsUi.SmallButton(Loc.Get("common.no"), () =>
         {
             _state.AnswerConfirm(prompt.Id, false);
@@ -944,7 +992,7 @@ public sealed partial class CommandBoxWindow : Window
         });
         var yes = SettingsUi.SmallButton(Loc.Get("common.yes"), () =>
         {
-            _state.AnswerConfirm(prompt.Id, true);
+            _state.AnswerConfirm(prompt.Id, true, alwaysAllowCheck?.IsChecked == true);
             UpdateUI();
         }, AppIconKind.Check, primary: true);
         var buttons = new StackPanel
@@ -958,11 +1006,52 @@ public sealed partial class CommandBoxWindow : Window
         var stack = new StackPanel { Spacing = 8 };
         stack.Children.Add(header);
         stack.Children.Add(summary);
+        if (alwaysAllowCheck != null) stack.Children.Add(alwaysAllowCheck);
         stack.Children.Add(buttons);
         return new Border
         {
             Background = UiKit.Brush("AppSurfaceRaisedBrush"),
             BorderBrush = UiKit.Brush("AppAccentBrush"),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(UiTokens.RadiusMedium),
+            Padding = new Thickness(12, 10, 12, 10),
+            Child = stack,
+        };
+    }
+
+    private FrameworkElement BuildAnswerCard()
+    {
+        var answer = _state.Answer ?? string.Empty;
+        var title = UiKit.Text(Loc.Get("voice.answer"), UiTextStyle.BodyStrong);
+        var dismiss = SettingsUi.SmallButton(Loc.Get("common.dismiss"), () =>
+        {
+            _state.Answer = null;
+            UpdateUI();
+        });
+        var header = new Grid
+        {
+            ColumnDefinitions =
+            {
+                new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) },
+                new ColumnDefinition { Width = GridLength.Auto },
+            },
+        };
+        Grid.SetColumn(title, 0);
+        Grid.SetColumn(dismiss, 1);
+        header.Children.Add(title);
+        header.Children.Add(dismiss);
+
+        var stack = new StackPanel { Spacing = 6 };
+        stack.Children.Add(header);
+        stack.Children.Add(UiKit.Text(answer, UiTextStyle.Body, wrap: true));
+        if (!string.IsNullOrWhiteSpace(_state.AnswerNote))
+        {
+            stack.Children.Add(UiKit.Text(_state.AnswerNote!, UiTextStyle.Caption, wrap: true));
+        }
+        return new Border
+        {
+            Background = UiKit.Brush("AppSurfaceRaisedBrush"),
+            BorderBrush = UiKit.Brush(_state.AnswerIsProblem ? "AppBorderStrongBrush" : "AppAccentBrush"),
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(UiTokens.RadiusMedium),
             Padding = new Thickness(12, 10, 12, 10),
@@ -1292,10 +1381,6 @@ public sealed partial class CommandBoxWindow : Window
         _state?.OnVoiceTurnStarted();
         _isRecording = true;
         _stopRecordingRequested = false;
-        _ = System.Threading.Tasks.Task.Run(() =>
-        {
-            try { Console.Beep(880, 80); } catch { }
-        });
         DispatcherQueue.TryEnqueue(UpdateMicButtonUi);
         var trace = LatencyTrace.Begin("voice-stream");
 
@@ -1560,6 +1645,7 @@ public sealed partial class CommandBoxWindow : Window
     {
         var trace = LatencyTrace.Begin("voice");
         StreamingMicCapture? recorder = null;
+        System.IDisposable? warmSubscription = null;
         var fallbackPcm = new System.IO.MemoryStream();
         try
         {
@@ -1573,38 +1659,61 @@ public sealed partial class CommandBoxWindow : Window
             // Device-aware, wall-clock-corrected capture (16 kHz mono PCM16).
             var vad = new VoiceActivityDetector
             {
-                SilenceStopMs = 800,
-                StartTimeoutMs = 5000,
-                MaxDurationMs = 12000,
-                MinSpeechMs = 120,
+                SilenceStopMs = 1200,
+                StartTimeoutMs = 6000,
+                MaxDurationMs = 15000,
+                MinSpeechMs = 100,
+                MinThreshold = 0.07,
+                NoiseMargin = 0.06,
+                MaxThreshold = 0.35,
+                InitialNoiseFloor = 0.02,
             };
-            recorder = new StreamingMicCapture();
-            recorder.ChunkReady += chunk =>
+            var batchPeak = 0.0;
+            var batchHeardSignal = false;
+            void OnChunk(byte[]? chunk)
             {
                 if (chunk == null || chunk.Length == 0) return;
+                var level = AudioLevel.LevelPcm16(chunk);
                 var frameMs = (int)Math.Round(chunk.Length / 2 * 1000.0 / StreamingMicCapture.SampleRate);
                 if (frameMs <= 0) frameMs = 80;
                 lock (fallbackPcm)
                 {
+                    if (level > batchPeak) batchPeak = level;
+                    if (level > 0.015) batchHeardSignal = true;
                     fallbackPcm.Write(chunk, 0, chunk.Length);
-                    vad.AddFrame(AudioLevel.LevelPcm16(chunk), frameMs);
+                    vad.AddFrame(level, frameMs);
                 }
-            };
-            if (!await recorder.StartAsync())
-            {
-                DispatcherQueue.TryEnqueue(() =>
-                {
-                    _inputBox.PlaceholderText = Loc.Get("commandbox.placeholder");
-                    try { overlay?.Close(); } catch { }
-                    _buddyText.Text = Loc.Get("commandbox.micUnavailable");
-                });
-                return;
             }
-            trace.Mark("mic");
+
+            // Reuse the already-open hot microphone so batch capture never opens
+            // a second AudioGraph on a device the warm path is already holding.
+            if (WarmMic.IsActive)
+            {
+                warmSubscription = WarmMic.Subscribe(OnChunk, replay: true);
+                StartupLog.Note("voice batch", $"mic warm device='{WarmMic.DeviceName}'");
+                trace.Mark("mic");
+            }
+            else
+            {
+                recorder = new StreamingMicCapture();
+                recorder.ChunkReady += OnChunk;
+                if (!await recorder.StartAsync())
+                {
+                    DispatcherQueue.TryEnqueue(() =>
+                    {
+                        _inputBox.PlaceholderText = Loc.Get("commandbox.placeholder");
+                        try { overlay?.Close(); } catch { }
+                        _buddyText.Text = Loc.Get("commandbox.micUnavailable");
+                    });
+                    return;
+                }
+                StartupLog.Note("voice batch", $"mic fresh device='{recorder.DeviceName}'");
+                trace.Mark("mic");
+            }
 
             var batchStarted = Environment.TickCount64;
             var frameIndex = 0;
-            while (!_stopRecordingRequested && Environment.TickCount64 - batchStarted < 12500)
+            while (!_stopRecordingRequested && Environment.TickCount64 - batchStarted < 15050)
             {
                 VadState vadState;
                 lock (fallbackPcm) vadState = vad.State;
@@ -1612,7 +1721,7 @@ public sealed partial class CommandBoxWindow : Window
 
                 if (frameIndex % 2 == 0)
                 {
-                    var level = recorder.Level;
+                    var level = WarmMic.IsActive ? WarmMic.Level : (recorder?.Level ?? 0);
                     DispatcherQueue.TryEnqueue(() => overlay?.SetLevel(level));
                 }
                 frameIndex++;
@@ -1622,22 +1731,34 @@ public sealed partial class CommandBoxWindow : Window
             byte[] pcmSnapshot;
             bool vadHeard;
             string vadStop;
+            bool heardSignal;
+            double peak;
             lock (fallbackPcm)
             {
                 pcmSnapshot = fallbackPcm.ToArray();
                 vadHeard = vad.HasSpeech;
                 vadStop = vad.StopReason;
+                heardSignal = batchHeardSignal;
+                peak = batchPeak;
             }
             var wavBytes = VoiceWav.FromPcm16(
                 pcmSnapshot,
                 StreamingMicCapture.SampleRate,
                 StreamingMicCapture.Channels);
-            recorder.Stop();
-            recorder.Dispose();
-            recorder = null;
+            try { warmSubscription?.Dispose(); } catch { }
+            warmSubscription = null;
+            if (recorder != null)
+            {
+                recorder.Stop();
+                recorder.Dispose();
+                recorder = null;
+            }
             trace.Mark("record");
+            StartupLog.Note("voice batch",
+                $"vadHeard={vadHeard} stop='{vadStop}' signal={heardSignal} peak={peak:F3} pcmBytes={pcmSnapshot.Length}");
 
-            if (wavBytes.Length <= 44 || (!vadHeard && vadStop == "no-speech" && !_stopRecordingRequested))
+            if (!BatchVoiceGate.ShouldTranscribe(
+                    wavBytes.Length, vadHeard, vadStop, heardSignal, _stopRecordingRequested))
             {
                 DispatcherQueue.TryEnqueue(() =>
                 {
@@ -1664,6 +1785,8 @@ public sealed partial class CommandBoxWindow : Window
             try { local = await LocalSpeech.TranscribeAsync(wavBytes); }
             catch { local = new LocalTranscript { Source = "error" }; }
             trace.Mark("stt");
+            StartupLog.Note("voice stt",
+                $"source={local.Source} ok={local.Ok} chars={local.Text.Length} conf={local.Confidence:F2}");
 
             var transcript = local.Text;
             var useLocalText = LocalSpeech.ShouldUseTranscript(local, hasKey, preferLocalOnly: !geminiActive);
@@ -1682,7 +1805,7 @@ public sealed partial class CommandBoxWindow : Window
                 return;
             }
 
-            if (hasKey)
+            if (hasKey && geminiActive)
             {
                 // Local STT was unsure: fall back to the single-call audio
                 // pipeline (Gemini transcribes and acts in one request).
@@ -1698,7 +1821,7 @@ public sealed partial class CommandBoxWindow : Window
                 return;
             }
 
-            if (!string.IsNullOrWhiteSpace(transcript))
+            if (geminiActive && !string.IsNullOrWhiteSpace(transcript))
             {
                 DispatcherQueue.TryEnqueue(() =>
                 {
@@ -1728,6 +1851,7 @@ public sealed partial class CommandBoxWindow : Window
         }
         finally
         {
+            try { warmSubscription?.Dispose(); } catch { }
             try { recorder?.Dispose(); } catch { }
         }
     }
@@ -1755,6 +1879,26 @@ public sealed partial class CommandBoxWindow : Window
             _ => "smart"
         };
         UpdateUI();
+    }
+
+    /// <summary>Hides the box, lets the user circle an area on screen, then stores it as one-shot context.</summary>
+    private void PickCircleRegion()
+    {
+        this.HideWindow();
+        var lasso = new CircleLassoWindow(rect =>
+        {
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                this.ShowWindow();
+                Activate();
+                if (rect is { Width: > 0, Height: > 0 } r)
+                {
+                    _state.SetSelectedRegion(r);
+                }
+                UpdateUI();
+            });
+        });
+        lasso.Activate();
     }
 
     /// <summary>Hides the box, lets the user drag a region, then stores it as one-shot context.</summary>

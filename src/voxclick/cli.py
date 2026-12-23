@@ -91,6 +91,8 @@ def _key_vendor(spec: str) -> str | None:
         "whisper-local",
         "chatgpt",
         "codex",
+        "claude-plan",
+        "claude-code",
         "parakeet",
         "canary",
         "whisper",
@@ -633,7 +635,13 @@ def cmd_doctor(args) -> int:
         "displays": None,
         "keys": {},
         "local_servers": {},
-        "configured": {"provider": cfg.provider, "decider": cfg.decider, "stt": cfg.stt},
+        "configured": {
+            "provider": cfg.provider,
+            "decider": cfg.decider,
+            "stt": cfg.stt,
+            "fallback_providers": list(getattr(cfg, "fallback_providers", []) or []),
+            "offline_provider": getattr(cfg, "offline_provider", "") or "",
+        },
         "selected_key": [],
         "brain": {"host": "127.0.0.1", "port": 8765, "running": False},
         "ping": [],
@@ -1798,7 +1806,635 @@ def build_parser() -> argparse.ArgumentParser:
     db.add_argument("--port", type=int, default=0, help="0 picks a free port (the URL is printed)")
     db.add_argument("--config", help="TOML config path")
     db.set_defaults(func=cmd_dashboard)
+
+    us = sub.add_parser("usage", help="token usage and estimated cost (local-only)")
+    us.add_argument("--session", help="filter to a specific session id")
+    us.add_argument("--clear", action="store_true", help="clear recorded usage history")
+    us.add_argument("--json", action="store_true", help="machine-readable output")
+    us.add_argument("--config", help="TOML config path")
+    us.set_defaults(func=cmd_usage)
+
+    cs = sub.add_parser("claude-status", help="check Claude Code CLI subscription sign-in status")
+    cs.add_argument("--json", action="store_true", help="machine-readable output")
+    cs.add_argument("--config", help="TOML config path")
+    cs.set_defaults(func=cmd_claude_status)
+
+    rt = sub.add_parser("routines", help="scheduled agent jobs: list, add, run, pause, resume, edit, delete")
+    rtsub = rt.add_subparsers(dest="routines_cmd")
+    rtsub.add_parser("list", help="list routines (the default)")
+    rta = rtsub.add_parser("add", help='add a routine: routines add "Morning digest" "check weather" "every day at 08:00"')
+    rta.add_argument("title")
+    rta.add_argument("instruction")
+    rta.add_argument("when")
+    rte = rtsub.add_parser("edit", help="edit a routine")
+    rte.add_argument("id", type=int)
+    rte.add_argument("--title", help="new title")
+    rte.add_argument("--instruction", help="new instruction")
+    rte.add_argument("--when", help="new schedule")
+    for name in ("pause", "resume", "delete", "run"):
+        leaf = rtsub.add_parser(name, help=f"{name} a routine by id")
+        leaf.add_argument("id", type=int)
+        if name == "run":
+            leaf.add_argument("--dry-run", action="store_true", help="run in dry-run mode")
+    for leaf in rtsub.choices.values():
+        leaf.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="machine-readable output")
+        leaf.add_argument("--config", default=argparse.SUPPRESS, help="TOML config path")
+    rt.add_argument("--json", action="store_true", help="machine-readable output")
+    rt.add_argument("--config", help="TOML config path")
+    rt.set_defaults(func=cmd_routines)
+
+    sk = sub.add_parser("skills", help="unified skills: list workflows, shortcuts, and URL-installed skills")
+    sksub = sk.add_subparsers(dest="skills_cmd")
+    sksub.add_parser("list", help="list all skills (the default)")
+    ski = sksub.add_parser("install", help="install a skill from a SKILL.md or workflow JSON URL")
+    ski.add_argument("url")
+    ski.add_argument("--preview", action="store_true", help="fetch and preview without installing")
+    ski.add_argument("--yes", action="store_true", help="confirm installation")
+    skr = sksub.add_parser("remove", help="remove an installed skill, workflow, or shortcut")
+    skr.add_argument("name")
+    skrun = sksub.add_parser("run", help="run an installed skill or workflow")
+    skrun.add_argument("name")
+    skrun.add_argument("--arg", default="", help="optional {{arg}} value")
+    skrun.add_argument("--dry-run", action="store_true", help="run in dry-run mode")
+    sked = sksub.add_parser("edit", help="edit a saved workflow")
+    sked.add_argument("name")
+    sked.add_argument("body", help="semicolon-separated steps")
+    for leaf in sksub.choices.values():
+        leaf.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="machine-readable output")
+        leaf.add_argument("--config", default=argparse.SUPPRESS, help="TOML config path")
+    sk.add_argument("--json", action="store_true", help="machine-readable output")
+    sk.add_argument("--config", help="TOML config path")
+    sk.set_defaults(func=cmd_skills)
+
+    cn = sub.add_parser("connections", help="external MCP servers: add, inspect, enable/disable tools, call")
+    cnsub = cn.add_subparsers(dest="connections_cmd")
+    cnsub.add_parser("list", help="list configured MCP servers (the default)")
+    cns = cnsub.add_parser("add-stdio", help="add a stdio MCP server")
+    cns.add_argument("name")
+    cns.add_argument("command")
+    cns.add_argument("args", nargs="*")
+    cns.add_argument("--env", action="append", default=[], help="KEY=VALUE or KEY=env:VAR")
+    cnu = cnsub.add_parser("add-url", help="add an HTTP/SSE/streamable-HTTP MCP server")
+    cnu.add_argument("name")
+    cnu.add_argument("url")
+    cnu.add_argument("--transport", default="streamable_http", choices=("streamable_http", "sse", "http"))
+    cnu.add_argument("--token-env", default="", help="env var name holding bearer token")
+    for leaf_name in ("enable", "disable", "remove", "inspect"):
+        leaf = cnsub.add_parser(leaf_name, help=f"{leaf_name} an MCP server")
+        leaf.add_argument("name")
+    for leaf_name in ("enable-tool", "disable-tool"):
+        leaf = cnsub.add_parser(leaf_name, help=f"{leaf_name.replace('-', ' ')} on an MCP server")
+        leaf.add_argument("server")
+        leaf.add_argument("tool")
+    cnc = cnsub.add_parser("call", help="call an enabled MCP tool (mcp.<server>.<tool>)")
+    cnc.add_argument("tool")
+    cnc.add_argument("--args", default="{}", help="JSON arguments object")
+    cnc.add_argument("--yes", action="store_true", help="confirm mutating/sending tool calls")
+    cnc.add_argument("--always-allow", action="store_true", help="persist exact tool approval scope")
+    for leaf in cnsub.choices.values():
+        leaf.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="machine-readable output")
+        leaf.add_argument("--config", default=argparse.SUPPRESS, help="TOML config path")
+    cn.add_argument("--json", action="store_true", help="machine-readable output")
+    cn.add_argument("--config", help="TOML config path")
+    cn.set_defaults(func=cmd_connections)
+
+    act = sub.add_parser("activity", help="local activity log: list or clear")
+    actsub = act.add_subparsers(dest="activity_cmd")
+    actl = actsub.add_parser("list", help="list recent activity")
+    actl.add_argument("--kind", help="filter by kind (task, routine, approval, mcp, fallback)")
+    actl.add_argument("--failed", action="store_true", help="show only failed/denied/timed-out entries")
+    actl.add_argument("--limit", type=int, default=50, help="maximum entries to show")
+    actsub.add_parser("clear", help="clear activity log")
+    for leaf in actsub.choices.values():
+        leaf.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="machine-readable output")
+        leaf.add_argument("--config", default=argparse.SUPPRESS, help="TOML config path")
+    act.add_argument("--kind", help="filter by kind")
+    act.add_argument("--failed", action="store_true", help="show only failed entries")
+    act.add_argument("--limit", type=int, default=50, help="maximum entries to show")
+    act.add_argument("--json", action="store_true", help="machine-readable output")
+    act.add_argument("--config", help="TOML config path")
+    act.set_defaults(func=cmd_activity)
+
+    ap = sub.add_parser("approvals", help="scoped tool approvals: list, revoke, clear")
+    apsub = ap.add_subparsers(dest="approvals_cmd")
+    apsub.add_parser("list", help="list saved Always-allow scopes")
+    aprev = apsub.add_parser("revoke", help="revoke a saved scope by id or key")
+    aprev.add_argument("id")
+    apsub.add_parser("clear", help="clear all saved scopes")
+    for leaf in apsub.choices.values():
+        leaf.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="machine-readable output")
+        leaf.add_argument("--config", default=argparse.SUPPRESS, help="TOML config path")
+    ap.add_argument("--json", action="store_true", help="machine-readable output")
+    ap.add_argument("--config", help="TOML config path")
+    ap.set_defaults(func=cmd_approvals)
+
+    pr = sub.add_parser("privacy", help="memory & privacy center: inspect local data and destinations")
+    prsub = pr.add_subparsers(dest="privacy_cmd")
+    prsub.add_parser("report", help="print read-only privacy & local data summary")
+    prsub.add_parser("open", help="print the local data directory path")
+    sb = prsub.add_parser("support-bundle", help="export a secret-redacted diagnostic support zip")
+    sb.add_argument("--out", default="", help="output zip path (defaults to Desktop/voxclick-support.zip)")
+    for leaf in prsub.choices.values():
+        leaf.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="machine-readable output")
+        leaf.add_argument("--config", default=argparse.SUPPRESS, help="TOML config path")
+    pr.add_argument("--json", action="store_true", help="machine-readable output")
+    pr.add_argument("--config", help="TOML config path")
+    pr.set_defaults(func=cmd_privacy)
+
+    hr = sub.add_parser("harness", help="agent harness: durable goals, memory dream, and notification gate")
+    hrsub = hr.add_subparsers(dest="harness_cmd")
+    hg = hrsub.add_parser("goal", help="manage durable agent goals")
+    hg.add_argument("--set", dest="set_obj", default="", help="create/replace active goal objective")
+    hg.add_argument("--complete", default="", help="complete goal by id")
+    hg.add_argument("--block", default="", help="mark goal id as blocked")
+    hg.add_argument("--reason", default="", help="evidence or block reason")
+    hg.add_argument("--list", action="store_true", help="list all goals")
+    hrsub.add_parser("dream", help="consolidate memory facts using retention tags")
+    he = hrsub.add_parser("evaluate", help="evaluate whether a background response should notify")
+    he.add_argument("text", help="response text to evaluate")
+    he.add_argument("--kind", default="routine", choices=["routine", "reminder"], help="notification kind")
+    he.add_argument("--error", action="store_true", help="treat as an error alert")
+    for leaf in hrsub.choices.values():
+        leaf.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="machine-readable output")
+        leaf.add_argument("--config", default=argparse.SUPPRESS, help="TOML config path")
+    hr.add_argument("--json", action="store_true", help="machine-readable output")
+    hr.add_argument("--config", help="TOML config path")
+    hr.set_defaults(func=cmd_harness)
     return p
+
+
+def cmd_usage(args) -> int:
+    from .usage import UsageStore
+
+    cfg = _config_from_args(args)
+    store = UsageStore(cfg.data_dir)
+    if getattr(args, "clear", False):
+        store.clear()
+        if getattr(args, "json", False):
+            print(json.dumps({"cleared": True}))
+        else:
+            print("Usage history cleared.")
+        return 0
+    summary = store.summary(session=getattr(args, "session", None))
+    if getattr(args, "json", False):
+        print(json.dumps(summary, indent=2))
+        return 0
+    total = summary["total"]
+    print(
+        f"All-time: {total['turns']} turn(s), {total['input_tokens']} in / {total['output_tokens']} out "
+        f"({total['total_tokens']} total), est. cost: {total['cost_display']}"
+    )
+    if summary.get("session"):
+        sess = summary["session"]
+        print(
+            f"Session:  {sess['turns']} turn(s), {sess['input_tokens']} in / {sess['output_tokens']} out "
+            f"({sess['total_tokens']} total), est. cost: {sess['cost_display']}"
+        )
+    by_provider = summary.get("by_provider") or {}
+    if by_provider:
+        print("\nBy provider:")
+        for vendor, row in by_provider.items():
+            print(
+                f"  {vendor}: {row['turns']} turn(s), {row['input_tokens']} in / {row['output_tokens']} out, "
+                f"est. cost: {row['cost_display']}"
+            )
+    return 0
+
+
+def cmd_claude_status(args) -> int:
+    from .providers.claude_plan import detect_claude
+
+    cfg = _config_from_args(args)
+    status = detect_claude(cfg)
+    if getattr(args, "json", False):
+        print(json.dumps(status, indent=2))
+        return 0
+    print(status["detail"])
+    return 0 if status["signed_in"] else 1
+
+
+def cmd_routines(args) -> int:
+    from .schedules import ScheduleStore, format_when
+    from .server.session import Session
+
+    cfg = _config_from_args(args)
+    store = ScheduleStore(Path(cfg.data_dir) / "schedules.json")
+    sub = getattr(args, "routines_cmd", None) or "list"
+    as_json = bool(getattr(args, "json", False))
+
+    def dump(item) -> dict:
+        d = item.as_dict()
+        d["next_run"] = format_when(item.due_at) if not item.done else "done"
+        d["last_run"] = format_when(item.last_run_at) if item.last_run_at else "never"
+        return d
+
+    if sub == "list":
+        rows = [dump(r) for r in store.routines(include_done=True)]
+        if as_json:
+            print(json.dumps(rows, indent=2))
+            return 0
+        if not rows:
+            print("No routines.")
+            return 0
+        for r in rows:
+            state = "paused" if r["paused"] else ("done" if r["done"] else "active")
+            print(
+                f"[{r['id']}] {r['text']} ({state}, {r['repeat'] or 'once'}, next: {r['next_run']}, "
+                f"last: {r['last_run']} {r['last_result']})"
+            )
+        return 0
+    if sub == "add":
+        item = store.add_phrase(args.title, args.when, kind="task", instruction=args.instruction)
+        if as_json:
+            print(json.dumps(dump(item), indent=2))
+        else:
+            print(f"Added routine [{item.id}] {item.text} (next: {format_when(item.due_at)})")
+        return 0
+    if sub == "pause":
+        item = store.pause(args.id)
+        if item is None:
+            print(f"Routine {args.id} not found.", file=sys.stderr)
+            return 1
+        print(json.dumps(dump(item), indent=2) if as_json else f"Paused routine [{item.id}] {item.text}")
+        return 0
+    if sub == "resume":
+        item = store.resume(args.id)
+        if item is None:
+            print(f"Routine {args.id} not found.", file=sys.stderr)
+            return 1
+        print(json.dumps(dump(item), indent=2) if as_json else f"Resumed routine [{item.id}] {item.text}")
+        return 0
+    if sub == "edit":
+        item = store.update(args.id, text=args.title, instruction=args.instruction, when=args.when)
+        if item is None:
+            print(f"Routine {args.id} not found.", file=sys.stderr)
+            return 1
+        print(json.dumps(dump(item), indent=2) if as_json else f"Updated routine [{item.id}] {item.text}")
+        return 0
+    if sub == "delete":
+        ok = store.remove(args.id)
+        if not ok:
+            print(f"Routine {args.id} not found.", file=sys.stderr)
+            return 1
+        print(json.dumps({"deleted": args.id}) if as_json else f"Deleted routine {args.id}.")
+        return 0
+    if sub == "run":
+        if getattr(args, "dry_run", False):
+            cfg.dry_run = True
+        session = Session(cfg)
+        ok = asyncio.run(session.run_routine_now(args.id))
+        if not ok:
+            print(f"Routine {args.id} not found.", file=sys.stderr)
+            return 1
+        updated = store.get(args.id)
+        if as_json:
+            print(json.dumps(dump(updated) if updated else {"id": args.id, "ran": True}, indent=2))
+        else:
+            print(f"Ran routine [{args.id}]: {updated.last_result if updated else 'done'}")
+        return 0
+    return 1
+
+
+def cmd_skills(args) -> int:
+    from .shortcuts import ShortcutStore
+    from .skills import SkillError, SkillStore, fetch_skill
+    from .workflows import WorkflowError, WorkflowStore
+
+    cfg = _config_from_args(args)
+    data_dir = Path(cfg.data_dir)
+    wf_store = WorkflowStore(data_dir)
+    sc_store = ShortcutStore(data_dir)
+    sk_store = SkillStore(data_dir)
+    sub = getattr(args, "skills_cmd", None) or "list"
+    as_json = bool(getattr(args, "json", False))
+
+    if sub == "list":
+        payload = {
+            "workflows": [{"name": k, "body": v} for k, v in wf_store.list()],
+            "shortcuts": sc_store.list(),
+            "installed": [s.as_dict() for s in sk_store.list()],
+            "learn_skills_auto": bool(getattr(cfg, "learn_skills_auto", False)),
+        }
+        if as_json:
+            print(json.dumps(payload, indent=2))
+            return 0
+        print(f"Workflows ({len(payload['workflows'])}), Shortcuts ({len(payload['shortcuts'])}), Installed ({len(payload['installed'])})")
+        for w in payload["workflows"]:
+            print(f"  [workflow] {w['name']}: {w['body']}")
+        for s in payload["shortcuts"]:
+            print(f"  [shortcut] {s.get('template', '')}")
+        for i in payload["installed"]:
+            print(f"  [installed] {i['name']}: {i['description']} ({len(i['steps'])} step(s))")
+        return 0
+    if sub == "install":
+        try:
+            preview = fetch_skill(args.url)
+        except SkillError as exc:
+            print(f"Skill fetch failed: {exc}", file=sys.stderr)
+            return 1
+        if getattr(args, "preview", False) or not getattr(args, "yes", False):
+            if as_json:
+                print(json.dumps({"preview": preview, "installed": False}, indent=2))
+            else:
+                print(f"Skill: {preview['name']}\nDescription: {preview['description']}\nSteps:")
+                for idx, step in enumerate(preview["steps"], 1):
+                    print(f"  {idx}. {step}")
+                print("\nRe-run with --yes to confirm installation.")
+            return 0 if getattr(args, "preview", False) else 1
+        saved = sk_store.install(preview, confirmed=True)
+        print(json.dumps({"installed": True, "skill": saved.as_dict()}, indent=2) if as_json else f"Installed skill {saved.name!r}.")
+        return 0
+    if sub == "remove":
+        removed = sk_store.remove(args.name)
+        if not removed:
+            try:
+                removed = wf_store.delete(args.name)
+            except WorkflowError:
+                removed = False
+        if not removed:
+            removed = sc_store.delete(args.name)
+        if not removed:
+            print(f"Skill {args.name!r} not found.", file=sys.stderr)
+            return 1
+        print(json.dumps({"removed": args.name}) if as_json else f"Removed {args.name!r}.")
+        return 0
+    if sub == "edit":
+        saved = wf_store.save(args.name, args.body)
+        print(json.dumps({"name": saved, "body": args.body}) if as_json else f"Updated workflow {saved!r}.")
+        return 0
+    if sub == "run":
+        from .server.session import Session
+
+        if getattr(args, "dry_run", False):
+            cfg.dry_run = True
+        arg = getattr(args, "arg", "")
+        installed = sk_store.get(args.name)
+        lines = installed.steps if installed is not None else wf_store.expand(args.name, arg)
+        session = Session(cfg)
+        phrase = f"run workflow {args.name}" + (f" with {arg}" if arg else "")
+
+        async def _run_skill():
+            desc = await session.maybe_workflow(phrase, mode="dry-run" if cfg.dry_run else None)
+            if session.job is not None:
+                await session.job
+            return desc
+
+        desc = asyncio.run(_run_skill())
+        task_id = desc.get("task_id") if isinstance(desc, dict) else None
+        notes = session.tasks.notes(task_id) if task_id is not None else []
+        failed = task_id in session.stopped
+        if as_json:
+            print(json.dumps({"ran": args.name, "ok": not failed, "steps": lines, "notes": notes, "task": desc}, indent=2, default=str))
+        else:
+            print(f"Ran skill {args.name!r} ({len(lines)} step(s)): {'; '.join(notes) or ('failed' if failed else 'done')}")
+        return 1 if failed else 0
+    return 1
+
+
+def cmd_connections(args) -> int:
+    from .mcp.client import MCPConnectionManager
+
+    cfg = _config_from_args(args)
+    mgr = MCPConnectionManager(cfg.data_dir)
+    sub = getattr(args, "connections_cmd", None) or "list"
+    as_json = bool(getattr(args, "json", False))
+
+    if sub == "list":
+        servers = [s.as_dict() for s in mgr.list_servers()]
+        if as_json:
+            print(json.dumps({"servers": servers, "enabled_tools": mgr.enabled_tools()}, indent=2))
+            return 0
+        if not servers:
+            print("No MCP connections configured.")
+            return 0
+        for s in servers:
+            state = "enabled" if s["enabled"] else "disabled"
+            print(f"[{s['name']}] {s['transport']} ({state}) allowed_tools={len(s['allowed_tools'])}")
+        return 0
+    if sub == "add-stdio":
+        env_map: dict[str, str] = {}
+        for pair in getattr(args, "env", []) or []:
+            if "=" in pair:
+                k, _, v = pair.partition("=")
+                env_map[k.strip()] = v.strip()
+        item = mgr.add_stdio(args.name, args.command, args.args, env_map)
+        print(json.dumps(item.as_dict(), indent=2) if as_json else f"Added stdio MCP server {item.name!r}.")
+        return 0
+    if sub == "add-url":
+        item = mgr.add_url(args.name, args.url, transport=args.transport, token_env=args.token_env)
+        print(json.dumps(item.as_dict(), indent=2) if as_json else f"Added {item.transport} MCP server {item.name!r}.")
+        return 0
+    if sub in ("enable", "disable"):
+        item = mgr.set_server_enabled(args.name, sub == "enable")
+        if item is None:
+            print(f"MCP server {args.name!r} not found.", file=sys.stderr)
+            return 1
+        print(json.dumps(item.as_dict(), indent=2) if as_json else f"{sub.title()}d {item.name!r}.")
+        return 0
+    if sub == "remove":
+        ok = mgr.remove_server(args.name)
+        if not ok:
+            print(f"MCP server {args.name!r} not found.", file=sys.stderr)
+            return 1
+        print(json.dumps({"removed": args.name}) if as_json else f"Removed {args.name!r}.")
+        return 0
+    if sub == "inspect":
+        info = asyncio.run(mgr.inspect_server(args.name))
+        if as_json:
+            print(json.dumps(info, indent=2))
+        else:
+            print(f"{info['name']}: {info['status']}" + (f" ({info['error']})" if info.get("error") else ""))
+            for t in info.get("tools", []):
+                state = "enabled" if t["enabled"] else "disabled"
+                print(f"  {t['namespaced']} [{state}] - {t['description']}")
+        return 0 if info["status"] in ("connected", "disabled") else 1
+    if sub in ("enable-tool", "disable-tool"):
+        item = mgr.set_tool_enabled(args.server, args.tool, sub == "enable-tool")
+        if item is None:
+            print(f"MCP server {args.server!r} not found.", file=sys.stderr)
+            return 1
+        print(json.dumps(item.as_dict(), indent=2) if as_json else f"Updated {args.server}.{args.tool}.")
+        return 0
+    if sub == "call":
+        from .approvals import ApprovalStore
+
+        parsed_args = json.loads(args.args or "{}")
+        scope_key = f"mcp_tool:{args.tool}"
+        approvals = ApprovalStore(cfg.data_dir)
+
+        def _approve(_w: str) -> bool:
+            if approvals.has_active(scope_key):
+                return True
+            if getattr(args, "always_allow", False):
+                approvals.grant("mcp_tool", scope_key, args.tool)
+                return True
+            return bool(args.yes)
+
+        out = asyncio.run(mgr.call_tool(args.tool, parsed_args, approve=_approve))
+        print(json.dumps({"tool": args.tool, "output": out}, indent=2) if as_json else out)
+        return 0
+    return 1
+
+
+def cmd_activity(args) -> int:
+    from .activity import ActivityStore
+
+    cfg = _config_from_args(args)
+    store = ActivityStore(cfg.data_dir)
+    sub = getattr(args, "activity_cmd", None) or "list"
+    as_json = bool(getattr(args, "json", False))
+    if sub == "clear":
+        store.clear()
+        print(json.dumps({"cleared": True}) if as_json else "Activity cleared.")
+        return 0
+    rows = store.list(
+        kind=getattr(args, "kind", None),
+        failed=bool(getattr(args, "failed", False)),
+        limit=int(getattr(args, "limit", 50) or 50),
+    )
+    if as_json:
+        print(json.dumps(rows, indent=2))
+        return 0
+    if not rows:
+        print("No activity recorded.")
+        return 0
+    for r in rows:
+        err = f" ({r['error']})" if r.get("error") else ""
+        print(f"[{r.get('kind')}] {r.get('status')}: {r.get('summary')}{err}")
+    return 0
+
+
+def cmd_approvals(args) -> int:
+    from .approvals import ApprovalStore
+
+    cfg = _config_from_args(args)
+    store = ApprovalStore(cfg.data_dir)
+    sub = getattr(args, "approvals_cmd", None) or "list"
+    as_json = bool(getattr(args, "json", False))
+    if sub == "list":
+        rows = store.list()
+        if as_json:
+            print(json.dumps(rows, indent=2))
+            return 0
+        if not rows:
+            print("No saved approvals.")
+            return 0
+        for r in rows:
+            print(f"[{r['id']}] {r['key']} ({r.get('label', '')})")
+        return 0
+    if sub == "revoke":
+        ok = store.revoke(args.id)
+        if not ok:
+            print(f"Approval {args.id!r} not found.", file=sys.stderr)
+            return 1
+        print(json.dumps({"revoked": args.id}) if as_json else f"Revoked {args.id}.")
+        return 0
+    if sub == "clear":
+        store.clear()
+        print(json.dumps({"cleared": True}) if as_json else "Approvals cleared.")
+        return 0
+    return 1
+
+
+def cmd_privacy(args) -> int:
+    from .privacy_center import collect_report, export_support_bundle
+
+    cfg = _config_from_args(args)
+    sub = getattr(args, "privacy_cmd", None) or "report"
+    as_json = bool(getattr(args, "json", False))
+    if sub == "open":
+        print(json.dumps({"data_dir": str(cfg.data_dir)}) if as_json else str(cfg.data_dir))
+        return 0
+    if sub == "support-bundle":
+        raw_out = str(getattr(args, "out", "") or "").strip()
+        dest = Path(raw_out) if raw_out else (Path.home() / "Desktop" / "voxclick-support.zip")
+        saved = export_support_bundle(cfg, dest)
+        print(json.dumps({"path": str(saved)}) if as_json else f"Support bundle saved to: {saved}")
+        return 0
+    report = collect_report(cfg)
+    if as_json:
+        print(json.dumps(report, indent=2))
+        return 0
+    dest = report["destinations"]
+    print(
+        f"Provider: {dest['provider']} | Decider: {dest['decider']} | "
+        f"Lite mode: {dest['lite_mode']} | App notes: {dest['app_notes']}"
+    )
+    if dest["fallback_providers"]:
+        print(f"Fallback providers: {', '.join(dest['fallback_providers'])}")
+    if dest["offline_provider"]:
+        print(f"Offline fallback: {dest['offline_provider']} (Lite mode)")
+    print(
+        f"Memory: {report['memory']['active_count']} active, "
+        f"{report['memory']['proposals_count']} proposed, "
+        f"{report['memory']['quarantine_count']} quarantined"
+    )
+    print(
+        f"Routines: {report['routines']['total']} | Skills: {report['skills']} | "
+        f"MCP servers: {len(report['mcp_servers'])} | Activity: {report['activity_count']} | "
+        f"Approvals: {report['approvals_count']}"
+    )
+    return 0
+
+
+def cmd_harness(args) -> int:
+    from dataclasses import asdict
+    from .brain.harness import GoalStore, MemoryDreamer, NotificationEvaluator
+    from .memory import MemoryStore
+
+    cfg = _config_from_args(args)
+    sub = getattr(args, "harness_cmd", None) or "goal"
+    as_json = bool(getattr(args, "json", False))
+
+    if sub == "goal":
+        store = GoalStore(cfg.data_dir)
+        try:
+            if getattr(args, "set_obj", ""):
+                g = store.create(args.set_obj, replace=True)
+                print(json.dumps(asdict(g), indent=2) if as_json else f"Goal {g.id}: {g.objective}")
+                return 0
+            if getattr(args, "complete", ""):
+                g = store.complete(args.complete, evidence=getattr(args, "reason", ""))
+                print(json.dumps(asdict(g), indent=2) if as_json else f"Completed {g.id}")
+                return 0
+            if getattr(args, "block", ""):
+                g = store.block(args.block, reason=getattr(args, "reason", "") or "blocked")
+                print(json.dumps(asdict(g), indent=2) if as_json else f"Blocked {g.id}")
+                return 0
+        except (KeyError, ValueError) as exc:
+            print(json.dumps({"error": str(exc)}) if as_json else str(exc), file=sys.stderr)
+            return 1
+        if getattr(args, "list", False):
+            items = [asdict(g) for g in store.list()]
+            print(json.dumps(items, indent=2) if as_json else "\n".join(f"{g['id']} [{g['status']}] {g['objective']}" for g in items) or "No goals.")
+            return 0
+        active = store.active()
+        print(json.dumps(asdict(active) if active else None, indent=2) if as_json else (f"{active.id}: {active.objective}" if active else "No active goal."))
+        return 0
+
+    if sub == "dream":
+        db_path = Path(cfg.data_dir) / "memory.db"
+        if not db_path.is_file():
+            out = {"kept": [], "dropped": 0, "deduplicated": 0}
+            print(json.dumps(out) if as_json else "No memory.db found.")
+            return 0
+        mem = MemoryStore(db_path)
+        res = MemoryDreamer().consolidate_store(mem)
+        out = {"kept": len(res.kept), "dropped": res.dropped, "deduplicated": res.deduplicated}
+        print(json.dumps(out) if as_json else f"Dreamed memory: kept={out['kept']}, dropped={out['dropped']}, deduped={out['deduplicated']}")
+        return 0
+
+    if sub == "evaluate":
+        decision = NotificationEvaluator().evaluate(
+            args.text,
+            kind=getattr(args, "kind", "routine"),
+            is_error=bool(getattr(args, "error", False)),
+        )
+        out = {"notify": decision.notify, "reason": decision.reason}
+        print(json.dumps(out) if as_json else f"notify={decision.notify} ({decision.reason})")
+        return 0
+
+    return 1
 
 
 def _running_apps() -> list[tuple[str, str]]:
@@ -2080,6 +2716,11 @@ def serve_notes(cfg: Config) -> list[str]:
             notes.append(f"speech-to-text {cfg.stt} is refused: {exc}")
     if cfg.stt_language:
         notes.append(f"spoken language: {language_name(cfg.stt_language)} ({cfg.stt_language})")
+    if cfg.lite_mode:
+        notes.append(
+            "lite mode is on: chat, reminders, memory, web tools and dictation work; "
+            "screen capture, OCR, overlays, app control and file/shell actions are disabled"
+        )
     return notes
 
 

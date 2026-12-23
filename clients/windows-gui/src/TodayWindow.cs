@@ -68,6 +68,10 @@ public sealed partial class TodayWindow : Window
             Background = UiKit.Brush("AppCanvasBrush"),
         };
         UiKit.ApplyControlResources(scroll);
+        UiKit.AddEscapeAccelerator(scroll, Close);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetLiveSetting(
+            _status,
+            Microsoft.UI.Xaml.Automation.Peers.AutomationLiveSetting.Polite);
         Content = scroll;
 
         _ = RefreshAsync();

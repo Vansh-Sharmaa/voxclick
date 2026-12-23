@@ -19,9 +19,9 @@ def test_split_background_prefix():
 
 
 def test_parse_confirm_reply():
-    for word in ("yes", "Yes!", "allow", "haan", "ji"):
+    for word in ("yes", "Yes!", "allow", "haan", "ji", "yes please", "go ahead", "do it", "please do"):
         assert parse_confirm_reply(word) is True
-    for word in ("no", "nope", "deny", "nahi", "cancel"):
+    for word in ("no", "nope", "deny", "nahi", "cancel", "no thanks", "never mind", "stop it"):
         assert parse_confirm_reply(word) is False
     assert parse_confirm_reply("yes but wait what is this") is None
 
@@ -116,6 +116,26 @@ def test_learned_shortcut_runs_before_the_model(monkeypatch, tmp_path):
             result = await s.start("play kishore kumar on youtube", user=True)
             assert result["title"] == "play kishore kumar on youtube"
             assert calls and calls[0][1] == ['type "kishore kumar"', "press return"]
+
+    asyncio.run(run())
+
+
+def test_typed_yes_or_no_answers_pending_approval(monkeypatch, tmp_path):
+    async def run():
+        async with client(confirmations=False) as (ws, s):
+            s.shortcuts = ShortcutStore(tmp_path)
+            s.active_confirm = {"id": "typed1", "summary": "send the message"}
+            s.pending["typed1"] = asyncio.get_running_loop().create_future()
+            await send(ws, "input.text.append", text="yes")
+            await until(ws, "say", text="Approved.")
+            assert s.pending["typed1"].result() is True
+            assert s.active_confirm is None
+
+            s.active_confirm = {"id": "typed2", "summary": "delete files"}
+            s.pending["typed2"] = asyncio.get_running_loop().create_future()
+            await send(ws, "input.text.append", text="no")
+            await until(ws, "say", text="Cancelled.")
+            assert s.pending["typed2"].result() is False
 
     asyncio.run(run())
 

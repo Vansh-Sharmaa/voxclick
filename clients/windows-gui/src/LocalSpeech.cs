@@ -47,7 +47,13 @@ internal static class LocalSpeech
         int.TryParse(Environment.GetEnvironmentVariable("VOXCLICK_WHISPER_TIMEOUT_MS"), out var configuredTimeout)
         && configuredTimeout >= 200
             ? configuredTimeout
-            : 2500;
+            : 25000;
+
+    private static readonly int SystemSpeechTimeoutMs =
+        int.TryParse(Environment.GetEnvironmentVariable("VOXCLICK_SYSTEM_SPEECH_TIMEOUT_MS"), out var configuredSpeechTimeout)
+        && configuredSpeechTimeout >= 500
+            ? configuredSpeechTimeout
+            : 8000;
 
     private static readonly string WhisperHealthUrl = BuildHealthUrl(WhisperServerUrl);
 
@@ -85,13 +91,25 @@ internal static class LocalSpeech
         {
             try
             {
-                using var cts = new CancellationTokenSource(350);
-                using var request = new HttpRequestMessage(HttpMethod.Get, WhisperHealthUrl);
-                using var response = await LocalHttp.SendAsync(request, cts.Token).ConfigureAwait(false);
-                if (!response.IsSuccessStatusCode)
+                if (await IsWhisperServerHealthyAsync(400).ConfigureAwait(false))
                 {
-                    Volatile.Write(ref _whisperRetryAfterTicks, Environment.TickCount64 + 15_000);
+                    Volatile.Write(ref _whisperRetryAfterTicks, 0);
+                    return;
                 }
+
+                // No server yet: start the local faster-whisper sidecar when its
+                // Python runtime is installed under AppData\VoxClick.
+                if (LocalWhisperServer.IsInstalled)
+                {
+                    var started = await LocalWhisperServer.EnsureStartedAsync().ConfigureAwait(false);
+                    if (started || await IsWhisperServerHealthyAsync(500).ConfigureAwait(false))
+                    {
+                        Volatile.Write(ref _whisperRetryAfterTicks, 0);
+                        return;
+                    }
+                }
+
+                Volatile.Write(ref _whisperRetryAfterTicks, Environment.TickCount64 + 15_000);
             }
             catch
             {
@@ -99,6 +117,21 @@ internal static class LocalSpeech
                 Volatile.Write(ref _whisperRetryAfterTicks, Environment.TickCount64 + 15_000);
             }
         });
+    }
+
+    private static async Task<bool> IsWhisperServerHealthyAsync(int timeoutMs)
+    {
+        try
+        {
+            using var cts = new CancellationTokenSource(timeoutMs);
+            using var request = new HttpRequestMessage(HttpMethod.Get, WhisperHealthUrl);
+            using var response = await LocalHttp.SendAsync(request, cts.Token).ConfigureAwait(false);
+            return response.IsSuccessStatusCode;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     internal static string BuildHealthUrl(string transcriptionUrl)
@@ -148,7 +181,11 @@ internal static class LocalSpeech
     {
         if (Environment.TickCount64 < Volatile.Read(ref _whisperRetryAfterTicks))
         {
-            return new LocalTranscript { Source = "whisper-local-off" };
+            if (!await IsWhisperServerHealthyAsync(400).ConfigureAwait(false))
+            {
+                return new LocalTranscript { Source = "whisper-local-off" };
+            }
+            Volatile.Write(ref _whisperRetryAfterTicks, 0);
         }
         try
         {
@@ -200,21 +237,33 @@ internal static class LocalSpeech
                 engine.SetInputToWaveStream(stream);
                 using var completed = new ManualResetEventSlim(false);
                 RecognizeCompletedEventArgs? args = null;
+                var pieces = new List<string>();
+                var confidences = new List<double>();
+                void OnRecognized(object? sender, SpeechRecognizedEventArgs e)
+                {
+                    var piece = CleanTranscript(e.Result?.Text);
+                    if (piece.Length == 0) return;
+                    lock (pieces)
+                    {
+                        pieces.Add(piece);
+                        confidences.Add(e.Result?.Confidence ?? 0);
+                    }
+                }
                 void OnCompleted(object? sender, RecognizeCompletedEventArgs e)
                 {
                     args = e;
                     completed.Set();
                 }
 
+                engine.SpeechRecognized += OnRecognized;
                 engine.RecognizeCompleted += OnCompleted;
                 try
                 {
-                    engine.RecognizeAsync(RecognizeMode.Single);
-                    var budget = Math.Max(500, WhisperTimeoutMs);
+                    engine.RecognizeAsync(RecognizeMode.Multiple);
                     bool finished;
                     try
                     {
-                        finished = completed.Wait(budget, token);
+                        finished = completed.Wait(SystemSpeechTimeoutMs, token);
                     }
                     catch (OperationCanceledException)
                     {
@@ -224,20 +273,32 @@ internal static class LocalSpeech
                     if (!finished)
                     {
                         try { engine.RecognizeAsyncCancel(); } catch { }
-                        return new LocalTranscript { Source = "system-speech-off" };
+                        return new LocalTranscript { Source = "system-speech-timeout" };
                     }
                 }
                 finally
                 {
+                    engine.SpeechRecognized -= OnRecognized;
                     engine.RecognizeCompleted -= OnCompleted;
                 }
 
-                var text = CleanTranscript(args?.Result?.Text);
+                string text;
+                double confidence;
+                lock (pieces)
+                {
+                    text = CleanTranscript(string.Join(" ", pieces));
+                    confidence = confidences.Count > 0 ? confidences.Average() : 0;
+                }
+                if (text.Length == 0)
+                {
+                    text = CleanTranscript(args?.Result?.Text);
+                    confidence = args?.Result?.Confidence ?? 0;
+                }
                 if (text.Length == 0) return new LocalTranscript { Source = "system-speech-miss" };
                 return new LocalTranscript
                 {
                     Text = text,
-                    Confidence = args?.Result?.Confidence ?? 0,
+                    Confidence = confidence,
                     Source = "system-speech",
                 };
             }
@@ -270,6 +331,22 @@ internal static class LocalSpeech
                    ?? recognizers[0];
         var engine = new SpeechRecognitionEngine(info);
         engine.LoadGrammar(new DictationGrammar());
+        try
+        {
+            var phrases = BuildCommandPhrases(AppIndex.GetAppNames(60));
+            if (phrases.Count > 0)
+            {
+                var choices = new Choices();
+                foreach (var phrase in phrases) choices.Add(phrase);
+                engine.LoadGrammar(new Grammar(new GrammarBuilder(choices)) { Name = "VoxClickCommands" });
+                StartupLog.Note("voice grammar", $"loaded culture={info.Culture.Name} phrases={phrases.Count}");
+            }
+        }
+        catch (Exception ex)
+        {
+            StartupLog.Note("voice grammar", $"failed: {ex.GetType().Name}: {ex.Message}");
+            // Command grammar is an accuracy boost; dictation alone still works.
+        }
         return engine;
     }
 
@@ -345,8 +422,16 @@ internal static class LocalSpeech
     {
         if (transcript == null || !transcript.Ok) return false;
         // With a non-Gemini vision endpoint there is no cloud transcription /
-        // audio fallback: any usable local transcript is the command.
-        if (preferLocalOnly) return true;
+        // audio fallback: trust the local server or a confident local
+        // transcript, but reject low-confidence recognizer hallucinations
+        // (Windows dictation readily invents a long sentence from room noise).
+        if (preferLocalOnly)
+        {
+            if (transcript.Source == "whisper-local") return true;
+            if (transcript.Confidence >= 0.20) return true;
+            var localDecision = CommandRouter.Route(transcript.Text, hasGeminiKey: false);
+            return localDecision.Kind == RouteKind.Local;
+        }
         if (transcript.Source == "whisper-local") return true;
         if (transcript.Confidence >= 0.55) return true;
         // A clear local command ("open notepad", "scroll down", ...) is safe to

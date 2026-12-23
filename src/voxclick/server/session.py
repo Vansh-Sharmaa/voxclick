@@ -46,7 +46,11 @@ from ..tasks import TaskStore
 from ..tasks.recovery import DONE, FAILED, RunJournal
 from ..tasks.routines import Recording
 from ..tools import ToolBelt, ToolRequest, ToolUnavailable, match_requests, parse_send_instruction
+from ..activity import ActivityStore
+from ..approvals import ApprovalStore
+from ..skills import SkillStore, has_sensitive_actions
 from ..turns import Turn, TurnLog
+from ..usage import UsageStore
 from ..browser import BrowserSettings, open_page, prompt_hint as browser_hint
 from ..elements import ElementStore
 from ..types import Frame, Message
@@ -359,12 +363,17 @@ _YES_WORDS = frozenset(
     {
         "yes", "yeah", "yep", "yup", "allow", "approve", "approved", "ok", "okay", "confirm",
         "confirmed", "sure", "haan", "han", "ji", "ji haan", "bilkul", "sí", "si", "oui",
+        "yes please", "yes do it", "yes sure", "go ahead", "go for it", "do it", "approve it",
+        "allow it", "sure thing", "of course", "please do", "ok do it", "okay do it",
+        "yes go ahead", "yes go for it", "yes allow", "yes approve",
     }
 )
 _NO_WORDS = frozenset(
     {
         "no", "nope", "deny", "denied", "cancel", "cancelled", "canceled", "reject", "rejected",
         "nah", "nahi", "nahin", "mat karo", "non", "nein", "don't", "dont",
+        "no thanks", "no thank you", "cancel it", "reject it", "deny it", "never mind",
+        "nevermind", "do not do it", "don't do it", "dont do it", "stop it", "no way",
     }
 )
 
@@ -376,13 +385,15 @@ def split_background(text: str) -> str:
 
 
 def parse_confirm_reply(text: str) -> bool | None:
-    """A spoken yes/no answer to a pending approval, or None."""
+    """A spoken or typed yes/no answer to a pending approval, or None."""
     norm = re.sub(r"[^\w\s']", " ", (text or "").strip().lower())
     norm = " ".join(norm.split())
     if norm in _YES_WORDS:
         return True
     if norm in _NO_WORDS or norm == "do not":
         return False
+    if norm.startswith("please "):
+        return parse_confirm_reply(norm[len("please "):])
     return None
 
 
@@ -487,6 +498,9 @@ class Session:
         # until a client names one: the brain's own OS (platforms.py).
         self.platform = None
         self.app_notes = getattr(cfg, "app_notes", True)  # per-app notes in the prompt
+        self.lite_mode = bool(getattr(cfg, "lite_mode", False))
+        self.learn_skills_auto = bool(getattr(cfg, "learn_skills_auto", False))
+        self.last_run_info = None
         self.last_error = None
         self.capabilities = set()
         # (t, verb, line) per acknowledged mutating command, newest ACTION_TIMES_KEPT
@@ -527,7 +541,17 @@ class Session:
         self.request_pointer = None  # {x, y} global points sent with the current request
         self.telemetry = None  # also set by the bench for planner runs
         self.turn_log = TurnLog(cfg.data_dir) if getattr(cfg, "data_dir", "") else None
+        self.usage = UsageStore(cfg.data_dir) if getattr(cfg, "data_dir", "") else None
+        self.activity = ActivityStore(cfg.data_dir) if getattr(cfg, "data_dir", "") else None
+        self.approvals = ApprovalStore(cfg.data_dir) if getattr(cfg, "data_dir", "") else None
+        if getattr(cfg, "data_dir", ""):
+            from ..mcp.client import MCPConnectionManager
+
+            self.mcp_manager = MCPConnectionManager(cfg.data_dir)
+        else:
+            self.mcp_manager = None
         self._open_turns = {}
+        self._open_routes: dict[int, str] = {}
         if getattr(cfg, "log_sessions", False):
             from ..telemetry import Telemetry
 
@@ -623,9 +647,88 @@ class Session:
             except RuntimeError:  # off-loop construction
                 pass
 
+    async def call_mcp_tool(self, namespaced_name: str, arguments: dict | None = None) -> str:
+        if getattr(self.cfg, "dry_run", False):
+            return f"[dry-run] skipped MCP tool {namespaced_name}"
+        if self.mcp_manager is None:
+            raise ToolUnavailable("MCP connections are not configured.")
+        t = self.tasks.add(f"mcp:{namespaced_name}", activate=True)
+        self.turn_begin(t, "mcp", tools=[namespaced_name])
+        status, err, out = "done", "", ""
+        try:
+            out = await self.mcp_manager.call_tool(
+                namespaced_name,
+                arguments or {},
+                approve=lambda what: self.request_tool_approval(
+                    what,
+                    scope_key=f"mcp_tool:{namespaced_name}",
+                    scope_label=namespaced_name,
+                ),
+            )
+            return out
+        except Exception as exc:
+            status = "error"
+            err = str(exc)
+            raise
+        finally:
+            if self.activity is not None:
+                self.activity.append(
+                    "mcp",
+                    status,
+                    f"MCP tool {namespaced_name}",
+                    error=err,
+                    task_id=t.id,
+                    tool=namespaced_name,
+                )
+            self.turn_end(t, status, reply=out[:240], error=err[:240])
+            self.tasks.done(t.id)
+
+    async def _on_provider_fallback(
+        self, from_provider: str, to_provider: str, detail: str, is_offline: bool
+    ) -> None:
+        if is_offline:
+            msg = "Cloud providers unavailable; using offline Lite mode (no screen/app control)."
+        else:
+            msg = f"Primary provider {from_provider} failed ({detail[:100]}); trying {to_provider}."
+        if self.activity is not None:
+            self.activity.append(
+                "fallback",
+                "offline_lite" if is_offline else "fallback",
+                msg,
+                error=detail[:200],
+                provider=to_provider,
+            )
+        if self.ws is not None:
+            with suppress(Exception):
+                await self.emit("say", text=msg[:240])
+
+    def _record_usage(self, provider: str, model: str, input_tokens: int | None, output_tokens: int | None) -> None:
+        if self.usage is None:
+            return
+        self.usage.record(
+            provider=provider,
+            model=model,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            session=self.id,
+            ts=self.clock.wall(self.clock.now()),
+        )
+
     def turn_begin(self, t, route: str, tools=()):
         """Open a turn record for `t`: the request line and its route, written
         before anything runs so a crash still leaves a trace."""
+        # Clear previous last_run_info when a new non-remember task begins so
+        # "remember how to do this" never saves a stale earlier run.
+        if route not in ("remember",):
+            self.last_run_info = None
+        self._open_routes[t.id] = route
+        if self.activity is not None and route not in ("mcp",):
+            self.activity.append(
+                "task",
+                "started",
+                getattr(t, "title", "")[:240],
+                task_id=t.id,
+            )
         if self.turn_log is None:
             return None
         turn = Turn(
@@ -645,6 +748,17 @@ class Session:
 
     def turn_end(self, t, status: str, reply: str = "", error: str = "") -> None:
         turn = self._open_turns.pop(t.id, None)
+        route = self._open_routes.pop(t.id, turn.route if turn is not None else "")
+        if self.activity is not None and route != "mcp":
+            act_status = "failed" if status in ("error", "failed", "timeout") else status
+            self.activity.append(
+                "task",
+                act_status,
+                getattr(t, "title", "")[:240],
+                error=error,
+                task_id=t.id,
+                run_id=f"task:{t.id}",
+            )
         if turn is None or self.turn_log is None:
             return
         try:
@@ -703,13 +817,59 @@ class Session:
         if future and not future.done():
             future.set_result(value)
 
-    async def request_tool_approval(self, what: str) -> bool:
-        """Ask the user before a side-effecting tool call (sending mail)."""
+    async def answer_active_confirm(self, text: str) -> bool:
+        """Answer the approval the brain is waiting on, from typed or spoken words."""
+        confirm = getattr(self, "active_confirm", None)
+        if not isinstance(confirm, dict):
+            return False
+        answer = parse_confirm_reply(text)
+        if answer is None:
+            return False
+        self.resolve(confirm["id"], answer)
+        if getattr(self, "active_confirm", None) is confirm:
+            self.active_confirm = None
+        await self.emit("say", text="Approved." if answer else "Cancelled.")
+        return True
+
+    async def request_tool_approval(
+        self,
+        what: str,
+        *,
+        scope_key: str = "",
+        scope_label: str = "",
+    ) -> bool:
+        """Ask the user before a side-effecting tool call (sending mail or mutating MCP)."""
+        if (
+            self.approval_mode != "every"
+            and scope_key
+            and self.approvals is not None
+            and self.approvals.has_active(scope_key)
+        ):
+            if self.activity is not None:
+                self.activity.append(
+                    "approval",
+                    "approved",
+                    what,
+                    scope="always_allow",
+                    tool=scope_key,
+                )
+            return True
+
         key = uuid.uuid4().hex
         await self.label("Waiting for you")
-        self.active_confirm = {"id": key, "summary": what}
+        self.active_confirm = {
+            "id": key,
+            "summary": what,
+            "scope_key": scope_key,
+            "scope_label": scope_label,
+            "always_allow": False,
+        }
         try:
             await self.emit("say", text=f"Approve {what}? Say yes or no.")
+            extra = {}
+            if scope_key:
+                extra["scope_key"] = scope_key
+                extra["scope_label"] = scope_label or scope_key
             approved = await self.request(
                 key,
                 "confirm.request",
@@ -718,12 +878,33 @@ class Session:
                 cmd_id=getattr(self, "cmd_id", None),
                 summary=what,
                 countdown_s=60,
+                **extra,
+            )
+            always_allow = bool(
+                isinstance(self.active_confirm, dict)
+                and self.active_confirm.get("id") == key
+                and self.active_confirm.get("always_allow")
             )
         finally:
             if isinstance(getattr(self, "active_confirm", None), dict) and self.active_confirm.get("id") == key:
                 self.active_confirm = None
         if approved is None:
             await self.emit("say", text="No answer; cancelled.")
+        elif approved is True and always_allow and scope_key and self.approvals is not None:
+            kind = "mcp_tool" if scope_key.startswith("mcp_tool:") else "routine_tool"
+            try:
+                self.approvals.grant(kind, scope_key, scope_label or what)
+            except ValueError:
+                pass
+        if self.activity is not None:
+            dec = "approved" if approved is True else ("timed_out" if approved is None else "denied")
+            self.activity.append(
+                "approval",
+                dec,
+                what,
+                scope="always_allow" if (approved is True and always_allow and scope_key) else "once",
+                tool=scope_key,
+            )
         await self.label("Working")
         return approved is True
 
@@ -800,6 +981,12 @@ class Session:
         self.platform = platform
         if data.get("app_notes") is False:
             self.app_notes = False
+        if "lite_mode" in data:
+            if not isinstance(data["lite_mode"], bool):
+                raise ValueError("invalid lite_mode")
+            # One-way safety: a client may enable Lite mode, never disable a config-enforced Lite mode.
+            if data["lite_mode"]:
+                self.lite_mode = True
         await self.emit(
             "session.created",
             session=self.id,
@@ -1039,14 +1226,8 @@ class Session:
                 await self.emit("error", code="audio", message="No speech heard after the wake word")
                 return
             failure = "Speech recognized. Task did not start."
-            confirm = self.active_confirm
-            if confirm is not None:
-                answer = parse_confirm_reply(text)
-                if answer is not None:
-                    self.resolve(confirm["id"], answer)
-                    self.active_confirm = None
-                    await self.emit("say", text="Approved." if answer else "Cancelled.")
-                    return
+            if await self.answer_active_confirm(text):
+                return
             if is_stop(text):
                 # "stop", "arrête", "توقف" ...: stop like Esc twice, even while
                 # a task runs (a new task would only be refused as busy).
@@ -1174,6 +1355,10 @@ class Session:
                     raise ValueError("unknown routine")
                 # Typed by the user, unless it is a History replay: a replayed
                 # title may be model text, so it never becomes a user task.
+                # A typed/transcribed yes or no answers a pending approval
+                # before the busy check: the turn it belongs to is waiting.
+                if not replay and await self.answer_active_confirm(d["text"]):
+                    return
                 # One-shot context for this request: a user-selected region
                 # and/or reference image (session.create carries the same).
                 region, reference = self.region, self.reference_image
@@ -1208,8 +1393,14 @@ class Session:
                     if r["cmd_id"] == getattr(self, "cmd_id", None):
                         self.resolve(r["cmd_id"], r)
             case "confirm.reply":
-                if d["confirm_id"] != getattr(self, "cmd_id", None):
-                    self.resolve(d["confirm_id"], d["approved"] is True)
+                active = getattr(self, "active_confirm", None)
+                if (
+                    isinstance(active, dict)
+                    and active.get("id") == d["confirm_id"]
+                    and d.get("always_allow") is True
+                ):
+                    active["always_allow"] = True
+                self.resolve(d["confirm_id"], d["approved"] is True)
             case "computer.input.nack":
                 await self.stop()
                 if d.get("scope") == "escape":
@@ -1383,7 +1574,7 @@ class Session:
                 max_turns=cfg.turns_for(self.mode),
                 max_seconds=cfg.max_seconds,
                 max_tokens=cfg.max_tokens,
-                frames_per_turn=cfg.frames_per_turn,
+                frames_per_turn=0 if self.lite_mode else cfg.frames_per_turn,
                 app_response_timeout_s=cfg.app_response_timeout_s,
                 verify_done=cfg.verify_done,
                 done_threshold=cfg.done_threshold,
@@ -1398,18 +1589,26 @@ class Session:
                 schedules=self.schedules,
                 journal=self.recovery,
                 toolbelt=self.toolbelt,
-                browser=self._open_browser if getattr(cfg, "browser", "off") != "off" else None,
+                browser=None if self.lite_mode else (self._open_browser if getattr(cfg, "browser", "off") != "off" else None),
                 browser_settings=self.browser_settings,
                 approve=self.request_tool_approval,
                 memory=self.memory_store,
+                lite_mode=self.lite_mode,
+                on_usage=self._record_usage,
+                mcp_call=None if self.lite_mode else self.call_mcp_tool,
+                fallback_providers=[get_provider(s, cfg) for s in getattr(cfg, "fallback_providers", []) or []],
+                offline_provider=(
+                    get_provider(cfg.offline_provider, cfg) if getattr(cfg, "offline_provider", "") else None
+                ),
+                on_fallback=self._on_provider_fallback,
                 guide=guide,
                 platform=self.platform,
                 app_client=not self.local,
                 background=self.mode == "background",
                 # Drawing is a client feature: only a client that says it
                 # draws (capability `draw`) gets shapes, cards and ink.
-                draw="draw" in self.capabilities and not self.local,
-                draw_visible="draw.visible" in self.capabilities and not self.local,
+                draw=False if self.lite_mode else ("draw" in self.capabilities and not self.local),
+                draw_visible=False if self.lite_mode else ("draw.visible" in self.capabilities and not self.local),
             ),
         )
         if planning and not self.local and self.mode == "background" and resolve_platform(self.platform) == "macos":
@@ -1439,6 +1638,11 @@ class Session:
             hint = self.toolbelt.prompt_hint()
             b.hints.append(hint)
             b.private_hints.append(hint)
+        if planning and not guide and not self.lite_mode and self.mcp_manager is not None:
+            mcp_hint = self.mcp_manager.prompt_hint()
+            if mcp_hint:
+                b.hints.append(mcp_hint)
+                b.private_hints.append(mcp_hint)
         if planning and not guide and getattr(b.cfg, "browser", None) is not None:
             hint = browser_hint(self.browser_settings)
             b.hints.append(hint)
@@ -1535,6 +1739,10 @@ class Session:
         """user=True only for tasks the user started in the app (typed, spoken,
         re-activated user task): their origin is "user" and the app may
         remember them. Live delegation, MCP clients and model-added tasks are not."""
+        # A plain "yes"/"no" while an approval is pending answers that approval
+        # instead of starting a new turn or tripping the busy check.
+        if user and key is None and provider is None and await self.answer_active_confirm(text):
+            return {"title": text.strip(), "state": "done", "notes": [], "task_id": 0}
         self.idle()
         if not text.strip():
             raise ValueError("empty task")
@@ -1554,6 +1762,9 @@ class Session:
         # A task re-activated from the list or sent to a named provider is
         # always planned by the model.
         if routine is None and key is None and provider is None:
+            remember_match = re.fullmatch(r"remember\s+how\s+to\s+do\s+this(?:\s+as\s+(.+))?", text.strip(), re.I)
+            if remember_match:
+                return await self._remember_last_run(text, (remember_match.group(1) or "").strip(), user=user)
             # Saved workflows: "save workflow ...", "run workflow ... with ...",
             # "delete workflow ...", "list workflows" (src/voxclick/workflows.py).
             handled = await self.maybe_workflow(text, mode, decider, user=user)
@@ -1563,6 +1774,8 @@ class Session:
             # before any model call (src/voxclick/shortcuts.py).
             lines = self.shortcuts.lines_for(text)
             if lines:
+                if self.lite_mode and self._has_lite_disabled_line(lines):
+                    return await self._refuse_lite(text, user=user)
                 return self.start_local(text, lines, mode, decider, user=user)
             memory_intent = match_memory_intent(text)
             if memory_intent is not None:
@@ -1580,12 +1793,16 @@ class Session:
             # the app the client reports in front (None when it does not say).
             intents, remainder = self.match_instant(text)
             if intents is not None:
+                if self.lite_mode and not all(i.kind == "remind" for i in intents):
+                    return await self._refuse_lite(text, user=user)
                 return self.start_instant(text, intents, mode, decider, user=user, remainder=remainder)
         # Local-only mode: no key, no network, no model. Instant commands
         # (already tried above when provider is None), workflows and local
         # element commands run; anything else reports that local mode has no
         # model instead of calling one (src/voxclick/local_mode.py).
         if routine is None and key is None and local_mode.is_local(provider or self.cfg.provider):
+            if self.lite_mode:
+                return await self._refuse_lite(text, user=user)
             if provider is not None:
                 intents, remainder = self.match_instant(text)
                 if intents is not None:
@@ -1976,15 +2193,48 @@ class Session:
         return lines
 
     def learn_shortcut(self, t, b, result) -> None:
-        if result.status != "done" or getattr(b.cfg, "guide", False):
+        if not self.learn_skills_auto:
+            return
+        if result.status != "done" or getattr(b.cfg, "guide", False) or getattr(b.cfg, "dry_run", False):
             return
         lines = self._learnable_lines(b)
-        if not lines:
+        if not lines or has_sensitive_actions(t.title, lines):
             return
         try:
             self.shortcuts.learn(t.title, lines)
         except Exception:
             pass  # a shortcut store failure must never fail the task
+
+    async def _remember_last_run(self, raw_text: str, name: str = "", *, user: bool = False):
+        from ..workflows import WorkflowError, WorkflowStore, normalize_name
+
+        t = self.tasks.add(raw_text, activate=True)
+        if user:
+            self.user_tasks.add(t.id)
+        info = self.last_run_info
+        if not info:
+            msg = "There is no completed run to remember yet."
+        elif not info.get("ok"):
+            msg = "I cannot remember the last run because it did not succeed."
+        elif info.get("dry_run"):
+            msg = "I cannot remember a dry-run; run it live first."
+        elif info.get("sensitive"):
+            msg = "I will not save a run that includes password, key, or credential actions."
+        elif not info.get("lines"):
+            msg = "The last run had no repeatable steps to save."
+        else:
+            raw_name = name or re.sub(r"[^a-z0-9 _-]+", " ", str(info.get("task") or "skill").lower()).strip()[:40] or "skill"
+            try:
+                store = WorkflowStore(Path(self.cfg.data_dir))
+                saved = store.save(normalize_name(raw_name), "; ".join(info["lines"]))
+                msg = f'Saved skill "{saved}" with {len(info["lines"])} step(s).'
+            except WorkflowError as exc:
+                msg = f"Could not save skill: {exc}"
+        self.tasks.note(msg, t.id)
+        await self.emit("say", text=msg)
+        self.tasks.done(t.id)
+        await self.publish_tasks()
+        return self.describe(t)
 
     def _start_planner(self, text, mode=None, provider=None, decider=None, key=None, routine=None, user=False):
         """Start a planner task for `text` (the non-instant path of start())."""
@@ -2085,12 +2335,26 @@ class Session:
             # "asked": the model put a question to the user (spoken as a say
             # line); the user answers with a new request. Not a failure.
             if result.status in ("done", "asked"):
+                self.last_run_info = {
+                    "task": t.title,
+                    "lines": self._learnable_lines(b),
+                    "ok": result.status == "done",
+                    "dry_run": bool(getattr(b.cfg, "dry_run", False)),
+                    "sensitive": has_sensitive_actions(t.title, self._learnable_lines(b)),
+                }
                 self.tasks.note(result.summary or result.status, t.id)
                 if getattr(b, "recording", None) is not None:
                     candidate = b.recording.candidate(result.status)
                 self.learn_shortcut(t, b, result)
                 announce = bool(background and not b.said)
             else:
+                self.last_run_info = {
+                    "task": t.title,
+                    "lines": [],
+                    "ok": False,
+                    "dry_run": bool(getattr(b.cfg, "dry_run", False)),
+                    "sensitive": False,
+                }
                 message = failure_message(result)
                 self.tasks.note(failure_note(result, message), t.id)
                 self.stopped.add(t.id)
@@ -2160,7 +2424,15 @@ class Session:
                 items = store.list()
                 note = "; ".join(f"{k}: {v}" for k, v in items) if items else "no workflows saved"
                 return await self._workflow_notice(text, note, user=user)
-            lines = store.expand(name, value)
+            try:
+                lines = store.expand(name, value)
+            except WorkflowError:
+                installed = SkillStore(Path(self.cfg.data_dir)).get(name)
+                if installed is None:
+                    raise
+                lines = list(installed.steps)
+            if self.lite_mode and self._has_lite_disabled_line(lines):
+                return await self._refuse_lite(text, user=user)
         except WorkflowError as exc:
             t = self.tasks.add(text, activate=True)
             if user:
@@ -2326,6 +2598,33 @@ class Session:
         self.current = None
         await self.publish_tasks()
         await self.label("Listening")
+
+    def _has_lite_disabled_line(self, lines: list[str]) -> bool:
+        from ..brain.loop import LITE_ALLOWED_VERBS
+        from ..commands import Command, parse_line
+
+        for line in lines:
+            cmd = parse_line(line)
+            if isinstance(cmd, Command) and cmd.verb not in LITE_ALLOWED_VERBS:
+                return True
+        return False
+
+    async def _refuse_lite(self, text: str, user: bool = False):
+        from ..brain.loop import LITE_REFUSAL_MESSAGE
+
+        t = self.tasks.add(text, activate=True)
+        if user:
+            self.user_tasks.add(t.id)
+        self.turn_begin(t, "lite_refused")
+        self.tasks.note(LITE_REFUSAL_MESSAGE, t.id)
+        if self.telemetry:
+            self.telemetry.event("lite_refused", task_id=t.id)
+        await self.emit("say", text=LITE_REFUSAL_MESSAGE)
+        self.turn_end(t, "refused", reply=LITE_REFUSAL_MESSAGE[:300])
+        self.tasks.done(t.id)
+        await self.publish_tasks()
+        await self.label("Listening")
+        return self.describe(t)
 
     async def local_unavailable(self, text, user=False):
         """Local mode has no model: say so plainly, call nothing, touch nothing."""
@@ -2529,6 +2828,14 @@ class Session:
         cfg = self.cfg
         if provider is not None and not isinstance(provider, str):
             raise ValueError("invalid live provider")
+        if self.lite_mode:
+            await self.emit(
+                "live.state",
+                on=False,
+                provider=provider or cfg.live_provider,
+                error="Lite mode is on: live screen streaming is disabled.",
+            )
+            raise ValueError("live mode is off while Lite mode is on")
         spec = provider or cfg.live_provider
         vendor = split_spec(spec)[0].lower()
         if voice_stays_local(cfg) and vendor not in ("fake", "local", "local-live"):
@@ -2807,6 +3114,14 @@ class Session:
                 self.telemetry.event("reminder_fired", id=due.id, kind=kind, repeat=due.repeat)
         return claimed
 
+    async def run_routine_now(self, routine_id: int) -> bool:
+        """Claim and run a routine immediately through the normal session path."""
+        claimed = self.schedules.claim_now(routine_id)
+        if claimed is None:
+            return False
+        await self._run_scheduled_task(claimed)
+        return True
+
     async def _run_scheduled_task(self, item) -> None:
         """Run a task schedule's instruction through the normal session path.
 
@@ -2815,6 +3130,9 @@ class Session:
         """
         text = item.instruction or item.text
         status = "done"
+        last_status = "done"
+        last_error = ""
+        run_id = ""
         try:
             waited = 0.0
             while self.turn_busy() and waited < 60.0:
@@ -2822,21 +3140,56 @@ class Session:
                 waited += 2.0
             desc = await self.start(text, user=False)
             job = self.job
+            task_id = None
             if isinstance(desc, dict):
-                job = self.jobs.get(desc.get("id")) or job
+                task_id = desc.get("task_id") or desc.get("id")
+                if task_id is not None:
+                    run_id = f"task:{task_id}"
+                job = self.jobs.get(task_id) or job
             if job is not None and job is not asyncio.current_task():
                 with suppress(Exception):
                     await job
+            if task_id is not None and task_id in self.stopped:
+                last_status = "failed"
+                notes = self.tasks.notes(task_id, 1)
+                last_error = str(notes[-1])[:240] if notes else "stopped or failed"
         except asyncio.CancelledError:
             status = "cancelled"
+            last_status = "cancelled"
+            last_error = "cancelled"
             raise
         except Exception as exc:
             status = f"failed: {exc}"
+            last_status = "failed"
+            last_error = str(exc)[:240]
             with suppress(Exception):
                 await self.emit("error", code="scheduled_task", message=f"Scheduled task failed: {exc}")
         finally:
             with suppress(Exception):
-                self.schedules.record_result(item.id, status)
+                self.schedules.record_result(
+                    item.id,
+                    status,
+                    run_id=run_id,
+                    status=last_status,
+                    error=last_error,
+                )
+            if self.activity is not None:
+                self.activity.append(
+                    "routine",
+                    last_status,
+                    item.text,
+                    error=last_error,
+                    routine_id=item.id,
+                    run_id=run_id,
+                )
+            if self.ws is not None:
+                msg = (
+                    f"Routine {item.text} {last_status}: {last_error}"
+                    if last_error
+                    else f"Routine {item.text}: {last_status}"
+                )
+                with suppress(Exception):
+                    await self.emit("say", text=msg[:240])
 
     async def close(self):
         if getattr(self, "memory_turns", None):

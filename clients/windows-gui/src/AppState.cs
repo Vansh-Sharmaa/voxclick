@@ -117,6 +117,10 @@ public sealed class AppState : INotifyPropertyChanged
     private bool _startAtLogin;
     private bool _updateDaily = false;
     private bool _voiceLocal = false;
+    private bool _liteMode = false;
+    private bool _learnSkillsAuto = false;
+    private string _fallbackProviders = "";
+    private string _offlineProvider = "";
     private string _voiceLanguage = "";
     private bool _voiceOn = false;
     private bool _handsFree = false;
@@ -125,6 +129,7 @@ public sealed class AppState : INotifyPropertyChanged
     private string[] _wakePhrases = WakeWordListener.DefaultPhrases;
     private bool _plans = true;
     private string _voiceEngine = "system";
+    private string _localWhisperModel = "small";
     private string _voiceName = "";
     private double _voiceRate = 0.5;
     private string _pointerTolerance = "standard";
@@ -177,6 +182,10 @@ public sealed class AppState : INotifyPropertyChanged
     private readonly RunHistoryStore _runHistoryStore;
     private readonly ObservableCollection<RunTrace> _runHistory = new();
     private CurrentTaskState? _currentTask;
+    private bool _brainAwaitingReply;
+    private string _brainTaskAction = string.Empty;
+    private string _brainLastAnswer = string.Empty;
+    private long _brainPillOwner;
     private readonly List<string> _preferences = new();
     private bool _storyMemoryEnabled = true;
     private readonly PersonalCommandStore _personalCommands;
@@ -193,7 +202,7 @@ public sealed class AppState : INotifyPropertyChanged
     private readonly BrainProcessManager _brain;
     private readonly EngineProcessManager _engineProcess;
     private readonly EngineClient _engine;
-    private readonly Queue<(string Id, string Summary, double Countdown)> _pendingConfirms = new();
+    private readonly Queue<(string Id, string Summary, double Countdown, string? ScopeKey, string? ScopeLabel)> _pendingConfirms = new();
     private OverlayManager? _overlay;
     private MediaPlayer? _testPlayer;
     private SpeechSynthesisStream? _testStream;
@@ -201,6 +210,8 @@ public sealed class AppState : INotifyPropertyChanged
     private VoicePlayer? _voice;
     private SystemSpeech? _speech;
     private KokoroSpeech? _kokoro;
+    private AudioCueBank? _cueBank;
+    private AudioCueBank CueBank => _cueBank ??= AudioCueBank.LoadDefault();
     private AzureSpeech? _azure;
     private readonly SemaphoreSlim _voiceStartGate = new(1, 1);
     private bool _liveKokoroVoice;
@@ -676,6 +687,30 @@ public sealed class AppState : INotifyPropertyChanged
         set { if (SetProperty(ref _voiceLocal, value)) { _settingsManager.Set("voiceLocal", value); if (value && Live) EndLive(true); BrainSettingsChanged(); } }
     }
 
+    public bool LiteMode
+    {
+        get => _liteMode;
+        set { if (SetProperty(ref _liteMode, value)) { _settingsManager.Set("liteMode", value); BrainSettingsChanged(); } }
+    }
+
+    public bool LearnSkillsAuto
+    {
+        get => _learnSkillsAuto;
+        set { if (SetProperty(ref _learnSkillsAuto, value)) { _settingsManager.Set("learnSkillsAuto", value); BrainSettingsChanged(); } }
+    }
+
+    public string FallbackProviders
+    {
+        get => _fallbackProviders;
+        set { if (SetProperty(ref _fallbackProviders, value ?? "")) { _settingsManager.Set("fallbackProviders", _fallbackProviders); BrainSettingsChanged(); } }
+    }
+
+    public string OfflineProvider
+    {
+        get => _offlineProvider;
+        set { if (SetProperty(ref _offlineProvider, value ?? "")) { _settingsManager.Set("offlineProvider", _offlineProvider); BrainSettingsChanged(); } }
+    }
+
     public string VoiceLanguage
     {
         get => _voiceLanguage;
@@ -722,6 +757,21 @@ public sealed class AppState : INotifyPropertyChanged
     {
         get => _voiceEngine;
         set { if (SetProperty(ref _voiceEngine, value)) { _settingsManager.Set("voiceEngine", value); SpeechChanged(); BrainSettingsChanged(); } }
+    }
+
+    /// <summary>Active local faster-whisper model id (tiny, base, small, large-v3-turbo).</summary>
+    public string LocalWhisperModel
+    {
+        get => _localWhisperModel;
+        set
+        {
+            var normalized = LocalWhisperServer.NormalizeModel(value);
+            if (SetProperty(ref _localWhisperModel, normalized))
+            {
+                _settingsManager.Set("localWhisperModel", normalized);
+                LocalWhisperServer.ConfigureModel(normalized);
+            }
+        }
     }
 
     public string VoiceName
@@ -1531,7 +1581,55 @@ public sealed class AppState : INotifyPropertyChanged
     public void AskVoice(byte[] wavBytes)
     {
         if (wavBytes == null || wavBytes.Length == 0) return;
-        _ = StartDynamicAiAction(string.Empty, wavBytes);
+        if (ActionConfirmWindow.HasPending || _currentConfirm != null || _pendingConfirms.Count > 0)
+        {
+            _ = AnswerVoiceConfirmAsync(wavBytes);
+            return;
+        }
+        _ = AskVoiceCoreAsync(wavBytes);
+    }
+
+    private async Task AskVoiceCoreAsync(byte[] wavBytes)
+    {
+        try
+        {
+            var local = await LocalSpeech.TranscribeAsync(wavBytes).ConfigureAwait(false);
+            if (LocalSpeech.ShouldUseTranscript(local, hasGeminiKey: true, preferLocalOnly: true))
+            {
+                if (LooksLikeCloudTask(local.Text))
+                {
+                    _dispatcher.TryEnqueue(() => Ask(local.Text));
+                    return;
+                }
+            }
+        }
+        catch { }
+
+        var vision = StartDynamicAiAction(string.Empty, wavBytes);
+        if (vision != null) await vision;
+    }
+
+    private async Task AnswerVoiceConfirmAsync(byte[] wavBytes)
+    {
+        try
+        {
+            var local = await LocalSpeech.TranscribeAsync(wavBytes).ConfigureAwait(false);
+            if (LocalSpeech.ShouldUseTranscript(local, hasGeminiKey: true, preferLocalOnly: true))
+            {
+                _dispatcher.TryEnqueue(() => Ask(local.Text));
+                return;
+            }
+        }
+        catch { }
+
+        _dispatcher.TryEnqueue(() =>
+        {
+            Answer = "Say or click yes or no to answer the approval.";
+            Label = BuddyState.Waiting;
+            LabelText = Answer;
+            OnPropertyChanged(nameof(SendingText));
+            _overlay?.ShowAnswer(Answer, spoken: false);
+        });
     }
 
     /// <summary>One persistent hidden status pill, reused across runs (0 ms window creation).</summary>
@@ -1711,6 +1809,7 @@ public sealed class AppState : INotifyPropertyChanged
             PersistStory();
             var mode = Mode;
             var goal = (text ?? string.Empty).Trim();
+            var typedRequest = audioWav == null;
             runTask.Goal = goal;
             var conversationRecorded = false;
             ConversationTurn? recordedTurn = null;
@@ -1760,7 +1859,7 @@ public sealed class AppState : INotifyPropertyChanged
                 try
                 {
                     var local = await LocalSpeech.TranscribeAsync(pendingAudio, token).ConfigureAwait(false);
-                    if (local.Ok)
+                    if (LocalSpeech.ShouldUseTranscript(local, hasGeminiKey: true, preferLocalOnly: true))
                     {
                         goal = local.Text.Trim();
                         runTask.Goal = goal;
@@ -2239,7 +2338,13 @@ public sealed class AppState : INotifyPropertyChanged
                             _dispatcher.TryEnqueue(() =>
                             {
                                 trace.Mark("speak-ui");
+                                Label = BuddyState.Done;
                                 LabelText = answer;
+                                Answer = answer;
+                                if (typedRequest)
+                                {
+                                    (Microsoft.UI.Xaml.Application.Current as App)?.RestoreWindow("commandBox");
+                                }
                                 if (_overlay != null)
                                 {
                                     statusPill?.HidePill();
@@ -2395,7 +2500,14 @@ public sealed class AppState : INotifyPropertyChanged
                 }
                 _dispatcher.TryEnqueue(() =>
                 {
+                    Label = BuddyState.Done;
                     LabelText = $"AI Error: {ex.Message}";
+                    Answer = $"AI Error: {ex.Message}";
+                    AnswerIsProblem = true;
+                    if (typedRequest)
+                    {
+                        (Microsoft.UI.Xaml.Application.Current as App)?.RestoreWindow("commandBox");
+                    }
                     statusPill?.ShowError(ex.Message);
                 });
                 try { await Task.Delay(1500); } catch { }
@@ -2987,6 +3099,207 @@ public sealed class AppState : INotifyPropertyChanged
         return JsonSerializer.Serialize(compact);
     }
 
+    private bool TryHandlePendingConfirm(string text)
+    {
+        var trimmed = (text ?? string.Empty).Trim();
+        if (trimmed.Length == 0) return false;
+
+        if (ActionConfirmWindow.TryAnswerPending(trimmed, out var modalAccept))
+        {
+            ShowConfirmAnswer(modalAccept);
+            return true;
+        }
+
+        var current = _currentConfirm;
+        if (current != null && ConfirmPhrase.TryParse(trimmed, out var accept))
+        {
+            AnswerConfirm(current.Id, accept);
+            ShowConfirmAnswer(accept);
+            return true;
+        }
+
+        return false;
+    }
+
+    private void ShowConfirmAnswer(bool accept)
+    {
+        Answer = accept ? "Approved." : "Cancelled.";
+        Label = BuddyState.Done;
+        LabelText = Answer;
+        OnPropertyChanged(nameof(SendingText));
+        _overlay?.ShowAnswer(Answer, spoken: false);
+    }
+
+    private static bool LooksLikeCloudTask(string text)
+        => System.Text.RegularExpressions.Regex.IsMatch(
+            text ?? string.Empty,
+            @"\b(gmail|e-?mails?|mails?|inbox|calendar|weather|news|imap|smtp)\b",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+
+    private void ShowEnginePill(string header, string message)
+    {
+        if (string.IsNullOrWhiteSpace(message)) return;
+        var owner = ClaimPillOwner();
+        _brainPillOwner = owner;
+        _dispatcher.TryEnqueue(() =>
+        {
+            if (Interlocked.Read(ref _pillOwner) != owner) return;
+            try
+            {
+                if (_statusPill == null || _statusPill.IsClosed) _statusPill = new VoiceOverlayWindow();
+                _statusPill.ShowStatus(header, message);
+            }
+            catch { }
+        });
+    }
+
+    private void HideEnginePill()
+    {
+        var owner = _brainPillOwner;
+        if (owner == 0 || Interlocked.Read(ref _pillOwner) != owner) return;
+        _dispatcher.TryEnqueue(() =>
+        {
+            if (Interlocked.Read(ref _pillOwner) != owner) return;
+            try { _statusPill?.HidePill(); } catch { }
+        });
+    }
+
+    private void SendBrainTask(string goal)
+    {
+        var trimmed = (goal ?? string.Empty).Trim();
+        if (trimmed.Length == 0) return;
+
+        Label = BuddyState.Thinking;
+        LabelText = "Working on it...";
+        OnPropertyChanged(nameof(SendingText));
+        _overlay?.ClearAnswer();
+
+        _brainAwaitingReply = true;
+        _brainTaskAction = "task (brain)";
+        _brainLastAnswer = string.Empty;
+        if (_storyMemoryEnabled)
+        {
+            var task = new CurrentTaskState
+            {
+                Goal = trimmed,
+                Status = "running",
+                UpdatedAt = DateTimeOffset.UtcNow,
+            };
+            try { task.Window = ActiveWindow.Describe(); } catch { }
+            lock (_conversationGate) { _currentTask = task; }
+            PersistStory();
+        }
+        ShowEnginePill("Working", trimmed);
+
+        var region = _pendingRegion;
+        var reference = _pendingReferenceImage;
+        if (!_engine.SendInputText(trimmed, region, reference))
+        {
+            _pendingInputs.Enqueue((trimmed, region, reference));
+            if (_engine.Status is ConnectionStatus.Off or ConnectionStatus.Unreachable)
+            {
+                Connect();
+            }
+            Label = BuddyState.Working;
+            LabelText = "Connecting to the engine...";
+            ShowEnginePill("Connecting", "Starting VoxClick...");
+        }
+        else
+        {
+            ClearPendingContext();
+        }
+    }
+
+    private void NoteBrainProgress(string text, bool failed = false)
+    {
+        if (!_brainAwaitingReply) return;
+        var label = (text ?? string.Empty).Trim();
+        if (label.Length == 0) return;
+        if (label.Length > 240) label = label[..240];
+        Label = failed ? BuddyState.Error : BuddyState.Working;
+        LabelText = label;
+        OnPropertyChanged(nameof(SendingText));
+        ShowEnginePill(failed ? "Error" : "Working", label);
+        if (!_storyMemoryEnabled) return;
+        lock (_conversationGate)
+        {
+            if (_currentTask != null && _currentTask.Status == "running")
+            {
+                var list = failed ? _currentTask.FailedSteps : _currentTask.StepsDone;
+                if (list.Count == 0 || !string.Equals(list[^1], label, StringComparison.Ordinal))
+                {
+                    list.Add(label);
+                    if (list.Count > 30) list.RemoveAt(0);
+                }
+                _currentTask.UpdatedAt = DateTimeOffset.UtcNow;
+            }
+        }
+        PersistStory();
+    }
+
+    private bool IsCurrentBrainTask(string? title)
+    {
+        var candidate = (title ?? string.Empty).Trim();
+        if (candidate.Length == 0) return false;
+        string goal;
+        lock (_conversationGate) goal = (_currentTask?.Goal ?? string.Empty).Trim();
+        if (goal.Length == 0) return true;
+        return candidate.Equals(goal, StringComparison.OrdinalIgnoreCase)
+            || candidate.Contains(goal, StringComparison.OrdinalIgnoreCase)
+            || goal.Contains(candidate, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private void CompleteBrainTask(string? assistantText, bool failed, string? status = null)
+    {
+        if (!_brainAwaitingReply) return;
+        _brainAwaitingReply = false;
+        var answer = (assistantText ?? _brainLastAnswer ?? string.Empty).Trim();
+        _brainLastAnswer = string.Empty;
+        var finalStatus = status ?? (failed ? "failed" : "done");
+        Label = failed ? BuddyState.Error : finalStatus == "stopped" ? BuddyState.Paused : BuddyState.Done;
+        LabelText = finalStatus == "stopped"
+            ? "Stopped"
+            : failed
+                ? (answer.Length > 0 ? answer : "Something went wrong.")
+                : "Done";
+        OnPropertyChanged(nameof(SendingText));
+        HideEnginePill();
+
+        if (_storyMemoryEnabled)
+        {
+            var action = _brainTaskAction;
+            CurrentTaskState? snapshot;
+            lock (_conversationGate)
+            {
+                if (_currentTask != null)
+                {
+                    _currentTask.Status = finalStatus;
+                    _currentTask.UpdatedAt = DateTimeOffset.UtcNow;
+                    if (action.Length > 0)
+                    {
+                        var list = failed ? _currentTask.FailedSteps : _currentTask.StepsDone;
+                        if (list.Count == 0 || !string.Equals(list[^1], action, StringComparison.Ordinal))
+                        {
+                            list.Add(action);
+                        }
+                    }
+                }
+                snapshot = SnapshotCurrentTask();
+            }
+            RecordConversationTurn(new ConversationTurn
+            {
+                User = snapshot?.Goal ?? string.Empty,
+                Assistant = answer.Length > 0 ? answer : finalStatus,
+                Action = action,
+                Window = snapshot?.Window ?? string.Empty,
+                Steps = string.Join("; ", snapshot?.StepsDone ?? new List<string>()),
+                Failed = string.Join("; ", snapshot?.FailedSteps ?? new List<string>()),
+                Status = finalStatus,
+            });
+        }
+        _brainTaskAction = string.Empty;
+    }
+
     public void Ask(string text)
     {
         var trimmed = CleanDictationText((text ?? "").Trim());
@@ -2994,6 +3307,14 @@ public sealed class AppState : INotifyPropertyChanged
         {
             return;
         }
+
+        if (TryHandlePendingConfirm(trimmed))
+        {
+            return;
+        }
+
+        Answer = null;
+        _overlay?.ClearAnswer();
 
         if (TryHandleDestinationCorrection(trimmed))
         {
@@ -3040,28 +3361,6 @@ public sealed class AppState : INotifyPropertyChanged
             CommandRouter.TrySplitLocal(trimmed, hasGeminiKey, t => _personalCommands.TryMatch(t, out _), out var localParts))
         {
             TrackLocal(trimmed, DescribeDecisions(localParts), () => RunLocalSequenceAsync(localParts));
-            return;
-        }
-
-        // Mixed sentence: run the leading local commands now, send only the
-        // remainder to the brain ("open notepad and summarize this page").
-        if (decision.Kind != RouteKind.Local &&
-            CommandRouter.TrySplitPartialLocal(trimmed, hasGeminiKey, t => _personalCommands.TryMatch(t, out _),
-                out var partialParts, out var remainderText))
-        {
-            var mixedAction = DescribeDecisions(partialParts) + " then " + remainderText;
-            TrackLocal(trimmed, mixedAction, async () =>
-            {
-                await RunLocalSequenceAsync(partialParts);
-                if (!_engine.SendInputText(remainderText, null, null))
-                {
-                    _pendingInputs.Enqueue((remainderText, null, null));
-                    if (_engine.Status is ConnectionStatus.Off or ConnectionStatus.Unreachable)
-                    {
-                        Connect();
-                    }
-                }
-            });
             return;
         }
 
@@ -3151,38 +3450,14 @@ public sealed class AppState : INotifyPropertyChanged
                 return;
         }
 
-        // The dynamic screen agent takes multi-step, ambiguous UI tasks and
-        // screen questions when a Gemini key is set; local routes above stay
-        // instant and model-free.
-        if (RunDynamicAiAction(trimmed))
+        // Cloud/account tasks (mail, calendar, ...) go to the brain's own
+        // tools so a missing credential or folder is reported in one turn.
+        if (!LooksLikeCloudTask(trimmed) && RunDynamicAiAction(trimmed))
         {
             return;
         }
 
-        Label = BuddyState.Thinking;
-        OnPropertyChanged(nameof(SendingText));
-        _overlay?.ClearAnswer();
-
-        var region = _pendingRegion;
-        var reference = _pendingReferenceImage;
-        RecordLocalCommand(trimmed, "task (brain)", true, "sent to the brain");
-        if (!_engine.SendInputText(trimmed, region, reference))
-        {
-            // Not connected yet: hold the request and send it as soon as the
-            // engine session is ready instead of dropping it.
-            _pendingInputs.Enqueue((trimmed, region, reference));
-            if (_engine.Status is ConnectionStatus.Off or ConnectionStatus.Unreachable)
-            {
-                Connect();
-            }
-            Label = BuddyState.Working;
-            LabelText = "Connecting to the engine...";
-        }
-        else
-        {
-            // One-shot context: the brain attaches it to this task's first turn.
-            ClearPendingContext();
-        }
+        SendBrainTask(trimmed);
     }
 
     /// <summary>
@@ -3195,6 +3470,7 @@ public sealed class AppState : INotifyPropertyChanged
     {
         var trimmed = CleanDictationText((segment ?? "").Trim());
         if (trimmed.Length == 0) return;
+        if (TryHandlePendingConfirm(trimmed)) return;
         var plan = PlanVoiceSegment(trimmed, "seg:" + Guid.NewGuid().ToString("N"), 0);
         if (plan != null)
         {
@@ -3732,37 +4008,17 @@ public sealed class AppState : INotifyPropertyChanged
     private async Task RunModelFallbackAsync(string originalCommand, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        var vision = StartDynamicAiAction(originalCommand, null);
-        if (vision != null)
+        if (!LooksLikeCloudTask(originalCommand))
         {
-            await vision.ConfigureAwait(false);
-            return;
+            var vision = StartDynamicAiAction(originalCommand, null);
+            if (vision != null)
+            {
+                await vision.ConfigureAwait(false);
+                return;
+            }
         }
 
-        _dispatcher.TryEnqueue(() =>
-        {
-            Label = BuddyState.Thinking;
-            OnPropertyChanged(nameof(SendingText));
-            _overlay?.ClearAnswer();
-
-            var region = _pendingRegion;
-            var reference = _pendingReferenceImage;
-            RecordLocalCommand(originalCommand, "task (brain)", true, "sent to the brain");
-            if (!_engine.SendInputText(originalCommand, region, reference))
-            {
-                _pendingInputs.Enqueue((originalCommand, region, reference));
-                if (_engine.Status is ConnectionStatus.Off or ConnectionStatus.Unreachable)
-                {
-                    Connect();
-                }
-                Label = BuddyState.Working;
-                LabelText = "Connecting to the engine...";
-            }
-            else
-            {
-                ClearPendingContext();
-            }
-        });
+        _dispatcher.TryEnqueue(() => SendBrainTask(originalCommand));
     }
 
     private static async Task<(bool Found, int X, int Y, string Name)> TryLocateWithTimeoutAsync(
@@ -4579,19 +4835,10 @@ public sealed class AppState : INotifyPropertyChanged
     public void SetSelectedRegion(global::Windows.Graphics.RectInt32? rect)
     {
         SelectedRegion = rect;
-        if (rect is { Width: > 0, Height: > 0 } r)
-        {
-            var primary = Microsoft.UI.Windowing.DisplayArea.Primary?.OuterBounds
-                          ?? new global::Windows.Graphics.RectInt32(0, 0, 0, 0);
-            double x = Math.Max(0, r.X - primary.X);
-            double y = Math.Max(0, r.Y - primary.Y);
-            _pendingRegion = new[] { x, y, (double)r.Width, (double)r.Height };
-        }
-        else
-        {
-            _pendingRegion = null;
-        }
-
+        _areaCrop.SetRegion(rect);
+        var primary = Microsoft.UI.Windowing.DisplayArea.Primary?.OuterBounds
+                      ?? new global::Windows.Graphics.RectInt32(0, 0, 0, 0);
+        _pendingRegion = _areaCrop.AttachCropIfActive(primary);
         OnPropertyChanged(nameof(ContextNote));
     }
 
@@ -4606,6 +4853,7 @@ public sealed class AppState : INotifyPropertyChanged
     /// <summary>Forgets the one-shot region and reference image once they were sent.</summary>
     public void ClearPendingContext()
     {
+        _areaCrop.ConsumeAfterSend();
         _pendingRegion = null;
         _pendingReferenceImage = null;
         _pendingReferenceName = null;
@@ -4613,6 +4861,86 @@ public sealed class AppState : INotifyPropertyChanged
     }
 
     private readonly Dictionary<int, (int X, int Y, string Text)> _numberedTargets = new();
+    private readonly AreaCropController _areaCrop = new();
+    private readonly List<GuideStep> _pendingGuideSteps = new();
+    public GuideWalkthroughSession? ActiveGuide { get; private set; }
+    private CancellationTokenSource? _guideClickWatchCts;
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern short GetAsyncKeyState(int vKey);
+
+    public void StartGuideWalkthrough(IReadOnlyList<GuideStep> steps)
+    {
+        ExitGuideWalkthrough();
+        if (steps.Count == 0) return;
+        var session = new GuideWalkthroughSession(steps);
+        ActiveGuide = session;
+        session.StateChanged += () =>
+        {
+            _dispatcher.TryEnqueue(() =>
+            {
+                if (session.IsActive)
+                {
+                    _overlay?.ShowGuideStep(session);
+                }
+                else
+                {
+                    _overlay?.ClearGuideStep();
+                    _guideClickWatchCts?.Cancel();
+                }
+                OnPropertyChanged(nameof(ActiveGuide));
+            });
+        };
+        _overlay?.ShowGuideStep(session);
+        OnPropertyChanged(nameof(ActiveGuide));
+        _guideClickWatchCts = new CancellationTokenSource();
+        var ct = _guideClickWatchCts.Token;
+        _ = Task.Run(async () =>
+        {
+            bool wasDown = (GetAsyncKeyState(0x01) & 0x8000) != 0;
+            while (!ct.IsCancellationRequested && session.IsActive)
+            {
+                await Task.Delay(35, ct);
+                bool down = (GetAsyncKeyState(0x01) & 0x8000) != 0;
+                if (down && !wasDown && GetCursorPos(out var pt))
+                {
+                    _dispatcher.TryEnqueue(() => session.HandlePointerClick(pt.X, pt.Y));
+                }
+                wasDown = down;
+            }
+        }, ct);
+    }
+
+    public void NextGuideStep() => ActiveGuide?.Next();
+    public void SkipGuideStep() => ActiveGuide?.Skip();
+    public void ExitGuideWalkthrough()
+    {
+        _guideClickWatchCts?.Cancel();
+        _guideClickWatchCts = null;
+        ActiveGuide?.Exit();
+        ActiveGuide = null;
+        _pendingGuideSteps.Clear();
+        _overlay?.ClearGuideStep();
+        OnPropertyChanged(nameof(ActiveGuide));
+    }
+
+    public void StartCircleWhileTalking()
+    {
+        _dispatcher.TryEnqueue(() =>
+        {
+            var lasso = new VoxClick.Windows.UI.CircleLassoWindow(rect =>
+            {
+                _dispatcher.TryEnqueue(() =>
+                {
+                    if (rect is { Width: > 0, Height: > 0 } r)
+                    {
+                        SetSelectedRegion(r);
+                    }
+                });
+            });
+            lasso.Activate();
+        });
+    }
 
     private async Task IndexScreenNumbersAsync()
     {
@@ -5350,6 +5678,11 @@ public sealed class AppState : INotifyPropertyChanged
 
         MaybeFollowUp(text);
 
+        if ((!Live || _liveKokoroVoice) && CueBank.TryPlayPhrase(text))
+        {
+            return;
+        }
+
         if (UseAzureVoice)
         {
             if (!Live)
@@ -5424,9 +5757,11 @@ public sealed class AppState : INotifyPropertyChanged
     }
 
     /// <summary>Answers one confirm.request. Nothing else ever replies to one.</summary>
-    public void AnswerConfirm(string id, bool accept)
+    public void AnswerConfirm(string id, bool accept, bool alwaysAllow = false)
     {
-        _engine.SendConfirmReply(id, accept);
+        _engine.SendConfirmReply(id, accept, alwaysAllow);
+        VoxClick.Windows.UI.ConfirmWindow.CloseIfOpen(id);
+        HideEnginePill();
 
         if (_pendingConfirms.Count > 0 && _pendingConfirms.Peek().Id == id)
         {
@@ -5440,11 +5775,11 @@ public sealed class AppState : INotifyPropertyChanged
     }
 
     /// <summary>Answers the inline approval card, if it is the one shown.</summary>
-    public void AnswerCurrentConfirm(bool accept)
+    public void AnswerCurrentConfirm(bool accept, bool alwaysAllow = false)
     {
         var current = _currentConfirm;
         if (current == null) return;
-        AnswerConfirm(current.Id, accept);
+        AnswerConfirm(current.Id, accept, alwaysAllow);
     }
 
     public void DismissRecovery()
@@ -5482,6 +5817,7 @@ public sealed class AppState : INotifyPropertyChanged
         StopStateTimer();
         StopWakeWord();
         WarmMic.Stop();
+        LocalWhisperServer.Stop();
         WarmLiveRecognizer.Shutdown();
 
         _engine.SendShutdown();
@@ -5744,6 +6080,14 @@ public sealed class AppState : INotifyPropertyChanged
         {
             Answer = text;
             _overlay?.ShowAnswer(text, spoken: true);
+            if (_brainAwaitingReply && !string.IsNullOrWhiteSpace(text))
+            {
+                _brainLastAnswer = text;
+            }
+            if (!string.IsNullOrWhiteSpace(text) && text.StartsWith("Routine ", StringComparison.Ordinal) && !IsAppForeground())
+            {
+                RaiseNotice("VoxClick Routine", text);
+            }
             Speak(text);
         };
         _engine.Confirm += QueueConfirm;
@@ -5751,7 +6095,15 @@ public sealed class AppState : INotifyPropertyChanged
         _engine.Error += error =>
         {
             BrainNote = $"{error.Code}: {error.Message}";
+            Answer = error.Message;
+            AnswerNote = error.Code;
+            AnswerIsProblem = true;
             Label = BuddyState.Error;
+            LabelText = error.Message;
+            OnPropertyChanged(nameof(SendingText));
+            _overlay?.ShowAnswer(error.Message, spoken: false);
+            CompleteBrainTask(error.Message, failed: true);
+            ShowEnginePill("Error", error.Message);
             RaiseNotice("VoxClick error", error.Message);
             if (VoiceOn)
             {
@@ -5771,8 +6123,16 @@ public sealed class AppState : INotifyPropertyChanged
         _engine.Disclosure += disclosure =>
             Debug.WriteLine($"[engine] disclosure {disclosure.Scope} {disclosure.Target} {string.Join(",", disclosure.Recipients)}");
 
-        _engine.Log += log => Debug.WriteLine($"[engine {log.Level}] {log.Message}");
-        _engine.Unhandled += message => Debug.WriteLine($"[engine] {message}");
+        _engine.Log += log =>
+        {
+            Debug.WriteLine($"[engine {log.Level}] {log.Message}");
+            StartupLog.Note("engine log", $"[{log.Level}] {log.Message}");
+        };
+        _engine.Unhandled += message =>
+        {
+            Debug.WriteLine($"[engine] {message}");
+            StartupLog.Note("engine unhandled", message);
+        };
     }
 
     private void SendSessionStart()
@@ -5934,6 +6294,12 @@ public sealed class AppState : INotifyPropertyChanged
             AttachStepToTask(current);
             RecordRunTrace(current);
             OnPropertyChanged(nameof(Steps));
+
+            var label = !string.IsNullOrWhiteSpace(current.Text) ? current.Text : current.Line;
+            if (!string.IsNullOrWhiteSpace(label))
+            {
+                NoteBrainProgress(label, string.Equals(current.Status, "failed", StringComparison.OrdinalIgnoreCase));
+            }
         });
     }
 
@@ -6122,6 +6488,18 @@ public sealed class AppState : INotifyPropertyChanged
             _memory.Record(title);
         }
 
+        if (_brainAwaitingReply && IsCurrentBrainTask(title))
+        {
+            if (state == "done")
+            {
+                CompleteBrainTask(_brainLastAnswer, failed: false);
+            }
+            else if (state == "stopped")
+            {
+                CompleteBrainTask(_brainLastAnswer, failed: false, status: "stopped");
+            }
+        }
+
         OnPropertyChanged(nameof(Tasks));
     }
 
@@ -6217,7 +6595,23 @@ public sealed class AppState : INotifyPropertyChanged
         switch (shape)
         {
             case "clear":
+                ExitGuideWalkthrough();
                 _overlay.ClearDrawings();
+                break;
+            case "step":
+            case "highlight":
+                if (Mode == InputMode.Guide
+                    && parameters.ValueKind == JsonValueKind.Object
+                    && parameters.TryGetProperty("x", out var gx)
+                    && parameters.TryGetProperty("y", out var gy)
+                    && parameters.TryGetProperty("w", out var gw)
+                    && parameters.TryGetProperty("h", out var gh))
+                {
+                    var instr = JsonString(parameters, "label") ?? JsonString(parameters, "text") ?? "Click here";
+                    var rect = new global::Windows.Graphics.RectInt32(gx.GetInt32(), gy.GetInt32(), gw.GetInt32(), gh.GetInt32());
+                    _pendingGuideSteps.Add(new GuideStep(instr, rect));
+                    StartGuideWalkthrough(_pendingGuideSteps.ToArray());
+                }
                 break;
             case "circle":
                 _overlay.DrawCircle(JsonNumber(parameters, "x"), JsonNumber(parameters, "y"), JsonNumber(parameters, "r", 12), color);
@@ -6299,6 +6693,13 @@ public sealed class AppState : INotifyPropertyChanged
         EndLive(notify: false);
         Label = reason == "error" ? BuddyState.Error : BuddyState.Paused;
         StopNote = StopReasonText(reason);
+        if (_brainAwaitingReply)
+        {
+            CompleteBrainTask(
+                _brainLastAnswer,
+                failed: reason == "error",
+                status: reason == "error" ? "failed" : "stopped");
+        }
         if (ShouldRecoverFrom(reason) && RecoverAfterBrainLoss())
         {
             RaiseNotice("VoxClick is restarting", "The brain stopped. VoxClick is restarting it; your tasks stay in the list.");
@@ -6372,7 +6773,9 @@ public sealed class AppState : INotifyPropertyChanged
         _pendingConfirms.Enqueue((
             id!,
             JsonString(data, "summary") ?? "VoxClick wants to do something.",
-            JsonNumber(data, "countdown_s")));
+            JsonNumber(data, "countdown_s"),
+            JsonString(data, "scope_key"),
+            JsonString(data, "scope_label")));
         ShowNextConfirm();
     }
 
@@ -6406,12 +6809,24 @@ public sealed class AppState : INotifyPropertyChanged
 
         var next = _pendingConfirms.Peek();
         _confirmShowing = true;
-        _currentConfirm = new ConfirmPrompt(next.Id, next.Summary, next.Countdown);
+        _currentConfirm = new ConfirmPrompt(next.Id, next.Summary, next.Countdown, next.ScopeKey, next.ScopeLabel);
         OnPropertyChanged(nameof(CurrentConfirm));
+        ShowEnginePill("Permission needed", next.Summary);
         ConfirmRequested?.Invoke(next.Id, next.Summary, next.Countdown);
     }
 
     private void RaiseNotice(string title, string message) => Notice?.Invoke(title, message);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+    private static bool IsAppForeground()
+    {
+        var fg = WindowLayout.ForegroundWindow();
+        if (fg == IntPtr.Zero) return false;
+        _ = GetWindowThreadProcessId(fg, out var pid);
+        return pid == (uint)Environment.ProcessId;
+    }
 
     private static string? JsonString(JsonElement element, string name)
         => element.ValueKind == JsonValueKind.Object
@@ -6507,11 +6922,16 @@ public sealed class AppState : INotifyPropertyChanged
         _startAtLogin = StartupRegistration.IsEnabled();
         UpdateDaily = _settingsManager.GetBool("updateDaily", false);
         VoiceLocal = _settingsManager.GetBool("voiceLocal", false);
+        LiteMode = _settingsManager.GetBool("liteMode", false);
+        LearnSkillsAuto = _settingsManager.GetBool("learnSkillsAuto", false);
+        _fallbackProviders = _settingsManager.Get("fallbackProviders", "");
+        _offlineProvider = _settingsManager.Get("offlineProvider", "");
         VoiceLanguage = _settingsManager.Get("voiceLanguage", "");
         VoiceOn = _settingsManager.GetBool("voiceOn", false);
         _handsFree = _settingsManager.GetBool("handsfree", false);
         _hotMic = _settingsManager.GetBool("hotMic", true);
         VoiceEngine = _settingsManager.Get("voiceEngine", "system");
+        LocalWhisperModel = _settingsManager.Get("localWhisperModel", "small");
         _plans = _settingsManager.GetBool("plans", true);
         var savedWakePhrases = WakeWordListener.ParsePhrases(_settingsManager.Get("wakePhrases", ""));
         _wakePhrases = savedWakePhrases.Length > 0 ? savedWakePhrases : WakeWordListener.DefaultPhrases;
@@ -6807,12 +7227,16 @@ public sealed class ConfirmPrompt
     public string Id { get; set; } = "";
     public string Summary { get; set; } = "";
     public double Countdown { get; set; }
+    public string? ScopeKey { get; set; }
+    public string? ScopeLabel { get; set; }
 
-    public ConfirmPrompt(string id, string summary, double countdown)
+    public ConfirmPrompt(string id, string summary, double countdown, string? scopeKey = null, string? scopeLabel = null)
     {
         Id = id;
         Summary = summary;
         Countdown = countdown;
+        ScopeKey = scopeKey;
+        ScopeLabel = scopeLabel;
     }
 }
 

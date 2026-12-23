@@ -13,8 +13,10 @@ from voxclick.dictation import (
     DictationError,
     DictationHistory,
     Vocabulary,
+    apply_spoken_repairs,
     apply_vocabulary,
     paste_text,
+    preserve_protected_tokens,
     vocabulary_prompt,
 )
 
@@ -135,3 +137,18 @@ def test_cli_vocabulary_and_dictate(tmp_path, monkeypatch, capsys):
     assert cli.main(["dictate", "--clear-history"]) == 0
     capsys.readouterr()
     assert cli.main(["dictate", "--last"]) != 0
+
+
+def test_apply_spoken_repairs():
+    assert apply_spoken_repairs("Meet me at 5, scratch that, 6 pm") == "6 pm"
+    assert apply_spoken_repairs("Hey team, meet me at 5, scratch that, 6 pm") == "Hey team, 6 pm"
+    assert apply_spoken_repairs("Send it to Bob, no, I mean Alice") == "Alice"
+    assert apply_spoken_repairs("Book for Tuesday; make that Wednesday") == "Wednesday"
+    assert apply_spoken_repairs("I actually like this") == "I actually like this"
+
+
+def test_preserve_protected_tokens():
+    src = "Email sam@example.com about https://voxclick.dev/docs and 42 items"
+    assert preserve_protected_tokens(src, "Email sam@example.com about https://voxclick.dev/docs and 42 items.") == "Email sam@example.com about https://voxclick.dev/docs and 42 items."
+    assert preserve_protected_tokens(src, "Email Sam about the docs and items.") == src
+    assert preserve_protected_tokens(src, "") == src

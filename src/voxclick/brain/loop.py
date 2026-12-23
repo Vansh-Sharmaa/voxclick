@@ -40,14 +40,14 @@ from ..commands import (
 from ..decide import base as dq
 from ..decide.base import Decider
 from ..open_links import SCHEME
-from ..providers.base import Message, Provider
+from ..providers.base import Message, Provider, ProviderError
 from ..redact import error_text
 from ..safety.gate import AX_FOCUS_FAILED, FOCUS_KEYS, MODIFIER_KEYS, SafetyGate, Verdict, leaves_field_at
 from ..safety.killswitch import KillSwitch
 from ..safety.targets import authorize_send, user_typed_targets
 from ..schedules import format_when
 from ..tasks import TaskStore
-from ..tasks.recovery import DONE, FAILED, SKIPPED, RunJournal
+from ..tasks.recovery import DONE, FAILED
 from ..tasks.scheduler import (
     TOOL_WORKERS,
     WORKERS,
@@ -63,6 +63,7 @@ from ..browser import BrowserSession
 from ..telemetry import Telemetry
 from ..types import Frame
 from ..platforms import resolve_platform
+from .fallback import is_transient_provider_error
 from .prompt import build_context, system_prompt
 from .steps import STEP_CONTEXT, app_for, short_text
 from .stream_guard import StreamGuard
@@ -82,6 +83,14 @@ RETURN_KEYCODES = frozenset({0x0D}) if sys.platform == "win32" else frozenset({3
 # The sink saw a stop after its last await before posting the line: the
 # line was never sent (server/dispatch.py WireSink.execute).
 STOPPED_BEFORE_SEND = "stopped_before_send"
+
+LITE_ALLOWED_VERBS = frozenset({"say", "done", "note", "task", "remind", "wait", "plan"})
+LITE_ALLOWED_WORKERS = frozenset({"research", "mail", "calendar", "reporter"})
+LITE_REFUSAL_MESSAGE = (
+    "Lite mode is on: screen capture, OCR, overlays, app control (click/type/press), "
+    "and file or shell commands are disabled. Chat, reminders, memory, web tools, and "
+    "dictation still work."
+)
 
 # Roles that keep keyboard focus once clicked or pressed (Return there
 # submits the field's form or does nothing; it presses no button).
@@ -174,6 +183,19 @@ class BrainConfig:
     # memory.MemoryStore used by the target allow-list: a send may only go to a
     # known contact or an address the user typed (safety.targets).
     memory: Any = None
+    # Lite mode for small local models: disables screen capture, OCR, overlays,
+    # app control, and file/shell actions while keeping chat, reminders,
+    # memory, web tools, and dictation working.
+    lite_mode: bool = False
+    # Optional callback(provider_name, model, input_tokens, output_tokens) per turn.
+    on_usage: Any = None
+    # Optional async callback(namespaced_name, arguments) for enabled MCP tools.
+    mcp_call: Any = None
+    # Ordered fallback Provider instances/specs and optional offline local Provider.
+    fallback_providers: list[Any] = field(default_factory=list)
+    offline_provider: Any = None
+    # Optional callback(from_name, to_name, detail, is_offline) on fallback.
+    on_fallback: Any = None
 
 
 # Shortcuts the system handles, not the app in front, per platform. Key names
@@ -409,6 +431,7 @@ class Brain:
         self.cursor = cursor
         self.ax_chain = ax_chain
         self.user_idle = user_idle
+        self._turn_lite = False
         self.confirmed: list[str] = []
         self.feedback: list[str] = []
         self.transcript: list[str] = []
@@ -585,7 +608,10 @@ class Brain:
     def refuses(self, cmd: Command) -> bool:
         """Guide mode never acts: True for every line it does not allow.
         Background mode: True for global shortcuts and the rest of their turn,
-        but never for the move back and release that let go of the mouse."""
+        but never for the move back and release that let go of the mouse.
+        Lite mode: True for anything outside LITE_ALLOWED_VERBS."""
+        if (self.cfg.lite_mode or self._turn_lite) and cmd.verb not in LITE_ALLOWED_VERBS:
+            return True
         if (
             self.cfg.background
             and not self._releasing
@@ -606,6 +632,13 @@ class Brain:
             assessment.cancel()
         timing.dispatched_t = self.clock.now()
         timing.extra["verdict"] = "deny"
+        if (self.cfg.lite_mode or self._turn_lite) and cmd.verb not in LITE_ALLOWED_VERBS:
+            self.confirmed.append(f"{cmd.as_written} (refused: lite mode)")
+            self.feedback.append(f"{cmd.as_written} refused: {LITE_REFUSAL_MESSAGE}")
+            self.print(f"  REFUSED {cmd.raw}: lite mode")
+            self._log("lite_refused", line=cmd.raw)
+            self._finish_timing(timing)
+            return
         if not self.cfg.guide:
             # Background: never a `done` from a turn whose plan could not run.
             if self._refused_turn:
@@ -1446,38 +1479,51 @@ class Brain:
     # ------------------------------------------------------------------- turn
     async def _turn(self, turn: int) -> tuple[int, bool]:
         """Run one planner turn. Returns (#commands, stopped_early)."""
-        frames = self.ring.latest(self.cfg.frames_per_turn)
-        frame = frames[-1]
-        self.draw_budget.new_turn()
-        # The element table read for this frame (the client sends it just
-        # after the frame); none when the client sends no tables or its newest
-        # one is for another frame size.
-        self.table = await self.elements.wait_for(frame.seq, frame.width, frame.height) if self.elements else None
-        # A new turn: lines that move focus have run, and client_focus() reads
-        # their time against the client's reports instead.
-        self._client_stale = False
-        self._planned_held = set(self.gate.held)
-        table = self.table
-        request_t = self.clock.now()
-        obs_t = max(frame.t, frame.meta.get("verified_t", frame.t))
-        # feedback clock: this request includes the frames that showed earlier effects
-        for t in self.timings:
-            if (
-                t.app_response_t is not None
-                and t.feedback_t is None
-                and t.extra.get("app_frame_seq", 1 << 30) <= frame.seq
-            ):
-                t.feedback_t = request_t
-        if self.extra_images:
-            # The number of full screenshots is only known on this turn.
-            zooms = ". ".join(
-                f"Image {i} shows {crop.label}" for i, crop in enumerate(self.extra_images, len(frames) + 1)
-            )
-            self.feedback.append(
-                f"Use image {len(frames)} for screen coordinates. "
-                f"Zooms from the previous turn use pixel bounds (left, top, right, bottom). {zooms}."
-            )
-        cursor_px = self._cursor_px(frame)
+        if self.cfg.lite_mode:
+            frame = self.ring.newest() or Frame(jpeg=b"", width=1280, height=720, t=self.clock.now())
+            frames = ()
+            self.draw_budget.new_turn()
+            self.table = None
+            self._client_stale = False
+            self._planned_held = set(self.gate.held)
+            table = None
+            request_t = self.clock.now()
+            obs_t = frame.t
+            cursor_px = None
+            self.extra_images = []
+        else:
+            frames = self.ring.latest(self.cfg.frames_per_turn)
+            frame = frames[-1]
+            self.draw_budget.new_turn()
+            # The element table read for this frame (the client sends it just
+            # after the frame); none when the client sends no tables or its newest
+            # one is for another frame size.
+            self.table = await self.elements.wait_for(frame.seq, frame.width, frame.height) if self.elements else None
+            # A new turn: lines that move focus have run, and client_focus() reads
+            # their time against the client's reports instead.
+            self._client_stale = False
+            self._planned_held = set(self.gate.held)
+            table = self.table
+            request_t = self.clock.now()
+            obs_t = max(frame.t, frame.meta.get("verified_t", frame.t))
+            # feedback clock: this request includes the frames that showed earlier effects
+            for t in self.timings:
+                if (
+                    t.app_response_t is not None
+                    and t.feedback_t is None
+                    and t.extra.get("app_frame_seq", 1 << 30) <= frame.seq
+                ):
+                    t.feedback_t = request_t
+            if self.extra_images:
+                # The number of full screenshots is only known on this turn.
+                zooms = ". ".join(
+                    f"Image {i} shows {crop.label}" for i, crop in enumerate(self.extra_images, len(frames) + 1)
+                )
+                self.feedback.append(
+                    f"Use image {len(frames)} for screen coordinates. "
+                    f"Zooms from the previous turn use pixel bounds (left, top, right, bottom). {zooms}."
+                )
+            cursor_px = self._cursor_px(frame)
         a = self.tasks.get(self.note_task_id) if self.note_task_id is not None else self.tasks.active()
         parts = dict(
             task=self.task,
@@ -1498,7 +1544,8 @@ class Brain:
             elements=table.lines(self.space) if table else None,
             elements_truncated=bool(table and table.truncated),
             guide=self.cfg.guide,
-            app_notes=self.app_notes.for_app(self.notes_app()) if self.app_notes else None,
+            app_notes=self.app_notes.for_app(self.notes_app()) if (self.app_notes and not self.cfg.lite_mode) else None,
+            lite_mode=self.cfg.lite_mode,
         )
         context = build_context(**parts)
         # Private hints (the user's memory) and per-app notes reach the model but never the run log.
@@ -1506,21 +1553,22 @@ class Brain:
             **{**parts, "hints": [h for h in self.hints if h not in self.private_hints], "app_notes": None}
         )
         self.feedback = []
-        images = list(frames) + self.extra_images
+        images = [] if self.cfg.lite_mode else (list(frames) + self.extra_images)
         self.extra_images = []
         prompt = system_prompt(
             self.space,
-            pointer=self.pointer is not None and not self.cfg.guide,
-            elements=bool(table),
+            pointer=self.pointer is not None and not self.cfg.guide and not self.cfg.lite_mode,
+            elements=bool(table) and not self.cfg.lite_mode,
             guide=self.cfg.guide,
             platform=self.cfg.platform,
             language=self.cfg.language,
             app_client=self.cfg.app_client,
-            draw=self.cfg.draw,
-            draw_visible=self.cfg.draw_visible,
+            draw=self.cfg.draw and not self.cfg.lite_mode,
+            draw_visible=self.cfg.draw_visible and not self.cfg.lite_mode,
             voice_profile=self.cfg.voice_profile,
             plans=self.cfg.plans,
             reminders=self.cfg.schedules is not None,
+            lite_mode=self.cfg.lite_mode,
         )
         messages = [Message("system", prompt), Message("user", context)]
         self.print(
@@ -1537,145 +1585,219 @@ class Brain:
             elements=len(table) if table else 0,
         )
 
-        parser = LineParser(width=frame.width, height=frame.height, space=self.space, elements=table if table else None)
-        queue: asyncio.Queue = asyncio.Queue()
-        n_cmds = 0
-        watchers: list[asyncio.Task] = []
-
-        async def dispatcher() -> None:
-            while True:
-                item = await queue.get()
-                if item is None:
-                    return
-                cmd, timing, assessment, plan = item
-                if self._hold is not None:
-                    await self._hold.wait()  # an overlapped step_done may still end the task
-                await self._dispatch(cmd, timing, frame, assessment, plan)
-                if self.killswitch.stopped or timing.extra.get("skipped"):
-                    continue  # the lines left in the queue are skipped as interrupted
-                if cmd.verb in MUTATING and timing.extra.get("verdict") != "deny":
-                    self._turn_mutated = True
-                if not self.cfg.dry_run and cmd.verb in MUTATING:
-                    w = asyncio.create_task(self._watch_app_response(timing))
-                    watchers.append(w)
-                    self._watchers.append(w)
-
-        assessments = []
-        disp_task = asyncio.create_task(dispatcher())
-        replan_task = None
         replan = self.cfg.replan_check if self.cfg.replan_check is not None else not self.cfg.dry_run
-        if replan and not self.cfg.guide:
-            replan_task = asyncio.create_task(self._replan_watch(request_t))
-        stream = self.provider.stream(messages, images=images, max_tokens=self.cfg.max_tokens)
-        line_start: float | None = None
+        attempts: list[tuple[Provider, bool]] = [(self.provider, False)]
+        for fb in self.cfg.fallback_providers:
+            attempts.append((fb, False))
+        if self.cfg.offline_provider is not None:
+            attempts.append((self.cfg.offline_provider, True))
+
+        attempted_names: list[str] = []
+        active_provider = self.provider
+        n_cmds = 0
         stopped = False
         text_parts: list[str] = []
-
-        done_queued = False
-
-        def handle(parsed: list, now: float, ls: float | None) -> None:
-            nonlocal n_cmds, done_queued
-            pt = getattr(self.provider, "timing", None)
-            headers_t = _mono_to_session(self.clock, getattr(pt, "headers_at", None))
-            for p in parsed:
-                if done_queued:
-                    # `done` ends the turn: lines the model wrote after it never run.
-                    self.print(f"ignored after done: {p.raw}")
-                    self._log("after_done", turn=turn, raw=p.raw)
-                    continue
-                if isinstance(p, Rejected):
-                    self.print(f"rejected: {p.raw!r} ({p.reason})")
-                    self.feedback.append(f"rejected {p.raw!r}: {p.reason}")
-                    self._log("rejected", raw=p.raw, reason=p.reason)
-                    continue
-                n_cmds += 1
-                t = ActionTiming(
-                    turn=turn,
-                    index=n_cmds,
-                    command=p.raw,
-                    frame_t=obs_t,
-                    request_t=request_t,
-                    headers_t=headers_t,
-                    line_start_t=ls if ls is not None else now,
-                    line_done_t=now,
-                )
-                self.print(f"cmd {turn}.{n_cmds}  {p.raw}")
-                context = f"Task: {self.task}\nRecent: {'; '.join(self.confirmed[-4:])}"
-                plan = self._plan(p)
-                assessment = asyncio.create_task(self.gate.assess(p, frame, context, **plan))
-                assessments.append(assessment)
-                queue.put_nowait((p, t, assessment, plan))
-                if p.verb == "done":
-                    done_queued = True
-
+        parser = LineParser(width=frame.width, height=frame.height, space=self.space, elements=table if table else None)
         guard = StreamGuard()
-        try:
-            async for raw_chunk in stream:
-                now = self.clock.now()
-                if self.killswitch.stopped or self.interrupted.is_set():
-                    stopped = True
-                    break
-                # Each part of the reply once, in order: a repeated or
-                # reordered chunk, or a retried reply, never runs a line twice.
-                chunk = guard.feed(raw_chunk)
-                if guard.diverged is not None:
-                    self.print(f"reply not trusted: {guard.diverged}; stopping this turn")
-                    self._log("stream_diverged", turn=turn, why=guard.diverged)
-                    self.feedback.append(
-                        "Your reply started over with different lines after some had already run. "
-                        "Look at the new screenshot and plan from there."
-                    )
-                    stopped = True
-                    break
-                if not chunk:
-                    continue
-                text_parts.append(chunk)
-                if line_start is None and chunk.strip():
-                    line_start = now
-                if "\n" in chunk:
-                    parsed = parser.feed(chunk)
-                    handle(parsed, now, line_start)
-                    line_start = now if parser.buffer.strip() else None
-                else:
-                    parser.feed(chunk)
+
+        for attempt_idx, (cand_provider, is_offline_lite) in enumerate(attempts):
+            active_provider = cand_provider
+            attempted_names.append(getattr(active_provider, "name", str(active_provider)))
+            self._turn_lite = bool(self.cfg.lite_mode or is_offline_lite)
+            if is_offline_lite and not self.cfg.lite_mode:
+                lite_context = build_context(**{**parts, "lite_mode": True})
+                lite_prompt = system_prompt(
+                    self.space,
+                    pointer=False,
+                    elements=False,
+                    guide=self.cfg.guide,
+                    platform=self.cfg.platform,
+                    language=self.cfg.language,
+                    app_client=self.cfg.app_client,
+                    draw=False,
+                    draw_visible=False,
+                    voice_profile=self.cfg.voice_profile,
+                    plans=self.cfg.plans,
+                    reminders=self.cfg.schedules is not None,
+                    lite_mode=True,
+                )
+                attempt_messages = [Message("system", lite_prompt), Message("user", lite_context)]
+                attempt_images: list[Frame] = []
+                attempt_table = None
             else:
-                if guard.missing:
-                    # A gap that was never filled: the lines after it never run.
-                    self.print(f"reply incomplete: {guard.missing} chunk(s) arrived after a gap that never filled")
-                    self._log("stream_gap", turn=turn, waiting=guard.missing)
-                    self.feedback.append("Part of your reply was lost in transit; the lines after it did not run.")
+                attempt_messages = messages
+                attempt_images = images
+                attempt_table = table
+
+            parser = LineParser(
+                width=frame.width,
+                height=frame.height,
+                space=self.space,
+                elements=attempt_table if attempt_table else None,
+            )
+            queue = asyncio.Queue()
+            n_cmds = 0
+            watchers = []
+            assessments = []
+
+            async def dispatcher(queue=queue, watchers=watchers) -> None:
+                while True:
+                    item = await queue.get()
+                    if item is None:
+                        return
+                    cmd, timing, assessment, plan = item
+                    if self._hold is not None:
+                        await self._hold.wait()
+                    await self._dispatch(cmd, timing, frame, assessment, plan)
+                    if self.killswitch.stopped or timing.extra.get("skipped"):
+                        continue
+                    if cmd.verb in MUTATING and timing.extra.get("verdict") != "deny":
+                        self._turn_mutated = True
+                    if not self.cfg.dry_run and cmd.verb in MUTATING:
+                        w = asyncio.create_task(self._watch_app_response(timing))
+                        watchers.append(w)
+                        self._watchers.append(w)
+
+            disp_task = asyncio.create_task(dispatcher())
+            replan_task = None
+            if replan and not self.cfg.guide and not self._turn_lite:
+                replan_task = asyncio.create_task(self._replan_watch(request_t))
+            stream = active_provider.stream(attempt_messages, images=attempt_images, max_tokens=self.cfg.max_tokens)
+            line_start = None
+            stopped = False
+            text_parts = []
+            done_queued = False
+
+            def handle(parsed: list, now: float, ls: float | None, active_provider=active_provider, assessments=assessments, queue=queue) -> None:
+                nonlocal n_cmds, done_queued
+                pt = getattr(active_provider, "timing", None)
+                headers_t = _mono_to_session(self.clock, getattr(pt, "headers_at", None))
+                for p in parsed:
+                    if done_queued:
+                        self.print(f"ignored after done: {p.raw}")
+                        self._log("after_done", turn=turn, raw=p.raw)
+                        continue
+                    if isinstance(p, Rejected):
+                        self.print(f"rejected: {p.raw!r} ({p.reason})")
+                        self.feedback.append(f"rejected {p.raw!r}: {p.reason}")
+                        self._log("rejected", raw=p.raw, reason=p.reason)
+                        continue
+                    n_cmds += 1
+                    t = ActionTiming(
+                        turn=turn,
+                        index=n_cmds,
+                        command=p.raw,
+                        frame_t=obs_t,
+                        request_t=request_t,
+                        headers_t=headers_t,
+                        line_start_t=ls if ls is not None else now,
+                        line_done_t=now,
+                    )
+                    self.print(f"cmd {turn}.{n_cmds}  {p.raw}")
+                    context_s = f"Task: {self.task}\nRecent: {'; '.join(self.confirmed[-4:])}"
+                    plan = self._plan(p)
+                    assessment = asyncio.create_task(self.gate.assess(p, frame, context_s, **plan))
+                    assessments.append(assessment)
+                    queue.put_nowait((p, t, assessment, plan))
+                    if p.verb == "done":
+                        done_queued = True
+
+            guard = StreamGuard()
+            try:
+                async for raw_chunk in stream:
+                    now = self.clock.now()
+                    if self.killswitch.stopped or self.interrupted.is_set():
+                        stopped = True
+                        break
+                    chunk = guard.feed(raw_chunk)
+                    if guard.diverged is not None:
+                        self.print(f"reply not trusted: {guard.diverged}; stopping this turn")
+                        self._log("stream_diverged", turn=turn, why=guard.diverged)
+                        self.feedback.append(
+                            "Your reply started over with different lines after some had already run. "
+                            "Look at the new screenshot and plan from there."
+                        )
+                        stopped = True
+                        break
+                    if not chunk:
+                        continue
+                    text_parts.append(chunk)
+                    if line_start is None and chunk.strip():
+                        line_start = now
+                    if "\n" in chunk:
+                        parsed = parser.feed(chunk)
+                        handle(parsed, now, line_start)
+                        line_start = now if parser.buffer.strip() else None
+                    else:
+                        parser.feed(chunk)
                 else:
-                    handle(parser.flush(), self.clock.now(), line_start)
-            queue.put_nowait(None)
-            await disp_task
-        except (asyncio.CancelledError, Exception) as exc:
-            if isinstance(exc, Exception):
-                # The dispatcher re-raises its own failures here too; only the
-                # stream's are the model's.
-                failed = disp_task.done() and not disp_task.cancelled() and disp_task.exception() is exc
-                self._model_failed = not failed
-                detail = error_text(exc, limit=500)
-                self.print(f"provider error: {detail[:300]}")
-                self._log("provider_error", error=detail)
-            children = [disp_task, *assessments, *watchers]
-            for child in children:
-                child.cancel()
-            await asyncio.gather(*children, return_exceptions=True)
-            stopped = True  # close the model stream below
-            raise
-        finally:
-            if replan_task:
-                replan_task.cancel()
-            aclose = getattr(stream, "aclose", None)
-            if stopped and aclose:
-                try:
-                    await aclose()
-                except Exception:
-                    pass
-        pt = getattr(self.provider, "timing", None)
+                    if guard.missing:
+                        self.print(f"reply incomplete: {guard.missing} chunk(s) arrived after a gap that never filled")
+                        self._log("stream_gap", turn=turn, waiting=guard.missing)
+                        self.feedback.append("Part of your reply was lost in transit; the lines after it did not run.")
+                    else:
+                        handle(parser.flush(), self.clock.now(), line_start)
+                queue.put_nowait(None)
+                await disp_task
+                break
+            except (asyncio.CancelledError, Exception) as exc:
+                children = [disp_task, *assessments, *watchers]
+                for child in children:
+                    child.cancel()
+                await asyncio.gather(*children, return_exceptions=True)
+                stopped = True
+                if isinstance(exc, Exception):
+                    failed_disp = disp_task.done() and not disp_task.cancelled() and disp_task.exception() is exc
+                    detail = error_text(exc, limit=500)
+                    can_fallback = (
+                        not failed_disp
+                        and n_cmds == 0
+                        and attempt_idx < len(attempts) - 1
+                        and is_transient_provider_error(exc)
+                    )
+                    if can_fallback:
+                        next_provider, next_offline = attempts[attempt_idx + 1]
+                        next_name = getattr(next_provider, "name", str(next_provider))
+                        self.print(f"provider {active_provider.name} failed ({detail[:160]}); trying {next_name}")
+                        self._log("provider_fallback", from_provider=active_provider.name, to_provider=next_name, error=detail)
+                        if self.cfg.on_fallback is not None:
+                            try:
+                                res = self.cfg.on_fallback(active_provider.name, next_name, detail, next_offline)
+                                if asyncio.iscoroutine(res):
+                                    await res
+                            except Exception:
+                                pass
+                        continue
+                    self._model_failed = not failed_disp
+                    self.print(f"provider error: {detail[:300]}")
+                    self._log("provider_error", error=detail)
+                    if len(attempts) > 1 and n_cmds == 0 and is_transient_provider_error(exc):
+                        raise ProviderError(
+                            f"All providers failed ({', '.join(attempted_names)}): {detail[:240]}"
+                        ) from exc
+                raise
+            finally:
+                self._turn_lite = False
+                if replan_task:
+                    replan_task.cancel()
+                aclose = getattr(stream, "aclose", None)
+                if stopped and aclose:
+                    try:
+                        await aclose()
+                    except Exception:
+                        pass
+
+        pt = getattr(active_provider, "timing", None)
         ttft = None
         if pt is not None and pt.first_token_at is not None:
             ttft = (pt.first_token_at - pt.request_start) * 1000
+        in_tok = getattr(pt, "input_tokens", None)
+        out_tok = getattr(pt, "output_tokens", None)
+        if self.cfg.on_usage is not None and (in_tok is not None or out_tok is not None):
+            try:
+                self.cfg.on_usage(active_provider.name, getattr(active_provider, "model", ""), in_tok, out_tok)
+            except Exception:
+                pass
         self._log(
             "turn_done",
             turn=turn,
@@ -1683,8 +1805,8 @@ class Brain:
             text="".join(text_parts),
             prose=parser.prose[-5:],
             ttft_ms=ttft,
-            input_tokens=getattr(pt, "input_tokens", None),
-            output_tokens=getattr(pt, "output_tokens", None),
+            input_tokens=in_tok,
+            output_tokens=out_tok,
             repeated_chunks=guard.repeats,
             reordered_chunks=guard.reordered,
             restarts=guard.restarts,
@@ -2056,9 +2178,43 @@ class Brain:
     async def _tool_step(self, step: Step, context: AgentContext) -> str:
         """Run a research/mail/calendar/browser worker."""
         belt = self.cfg.toolbelt
+        if self.cfg.lite_mode or self._turn_lite:
+            if step.worker == "browser" or (step.worker and step.worker not in LITE_ALLOWED_WORKERS):
+                raise PlanError(f"step {step.id}: {LITE_REFUSAL_MESSAGE}")
         if step.worker == "browser":
             text = context.render(step.instruction, step) if step.instruction else context.render(step.line, step) if step.line else ""
             return await self._browser_step(step, context, text.strip())
+        if step.worker == "mcp":
+            if self.cfg.mcp_call is None:
+                raise PlanError(f"step {step.id}: MCP connections are not available in this session")
+            raw = (
+                context.render(step.instruction, step)
+                if step.instruction
+                else context.render(step.line, step)
+                if step.line
+                else ""
+            ).strip()
+            parts = raw.split(None, 1)
+            if not parts:
+                raise PlanError(f"step {step.id}: an mcp step needs mcp.<server>.<tool> [json_args]")
+            tool_name = parts[0].strip()
+            tool_args: dict[str, Any] = {}
+            if len(parts) > 1 and parts[1].strip():
+                import json
+
+                try:
+                    parsed_args = json.loads(parts[1].strip())
+                    if not isinstance(parsed_args, dict):
+                        raise PlanError(f"step {step.id}: MCP tool arguments must be a JSON object")
+                    tool_args = parsed_args
+                except json.JSONDecodeError as exc:
+                    raise PlanError(f"step {step.id}: invalid MCP JSON arguments: {exc}") from exc
+            if self.cfg.dry_run:
+                return f"[dry-run] skipped MCP tool {tool_name}"
+            try:
+                return await self.cfg.mcp_call(tool_name, tool_args)
+            except (ToolUnavailable, PermissionError) as exc:
+                raise PlanError(f"step {step.id}: {exc}") from exc
         if not isinstance(belt, ToolBelt):
             raise PlanError(f"step {step.id}: tools are not available in this session")
         text = context.render(step.instruction, step) if step.instruction else context.render(step.line, step) if step.line else ""
@@ -2249,6 +2405,8 @@ class Brain:
             if not isinstance(sub, Command):
                 reason = sub.reason if isinstance(sub, Rejected) else "invalid line"
                 raise PlanError(f"step {step.id}: {reason}")
+            if (self.cfg.lite_mode or self._turn_lite) and sub.verb not in LITE_ALLOWED_VERBS:
+                raise PlanError(f"step {step.id}: {LITE_REFUSAL_MESSAGE}")
             if sub.verb == "plan":
                 raise PlanError(f"step {step.id}: nested plans are not allowed")
             if journal is not None and step.id not in journalled:
@@ -2326,10 +2484,13 @@ class Brain:
         failed line stops the run, like a refused line in a planner turn."""
         self.task = title
         self._run_started = self.clock.now()
-        first = await self.ring.wait_first(timeout=5.0)
-        if first is None:
-            return RunResult("error", error="no frames captured (Screen Recording permission?)")
-        frame = self.ring.newest() or first
+        if self.cfg.lite_mode:
+            frame = self.ring.newest() or Frame(jpeg=b"", width=1280, height=720, t=self.clock.now())
+        else:
+            first = await self.ring.wait_first(timeout=5.0)
+            if first is None:
+                return RunResult("error", error="no frames captured (Screen Recording permission?)")
+            frame = self.ring.newest() or first
         result = RunResult("done")
         # Conditions asserted by `expect` since the last input; each is
         # re-verified on the newest table immediately before that input.
@@ -2477,11 +2638,12 @@ class Brain:
             else:
                 # Another CLI job may have taken and released the active slot.
                 self.tasks.activate(self.note_task_id)
-        first = await self.ring.wait_first(timeout=5.0)
-        if first is None:
-            return RunResult("error", error="no frames captured (Screen Recording permission?)")
-        utterance = self.transcript[-1] if self.transcript else task
-        await self.ground_target(utterance, self.ring.newest() or first)
+        if not self.cfg.lite_mode:
+            first = await self.ring.wait_first(timeout=5.0)
+            if first is None:
+                return RunResult("error", error="no frames captured (Screen Recording permission?)")
+            utterance = self.transcript[-1] if self.transcript else task
+            await self.ground_target(utterance, self.ring.newest() or first)
         result = RunResult("max_turns")
         turn = 0
         while turn < self.cfg.max_turns:

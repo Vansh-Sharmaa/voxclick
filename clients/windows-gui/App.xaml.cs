@@ -71,6 +71,7 @@ public sealed partial class App : Application
     {
         if (_windows.TryGetValue(name, out var window))
         {
+            try { window.ShowWindow(); } catch { }
             window.Activate();
         }
     }

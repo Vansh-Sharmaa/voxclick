@@ -29,6 +29,7 @@ public sealed class ActionConfirmWindow : Window
     private CancellationTokenRegistration _registration;
     private int _remaining = CountdownSeconds;
     private bool _answered;
+    private static ActionConfirmWindow? _active;
 
     private ActionConfirmWindow(string summary, string? heading = null)
     {
@@ -110,6 +111,7 @@ public sealed class ActionConfirmWindow : Window
 
         Closed += (_, _) =>
         {
+            if (ReferenceEquals(_active, this)) _active = null;
             _timer?.Stop();
             _registration.Dispose();
             if (!_answered)
@@ -131,6 +133,25 @@ public sealed class ActionConfirmWindow : Window
         }
 
         StartCountdown();
+        _active = this;
+    }
+
+    /// <summary>True while a Confirm/Cancel dialog is open and unanswered.</summary>
+    public static bool HasPending => _active != null && !_active._answered;
+
+    /// <summary>
+    /// Answers the open Confirm/Cancel dialog from typed or spoken words.
+    /// Returns false when no dialog is open or the words are not a short yes/no.
+    /// </summary>
+    public static bool TryAnswerPending(string text, out bool accepted)
+    {
+        accepted = false;
+        var active = _active;
+        if (active == null || active._answered) return false;
+        if (!ConfirmPhrase.TryParse(text, out var accept)) return false;
+        active.Answer(accept);
+        accepted = accept;
+        return true;
     }
 
     /// <summary>
@@ -219,6 +240,7 @@ public sealed class ActionConfirmWindow : Window
         }
 
         _answered = true;
+        if (ReferenceEquals(_active, this)) _active = null;
         _timer?.Stop();
         _result.TrySetResult(accept);
         try { Close(); } catch { }
