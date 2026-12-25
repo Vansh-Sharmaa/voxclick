@@ -42,3 +42,30 @@ def is_transient_provider_error(exc: BaseException) -> bool:
     if _AUTH_RE.search(msg) or _BAD_REQUEST_RE.search(msg):
         return False
     return bool(_TRANSIENT_RE.search(msg))
+
+
+_RATE_LIMIT_RE = re.compile(r"\b(?:429|rate[\s_-]?limit|too\s+many\s+requests)\b", re.I)
+_SERVER_RE = re.compile(r"\b(?:500|502|503|504|529|overloaded|unavailable|bad\s+gateway)\b", re.I)
+_TIMEOUT_RE = re.compile(r"\b(?:timeout|timed\s+out|gateway\s+timeout)\b", re.I)
+
+
+def provider_cooldown_seconds(exc: BaseException) -> float:
+    """How long to skip a provider after a transient failure.
+
+    Mirrors the GUI failover windows so a rate-limited provider is not retried
+    on every turn before falling back.
+    """
+    msg = str(exc or "")
+    if _RATE_LIMIT_RE.search(msg):
+        return 20.0
+    if _SERVER_RE.search(msg):
+        return 5.0
+    if _TIMEOUT_RE.search(msg):
+        return 5.0
+    if isinstance(exc, ConnectionError) or re.search(
+        r"\b(?:connection|connect[\s_-]?error|dns|name\s+resolution|reset\s+by\s+peer|broken\s+pipe|eof)\b",
+        msg,
+        re.I,
+    ):
+        return 3.0
+    return 5.0

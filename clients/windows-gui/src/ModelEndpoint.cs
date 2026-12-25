@@ -114,12 +114,13 @@ public static class ModelEndpoints
         string? configuredBaseUrl,
         string? settingsApiKey,
         Func<string, string?> secretFor,
-        Func<string, string?> env)
+        Func<string, string?> env,
+        bool ignoreEnvOverrides = false)
     {
         secretFor ??= _ => null;
         env ??= name => Environment.GetEnvironmentVariable(name);
 
-        var envProvider = env("VOXCLICK_PROVIDER");
+        var envProvider = ignoreEnvOverrides ? null : env("VOXCLICK_PROVIDER");
         var effectiveProvider = !string.IsNullOrWhiteSpace(envProvider) ? envProvider : providerName;
         var info = BrainLaunch.ProviderForName(effectiveProvider ?? "");
         var vendor = info?.Vendor
@@ -128,6 +129,7 @@ public static class ModelEndpoints
 
         string EnvOr(params string[] names)
         {
+            if (ignoreEnvOverrides) return "";
             foreach (var n in names)
             {
                 var v = env(n);
@@ -158,7 +160,7 @@ public static class ModelEndpoints
             apiKey = settingsApiKey.Trim();
         }
         // Brain-convention env key for this vendor (e.g. OPENAI_COMPATIBLE_API_KEY).
-        if (string.IsNullOrWhiteSpace(apiKey) && account != null)
+        if (!ignoreEnvOverrides && string.IsNullOrWhiteSpace(apiKey) && account != null)
         {
             var fromEnv = env(account);
             if (!string.IsNullOrWhiteSpace(fromEnv)) apiKey = fromEnv.Trim();
@@ -199,6 +201,13 @@ public static class ModelEndpoints
         return new ModelEndpoint(
             protocol, vendor, baseUrl, apiKey.Trim(), model.Trim(),
             requiresKey, string.IsNullOrWhiteSpace(info?.Name) ? vendor : info!.Name);
+    }
+
+    /// <summary>Same provider/URL/key, with an explicit model override.</summary>
+    public static ModelEndpoint WithModel(ModelEndpoint endpoint, string? model)
+    {
+        var trimmed = (model ?? "").Trim();
+        return string.IsNullOrEmpty(trimmed) ? endpoint : endpoint with { Model = trimmed };
     }
 
     /// <summary>

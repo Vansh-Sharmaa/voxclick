@@ -64,7 +64,7 @@ from ..browser import BrowserSession
 from ..telemetry import Telemetry
 from ..types import Frame
 from ..platforms import resolve_platform
-from .fallback import is_transient_provider_error
+from .fallback import is_transient_provider_error, provider_cooldown_seconds
 from .prompt import build_context, system_prompt
 from .realtime import (
     ActionPolicy,
@@ -501,6 +501,7 @@ class Brain:
         self._hold: asyncio.Event | None = None  # set = the next turn's commands may run
         self._turn_mutated = False
         self._model_failed = False  # the last turn ended because the model call failed
+        self._provider_cooldown: dict[str, float] = {}  # provider key -> monotonic expiry
         self.last_point = None  # PointResult of the last `point` line
         self._inspected = False  # guide: this turn asked to inspect, so another turn follows
         self._showed = False  # guide: this turn had a line that was not refused
@@ -529,6 +530,10 @@ class Brain:
         self._repeat_blocked: list[str] = []  # display lines for the stuck result
 
     # ------------------------------------------------------------------ utils
+    @staticmethod
+    def _provider_key(provider: Any) -> str:
+        return f"{getattr(provider, 'name', str(provider))}|{getattr(provider, 'model', '')}"
+
     def _log(self, type_: str, **fields) -> None:
         if self.telemetry:
             self.telemetry.event(type_, **fields)
@@ -1674,11 +1679,31 @@ class Brain:
         )
 
         replan = self.cfg.replan_check if self.cfg.replan_check is not None else not self.cfg.dry_run
-        attempts: list[tuple[Provider, bool]] = [(self.provider, False)]
+        base_attempts: list[tuple[Provider, bool]] = [(self.provider, False)]
         for fb in self.cfg.fallback_providers:
-            attempts.append((fb, False))
+            base_attempts.append((fb, False))
         if self.cfg.offline_provider is not None:
-            attempts.append((self.cfg.offline_provider, True))
+            base_attempts.append((self.cfg.offline_provider, True))
+        now_t = self.clock.now()
+        if self._provider_cooldown:
+            self._provider_cooldown = {
+                key: until for key, until in self._provider_cooldown.items() if until > now_t
+            }
+        cooling_keys = set(self._provider_cooldown)
+        attempts = [
+            pair
+            for pair in base_attempts
+            if self._provider_key(pair[0]) not in cooling_keys
+        ]
+        if not attempts:
+            attempts = base_attempts
+        elif cooling_keys:
+            skipped = [
+                getattr(pair[0], "name", str(pair[0]))
+                for pair in base_attempts
+                if self._provider_key(pair[0]) in cooling_keys
+            ]
+            self._log("provider_cooldown_skip", providers=skipped)
 
         attempted_names: list[str] = []
         active_provider = self.provider
@@ -1872,11 +1897,15 @@ class Brain:
                 if isinstance(exc, Exception):
                     failed_disp = disp_task.done() and not disp_task.cancelled() and disp_task.exception() is exc
                     detail = error_text(exc, limit=500)
+                    transient = is_transient_provider_error(exc)
+                    if not failed_disp and transient:
+                        until = self.clock.now() + provider_cooldown_seconds(exc)
+                        self._provider_cooldown[self._provider_key(active_provider)] = until
                     can_fallback = (
                         not failed_disp
                         and n_cmds == 0
                         and attempt_idx < len(attempts) - 1
-                        and is_transient_provider_error(exc)
+                        and transient
                     )
                     if can_fallback:
                         next_provider, next_offline = attempts[attempt_idx + 1]
@@ -1894,7 +1923,7 @@ class Brain:
                     self._model_failed = not failed_disp
                     self.print(f"provider error: {detail[:300]}")
                     self._log("provider_error", error=detail)
-                    if len(attempts) > 1 and n_cmds == 0 and is_transient_provider_error(exc):
+                    if len(attempts) > 1 and n_cmds == 0 and transient:
                         raise ProviderError(
                             f"All providers failed ({', '.join(attempted_names)}): {detail[:240]}"
                         ) from exc
@@ -1910,6 +1939,7 @@ class Brain:
                     except Exception as exc:
                         self._log("stream_aclose_error", error=str(exc)[:120])
 
+        self._provider_cooldown.pop(self._provider_key(active_provider), None)
         pt = getattr(active_provider, "timing", None)
         ttft = None
         if pt is not None and pt.first_token_at is not None:

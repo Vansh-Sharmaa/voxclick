@@ -149,6 +149,61 @@ def test_transient_error_falls_back_and_attributes_usage(monkeypatch):
     asyncio.run(run())
 
 
+def test_transient_failure_cools_down_provider_for_following_turns(monkeypatch):
+    as_brain_host(monkeypatch, "windows")
+
+    async def run():
+        ring = FrameRing()
+        ring.push(Frame(jpeg=b"img", width=800, height=600, t=0.0, seq=1))
+        primary = _FailingProvider("openai:gpt-4.1-mini", ProviderError("HTTP 429 rate limit exceeded"))
+        secondary = _OkProvider("anthropic:claude-sonnet-4-5", ['say "from fallback"', 'done "ok"'])
+
+        def make_brain() -> Brain:
+            return Brain(
+                provider=primary,
+                decider=None,
+                ring=ring,
+                gate=SafetyGate(platform="windows"),
+                executor=_Exec(),
+                killswitch=KillSwitch(),
+                clock=SessionClock(),
+                config=BrainConfig(
+                    max_turns=1,
+                    dry_run=False,
+                    verify_done=False,
+                    platform="windows",
+                    fallback_providers=[secondary],
+                ),
+            )
+
+        first = make_brain()
+        res = await first.run("say hi")
+        assert res.status == "done", res.error
+        assert primary.calls == 1
+        assert len(secondary.seen_prompts) == 1
+        key = Brain._provider_key(primary)
+        assert first._provider_cooldown[key] > first.clock.now()
+
+        # Next turn skips the cooling primary and goes straight to fallback.
+        second = make_brain()
+        second._provider_cooldown[key] = second.clock.now() + 30.0
+        res2 = await second.run("say again")
+        assert res2.status == "done", res2.error
+        assert primary.calls == 1
+        assert len(secondary.seen_prompts) == 2
+
+        # Once the cooldown expires the primary is tried again.
+        primary._exc = ProviderError("HTTP 503 service unavailable")
+        third = make_brain()
+        third._provider_cooldown[key] = third.clock.now() - 1.0
+        res3 = await third.run("say once more")
+        assert res3.status == "done", res3.error
+        assert primary.calls == 2
+        assert len(secondary.seen_prompts) == 3
+
+    asyncio.run(run())
+
+
 def test_auth_error_does_not_fallback_and_executed_action_does_not_replay(monkeypatch):
     as_brain_host(monkeypatch, "windows")
 

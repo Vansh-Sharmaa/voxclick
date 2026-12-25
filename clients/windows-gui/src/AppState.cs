@@ -220,6 +220,13 @@ public sealed class AppState : INotifyPropertyChanged
     private DispatcherQueueTimer? _stateTimer;
     private ClientStateSnapshot? _lastState;
     private CancellationTokenSource? _connectCts;
+    private readonly SemaphoreSlim _connectGate = new(1, 1);
+    private readonly object _memorySendGate = new();
+    private volatile bool _sessionLive;
+    private volatile bool _sessionStarting;
+    private volatile bool _helloSeen;
+    private bool _brainInputRetried;
+    private (string Text, double[]? Region, string? Reference)? _lastBrainRequest;
     private bool _connectEnabled;
     private bool _suppressReconnect;
     private readonly BrainRestartGuard _brainRestarts = new();
@@ -339,6 +346,48 @@ public sealed class AppState : INotifyPropertyChanged
 
     /// <summary>True when the configured endpoint can accept a model call.</summary>
     public bool HasUsableModel() => CurrentModelEndpoint().Usable;
+
+    /// <summary>
+    /// Ordered failover targets for the configured primary endpoint:
+    /// Saved FallbackProviders first, then an explicitly configured FastModel.
+    /// Both accept "provider:model", "provider", or a bare model name on the
+    /// primary provider, separated by commas, semicolons, newlines or "or".
+    /// </summary>
+    public IReadOnlyList<ModelEndpoint> CurrentModelFallbacks() =>
+        CurrentModelFallbacks(CurrentModelEndpoint());
+
+    private IReadOnlyList<ModelEndpoint> CurrentModelFallbacks(ModelEndpoint primary)
+    {
+        var fallbacks = new List<ModelEndpoint>();
+        if (!primary.Usable) return fallbacks;
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ModelFailoverPolicy.EndpointKey(primary),
+        };
+        void AddSpec(string? spec)
+        {
+            if (string.IsNullOrWhiteSpace(spec)) return;
+            var resolved = ModelFailoverPolicy.ResolveFallbackEndpoints(
+                primary,
+                spec,
+                account => CredentialManager.Read(account),
+                name => Environment.GetEnvironmentVariable(name));
+            foreach (var endpoint in resolved)
+            {
+                if (!endpoint.Usable) continue;
+                if (seen.Add(ModelFailoverPolicy.EndpointKey(endpoint))) fallbacks.Add(endpoint);
+            }
+        }
+
+        var explicitFallbacks = _settingsManager.Get("fallbackProviders", "");
+        if (string.IsNullOrWhiteSpace(explicitFallbacks)) explicitFallbacks = FallbackProviders;
+        AddSpec(explicitFallbacks);
+
+        var fastSpec = _settingsManager.Get("fastModel", "");
+        if (string.IsNullOrWhiteSpace(fastSpec)) fastSpec = FastModel;
+        AddSpec(fastSpec);
+        return fallbacks;
+    }
 
     private void PrewarmVoice()
     {
@@ -1393,12 +1442,17 @@ public sealed class AppState : INotifyPropertyChanged
 
     private async Task ConnectAsync(bool restart)
     {
+        // Cancel any in-flight connect immediately, then run only one at a
+        // time so a burst of settings/mode changes cannot race brain/engine
+        // startup and hello/session.start ordering.
         var cts = new CancellationTokenSource();
         var previous = Interlocked.Exchange(ref _connectCts, cts);
         previous?.Cancel();
 
+        await _connectGate.WaitAsync();
         try
         {
+            if (cts.IsCancellationRequested) return;
             await StartSessionAsync(restart, cts.Token);
         }
         catch (OperationCanceledException)
@@ -1412,13 +1466,19 @@ public sealed class AppState : INotifyPropertyChanged
             Status = ConnectionStatus.Unreachable;
             RaiseNotice("VoxClick is not running", ex.Message);
         }
+        finally
+        {
+            _connectGate.Release();
+        }
     }
 
     private async Task StartSessionAsync(bool restart, CancellationToken token)
     {
+        ResetEngineSession(forgetHello: true);
+        _lastState = null;
         if (restart)
         {
-            _engine.SendSessionStop();
+            if (_engine.IsConnected) _engine.SendSessionStop();
             _engine.Disconnect();
             StopStateTimer();
         }
@@ -1472,6 +1532,29 @@ public sealed class AppState : INotifyPropertyChanged
     // Requests typed or spoken while the engine is still connecting (first
     // launch, or right after a mode switch). Flushed when the session is up.
     private readonly Queue<(string Text, double[]? Region, string? Reference)> _pendingInputs = new();
+
+    private void ResetEngineSession(bool forgetHello)
+    {
+        _sessionLive = false;
+        _sessionStarting = false;
+        if (forgetHello) _helloSeen = false;
+        StopStateTimer();
+    }
+
+    // Sends session.start at most once per connection until session.created
+    // arrives; only valid after the engine's hello.ok handshake.
+    private bool StartEngineSession()
+    {
+        if (_sessionLive || _sessionStarting) return false;
+        if (!_helloSeen) return false;
+        _sessionStarting = true;
+        if (!SendSessionStart())
+        {
+            _sessionStarting = false;
+            return false;
+        }
+        return true;
+    }
 
     /// <summary>
     /// Sends one typed or spoken line to the engine. Safe on the UI thread:
@@ -1843,6 +1926,7 @@ public sealed class AppState : INotifyPropertyChanged
     {
         var endpoint = CurrentModelEndpoint();
         if (!endpoint.Usable) return null;
+        var fallbacks = CurrentModelFallbacks(endpoint);
 
         CancelDynamicAiAction();
         var pillOwner = ClaimPillOwner();
@@ -1862,7 +1946,7 @@ public sealed class AppState : INotifyPropertyChanged
             var lastWindow = string.Empty;
             var lastVisible = string.Empty;
             var conversationTurns = SnapshotConversation();
-            var conversationBlock = ConversationContext.Format(conversationTurns);
+            var conversationBlock = ConversationContext.Format(conversationTurns, maxTurns: 4, maxTotalChars: 1600);
             var previousTaskBlock = ConversationContext.FormatCurrentTask(SnapshotCurrentTask());
             var conversationPrefix = (conversationBlock.Length > 0 || previousTaskBlock.Length > 0)
                 ? "Earlier conversation in this session (oldest to newest; use it to resolve follow-up references):\n" +
@@ -1925,7 +2009,7 @@ public sealed class AppState : INotifyPropertyChanged
             // on-device transcript when one is available and drop the audio,
             // so any vision model can drive voice commands; keep the audio
             // part only as the fallback for models that do accept it.
-            if (pendingAudio != null && endpoint.Protocol == ModelProtocol.OpenAICompatible)
+            if (pendingAudio != null)
             {
                 try
                 {
@@ -1956,6 +2040,10 @@ public sealed class AppState : INotifyPropertyChanged
             var lastCaptureFp = 0L;
             var lastCaptureWindow = string.Empty;
             var lastCaptureAtTick = 0L;
+            var lastCaptureMaxW = 0;
+            var lastCaptureMaxH = 0;
+            var lastCaptureQuality = 0;
+            var keepAnswerPill = false;
             (string Base64, byte[] Raw, int Width, int Height) captured = default;
             try
             {
@@ -2018,10 +2106,22 @@ public sealed class AppState : INotifyPropertyChanged
                                 lastCaptureFp = spec.Value.Fp;
                                 lastCaptureWindow = spec.Value.Window;
                                 lastCaptureAtTick = tickNow;
+                                lastCaptureMaxW = DefaultCaptureMaxW;
+                                lastCaptureMaxH = DefaultCaptureMaxH;
+                                lastCaptureQuality = DefaultCaptureQuality;
                                 _speculativeContext = null;
                             }
                         }
                     }
+
+                    // Repair/uncertainty escalates to the full 1280x720 frame;
+                    // the common first pass stays at 1024x576 q60 (faster
+                    // capture, encoding and upload) and never reuses a frame
+                    // from a different profile.
+                    var repairEscalation = repairsUsed > 0;
+                    var captureMaxW = repairEscalation ? 1280 : DefaultCaptureMaxW;
+                    var captureMaxH = repairEscalation ? 720 : DefaultCaptureMaxH;
+                    var captureQuality = repairEscalation ? 70 : DefaultCaptureQuality;
 
                     // Reuse the previous JPEG and UIA tree outright when the
                     // screen and foreground window did not change since the
@@ -2029,12 +2129,19 @@ public sealed class AppState : INotifyPropertyChanged
                     var reusable = cachedElements != null &&
                                    activeWindow == cachedWindow && fpNow == cachedFp &&
                                    tickNow - cachedAtTick < 800;
-                    var reuseCapture = reusable ||
-                                       (lastCaptureAtTick != 0 && activeWindow == lastCaptureWindow &&
-                                        fpNow == lastCaptureFp && tickNow - lastCaptureAtTick < 2000);
+                    var sameCaptureProfile = lastCaptureMaxW == captureMaxW &&
+                                             lastCaptureMaxH == captureMaxH &&
+                                             lastCaptureQuality == captureQuality;
+                    var reuseCapture = sameCaptureProfile &&
+                                       (reusable ||
+                                        (lastCaptureAtTick != 0 && activeWindow == lastCaptureWindow &&
+                                         fpNow == lastCaptureFp && tickNow - lastCaptureAtTick < 2000));
 
                     // 2) Capture and UIA run in parallel when both are needed.
-                    var captureTask = reuseCapture ? null : Task.Run(() => CaptureJpeg(bounds), token);
+                    var captureTask = reuseCapture
+                        ? null
+                        : Task.Run(() => CaptureJpeg(
+                            bounds, maxW: captureMaxW, maxH: captureMaxH, quality: captureQuality), token);
                     var uiaTask = reusable ? null : CollectUiaAsync(token);
 
                     (string Base64, byte[] Raw, int Width, int Height) shot;
@@ -2050,6 +2157,9 @@ public sealed class AppState : INotifyPropertyChanged
                         lastCaptureFp = fpNow;
                         lastCaptureWindow = activeWindow;
                         lastCaptureAtTick = Environment.TickCount64;
+                        lastCaptureMaxW = captureMaxW;
+                        lastCaptureMaxH = captureMaxH;
+                        lastCaptureQuality = captureQuality;
                     }
                     var (imgB64, imgRaw, imgW, imgH) = shot;
                     var imageHash = Convert.ToHexString(
@@ -2145,7 +2255,7 @@ public sealed class AppState : INotifyPropertyChanged
                             responseMimeType = "application/json",
                             responseSchema = DynamicAgent.ResponseSchema(),
                             temperature = 0.1,
-                            maxOutputTokens = 260,
+                            maxOutputTokens = 160,
                         },
                     });
                     trace.Mark("payload");
@@ -2155,7 +2265,7 @@ public sealed class AppState : INotifyPropertyChanged
                     var lastPush = DateTime.MinValue;
                     var earlyAction = new TaskCompletionSource<AgentAction>(
                         TaskCreationOptions.RunContinuationsAsynchronously);
-                    var streamTask = ModelClient.CallJsonAsync(endpoint, payload, partialText =>
+                    var streamTask = ModelClient.CallJsonWithFallbackAsync(endpoint, fallbacks, payload, partialText =>
                     {
                         var partial = DynamicAgent.ExtractPartialReply(partialText);
                         if (!string.IsNullOrWhiteSpace(partial) && partial != lastPartial)
@@ -2210,7 +2320,7 @@ public sealed class AppState : INotifyPropertyChanged
                             repairsUsed++;
                             repairHint = repair.Hint;
                             context.Add("- previous reply was not valid JSON");
-                            if (context.Count > 6) context.RemoveAt(0);
+                            if (context.Count > 4) context.RemoveAt(0);
                             trace.Mark("repair");
                             _dispatcher.TryEnqueue(() => statusPill?.ShowThinking("Fixing reply..."));
                             continue;
@@ -2271,7 +2381,7 @@ public sealed class AppState : INotifyPropertyChanged
                             repairsUsed++;
                             repairHint = stuckRepair.Hint;
                             context.Add("- repeated the same action with no screen change; choose a different action");
-                            if (context.Count > 6) context.RemoveAt(0);
+                            if (context.Count > 4) context.RemoveAt(0);
                             trace.Mark("repair");
                             _dispatcher.TryEnqueue(() => statusPill?.ShowThinking("Trying another way..."));
                             continue;
@@ -2365,7 +2475,7 @@ public sealed class AppState : INotifyPropertyChanged
                         if (!resolved)
                         {
                             context.Add("- click: no matching element or coordinates");
-                            if (context.Count > 6) context.RemoveAt(0);
+                            if (context.Count > 4) context.RemoveAt(0);
                             var clickRepair = AgentRepairPolicy.UnresolvedClick(
                                 action.ElementName ?? action.Target,
                                 repairsUsed);
@@ -2498,6 +2608,7 @@ public sealed class AppState : INotifyPropertyChanged
                         if (!string.IsNullOrWhiteSpace(answer))
                         {
                             runReplies.Add(answer);
+                            if (_overlay == null) keepAnswerPill = true;
                             _dispatcher.TryEnqueue(() =>
                             {
                                 trace.Mark("speak-ui");
@@ -2521,16 +2632,14 @@ public sealed class AppState : INotifyPropertyChanged
                             });
                         }
                         runActions.Add("SAY");
-                        // Persist the exchange before the readable pause so a
+                        // Persist the exchange before returning control so a
                         // fast follow-up always sees what was just answered.
                         trace.Mark("record");
                         RecordRunTurn();
                         trace.Mark("recorded");
-
-                        // Speech starts immediately on the UI thread; keep the
-                        // pill readable briefly without holding the run open.
-                        await Task.Delay(650, token);
-                        trace.Mark("say-pause");
+                        // Do not hold the run open while the answer is spoken;
+                        // cleanup skips hiding a pill that is showing it.
+                        trace.Mark("say-dispatch");
                         break;
                     }
                     else if (type == "open")
@@ -2632,7 +2741,7 @@ public sealed class AppState : INotifyPropertyChanged
                     context.Add(output is { Length: > 0 }
                         ? $"- {actionLine} -> {output}"
                         : $"- {actionLine}");
-                    if (context.Count > 6) context.RemoveAt(0);
+                    if (context.Count > 4) context.RemoveAt(0);
                     var stepSummary = output is { Length: > 0 }
                         ? $"{actionLine} -> {output}"
                         : actionLine;
@@ -2660,7 +2769,7 @@ public sealed class AppState : INotifyPropertyChanged
 
                     // Adaptive settle: continue as soon as the screen or the
                     // foreground window changes instead of a fixed 900/1500 ms.
-                    var settleMs = failedStep ? 80 : (type == "open" ? 1200 : 650);
+                    var settleMs = failedStep ? 60 : (type == "open" ? 700 : 350);
                     await WaitForScreenChangeAsync(bounds, beforeFp, beforeWindow, settleMs, token);
                     trace.Mark("settle");
                 }
@@ -2709,7 +2818,10 @@ public sealed class AppState : INotifyPropertyChanged
                 }
 
                 trace.Mark("cleanup");
-                await HideStatusPillIfOwnerAsync(statusPill, pillOwner);
+                if (!keepAnswerPill)
+                {
+                    await HideStatusPillIfOwnerAsync(statusPill, pillOwner);
+                }
                 trace.Mark("pill-hidden");
 
                 cts.Dispose();
@@ -2725,8 +2837,12 @@ public sealed class AppState : INotifyPropertyChanged
     private static readonly System.Drawing.Imaging.ImageCodecInfo? _jpegCodec =
         Array.Find(System.Drawing.Imaging.ImageCodecInfo.GetImageEncoders(), c => c.MimeType == "image/jpeg");
 
+    private const int DefaultCaptureMaxW = 1024;
+    private const int DefaultCaptureMaxH = 576;
+    private const int DefaultCaptureQuality = 60;
+
     private static readonly object _frameCacheLock = new();
-    private static (string Base64, byte[] Raw, int Width, int Height, global::Windows.Graphics.RectInt32 Bounds, long Tick) _frameCache;
+    private static (string Base64, byte[] Raw, int Width, int Height, int MaxW, int MaxH, int Quality, global::Windows.Graphics.RectInt32 Bounds, long Tick) _frameCache;
 
     /// <summary>How long a speculative frame + UIA snapshot stays valid while a turn runs.</summary>
     private readonly object _speculativeContextLock = new();
@@ -2774,22 +2890,28 @@ public sealed class AppState : INotifyPropertyChanged
 
     private static (string Base64, byte[] Raw, int Width, int Height) CaptureJpeg(
         global::Windows.Graphics.RectInt32 bounds,
-        bool useCache = true)
+        bool useCache = true,
+        int maxW = DefaultCaptureMaxW,
+        int maxH = DefaultCaptureMaxH,
+        int quality = DefaultCaptureQuality)
     {
+        maxW = Math.Max(1, maxW);
+        maxH = Math.Max(1, maxH);
+        quality = Math.Clamp(quality, 1, 100);
         if (useCache)
         {
             lock (_frameCacheLock)
             {
                 if (_frameCache.Raw != null &&
                     _frameCache.Bounds.Equals(bounds) &&
+                    _frameCache.MaxW == maxW && _frameCache.MaxH == maxH &&
+                    _frameCache.Quality == quality &&
                     Environment.TickCount64 - _frameCache.Tick <= 400)
                 {
                     return (_frameCache.Base64, _frameCache.Raw, _frameCache.Width, _frameCache.Height);
                 }
             }
         }
-        const int maxW = 1280;
-        const int maxH = 720;
         var scale = Math.Min(1.0, Math.Min((double)maxW / Math.Max(1, bounds.Width), (double)maxH / Math.Max(1, bounds.Height)));
         var w = Math.Max(1, (int)Math.Round(bounds.Width * scale));
         var h = Math.Max(1, (int)Math.Round(bounds.Height * scale));
@@ -2814,7 +2936,7 @@ public sealed class AppState : INotifyPropertyChanged
         if (jpeg != null)
         {
             using var ep = new System.Drawing.Imaging.EncoderParameters(1);
-            ep.Param[0] = new System.Drawing.Imaging.EncoderParameter(System.Drawing.Imaging.Encoder.Quality, 70L);
+            ep.Param[0] = new System.Drawing.Imaging.EncoderParameter(System.Drawing.Imaging.Encoder.Quality, (long)quality);
             dst.Save(ms, jpeg, ep);
         }
         else
@@ -2826,7 +2948,7 @@ public sealed class AppState : INotifyPropertyChanged
         var b64 = Convert.ToBase64String(raw);
         lock (_frameCacheLock)
         {
-            _frameCache = (b64, raw, w, h, bounds, Environment.TickCount64);
+            _frameCache = (b64, raw, w, h, maxW, maxH, quality, bounds, Environment.TickCount64);
         }
         return (b64, raw, w, h);
     }
@@ -3102,7 +3224,7 @@ public sealed class AppState : INotifyPropertyChanged
             .Select(e => (e.Name ?? string.Empty).Trim())
             .Where(n => n.Length > 0)
             .Distinct(StringComparer.OrdinalIgnoreCase)
-            .Take(18)
+            .Take(12)
             .ToArray();
         return string.Join(" | ", names);
     }
@@ -3115,7 +3237,7 @@ public sealed class AppState : INotifyPropertyChanged
     internal static List<UiaElementInfo> SelectElements(
         List<UiaElementInfo> elements,
         string? goal,
-        int max = 28,
+        int max = 18,
         string? context = null)
     {
         if (elements.Count <= max) return elements;
@@ -3383,21 +3505,35 @@ public sealed class AppState : INotifyPropertyChanged
 
         var region = _pendingRegion;
         var reference = _pendingReferenceImage;
-        if (!_engine.SendInputText(trimmed, region, reference))
-        {
-            _pendingInputs.Enqueue((trimmed, region, reference));
-            if (_engine.Status is ConnectionStatus.Off or ConnectionStatus.Unreachable)
-            {
-                Connect();
-            }
-            Label = BuddyState.Working;
-            LabelText = "Connecting to the engine...";
-            ShowEnginePill("Connecting", "Starting VoxClick...");
-        }
-        else
+        _lastBrainRequest = (trimmed, region, reference);
+        _brainInputRetried = false;
+        var sent = _sessionLive && _engine.SendInputText(trimmed, region, reference);
+        if (sent)
         {
             ClearPendingContext();
+            return;
         }
+
+        _pendingInputs.Enqueue((trimmed, region, reference));
+        if (_sessionLive)
+        {
+            // The socket accepted Connected before session.created; requeue
+            // and let the session start handshake flush it.
+            _sessionLive = false;
+            _sessionStarting = false;
+        }
+
+        if (_engine.Status is ConnectionStatus.Off or ConnectionStatus.Unreachable)
+        {
+            Connect();
+        }
+        else if (_engine.Status == ConnectionStatus.Connected && _helloSeen)
+        {
+            StartEngineSession();
+        }
+        Label = BuddyState.Working;
+        LabelText = "Connecting to the engine...";
+        ShowEnginePill("Connecting", "Starting VoxClick...");
     }
 
     private void NoteBrainProgress(string text, bool failed = false)
@@ -3506,6 +3642,8 @@ public sealed class AppState : INotifyPropertyChanged
             });
         }
         _brainTaskAction = string.Empty;
+        _lastBrainRequest = null;
+        _brainInputRetried = false;
     }
 
     public void Ask(string text)
@@ -3575,12 +3713,10 @@ public sealed class AppState : INotifyPropertyChanged
         switch (decision.Intent)
         {
             case "stop":
-                CancelDynamicAiAction();
-                StopSpeaking();
-                StopSession();
-                Label = BuddyState.Idle;
-                LabelText = "Stopped";
-                RecordLocalCommand(trimmed, "stop", true, "stopped");
+                // Stop local work only: the engine session must stay alive so
+                // the next command works immediately instead of hitting
+                // "needs a running session".
+                CancelVoiceTurn(null, trimmed);
                 return;
 
             case "show_numbers":
@@ -3981,6 +4117,7 @@ public sealed class AppState : INotifyPropertyChanged
 
         var endpoint = CurrentModelEndpoint();
         if (!endpoint.Usable) return null;
+        var fallbacks = CurrentModelFallbacks(endpoint);
 
         // Gemini Live planning stays Gemini-only (its own protocol); every
         // other endpoint uses the JSON planner call below.
@@ -4020,7 +4157,7 @@ public sealed class AppState : INotifyPropertyChanged
         var accumulated = new List<PlanStep>();
         var emittedObjects = 0;
         var trace = LatencyTrace.BeginChild("plan");
-        var raw = await ModelClient.CallJsonAsync(endpoint, payload, partialText =>
+        var raw = await ModelClient.CallJsonWithFallbackAsync(endpoint, fallbacks, payload, partialText =>
         {
             if (token.IsCancellationRequested) return;
             var hasBatch = DynamicAgent.TryParseCompletedPlanSteps(
@@ -5341,6 +5478,7 @@ public sealed class AppState : INotifyPropertyChanged
     /// <summary>Sends anything the user asked for while the engine was connecting.</summary>
     private void FlushPendingInputs()
     {
+        if (!_sessionLive) return;
         while (_pendingInputs.Count > 0)
         {
             var next = _pendingInputs.Peek();
@@ -5638,6 +5776,8 @@ public sealed class AppState : INotifyPropertyChanged
                 ?? new global::Windows.Graphics.RectInt32(0, 0, 1920, 1080);
             var lines = await LocalOcr.RecognizeLinesAsync(bounds);
             var text = string.Join(Environment.NewLine, lines.Select(l => l.Text));
+            var answer = text.Length > 1200 ? text[..1200] + "…" : text;
+            var nothing = lines.Count == 0 || string.IsNullOrWhiteSpace(text);
 
             _dispatcher.TryEnqueue(() =>
             {
@@ -5645,7 +5785,17 @@ public sealed class AppState : INotifyPropertyChanged
                 pkg.SetText(text);
                 global::Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(pkg);
                 Label = BuddyState.Done;
+                LabelText = nothing ? "No text found on screen." : answer;
+                Answer = nothing ? "No text found on screen." : answer;
+                AnswerNote = string.Empty;
+                AnswerIsProblem = false;
                 OnPropertyChanged(nameof(SendingText));
+                _overlay?.ShowAnswer(Answer, spoken: VoiceOn);
+                if (VoiceOn && !nothing)
+                {
+                    var spoken = SpeechText.Clean(answer).Replace((char)13, ' ').Replace((char)10, ' ').Trim();
+                    if (spoken.Length > 0) Speak(spoken);
+                }
                 RaiseNotice("Screen text copied", $"Copied {lines.Count} lines to clipboard.");
                 (Microsoft.UI.Xaml.Application.Current as App)?.RestoreWindow("commandBox");
             });
@@ -6202,6 +6352,7 @@ public sealed class AppState : INotifyPropertyChanged
         _actionScheduler.CancelAll();
         InvalidateSpeculativeContext();
         CancelDynamicAiAction();
+        ResetEngineSession(forgetHello: false);
         _engine.SendSessionStop();
     }
 
@@ -6669,22 +6820,34 @@ public sealed class AppState : INotifyPropertyChanged
 
     private void SubscribeEngine()
     {
-        _engine.StatusChanged += status => Status = status;
+        _engine.StatusChanged += status =>
+        {
+            // Any transport transition means the old session (if any) is gone;
+            // only session.created may mark it live again.
+            ResetEngineSession(forgetHello: true);
+            Status = status;
+        };
 
         _engine.HelloOk += hello =>
         {
             if (hello.Protocol != 1)
             {
+                _helloSeen = false;
+                _sessionStarting = false;
                 BrainNote = $"The engine speaks protocol {hello.Protocol}; this GUI speaks 1.";
                 RaiseNotice("Engine mismatch", BrainNote!);
                 return;
             }
 
-            SendSessionStart();
+            _helloSeen = true;
+            StartEngineSession();
         };
 
         _engine.SessionCreated += created =>
         {
+            _helloSeen = true;
+            _sessionLive = true;
+            _sessionStarting = false;
             _brainRestarts.Alive(DateTime.UtcNow - _brainSessionStarted);
             _brainSessionStarted = DateTime.UtcNow;
             BrainSession = created.Session;
@@ -6732,6 +6895,32 @@ public sealed class AppState : INotifyPropertyChanged
 
         _engine.Error += error =>
         {
+            if (string.Equals(error.Code, "no_session", StringComparison.OrdinalIgnoreCase))
+            {
+                // The engine lost its session (for example while a restart was
+                // still settling). Transparently start a fresh one and replay
+                // the pending brain request at most once instead of showing a
+                // scary "needs a running session" error.
+                ResetEngineSession(forgetHello: false);
+                if (_brainAwaitingReply && !_brainInputRetried && _lastBrainRequest is { } request)
+                {
+                    _brainInputRetried = true;
+                    _pendingInputs.Enqueue(request);
+                    Label = BuddyState.Working;
+                    LabelText = "Reconnecting...";
+                    ShowEnginePill("Reconnecting", "Restarting the session...");
+                }
+                if (_engine.Status == ConnectionStatus.Connected && _helloSeen)
+                {
+                    StartEngineSession();
+                }
+                else if (_engine.Status is ConnectionStatus.Off or ConnectionStatus.Unreachable)
+                {
+                    Connect();
+                }
+                return;
+            }
+
             BrainNote = $"{error.Code}: {error.Message}";
             Answer = error.Message;
             AnswerNote = error.Code;
@@ -6773,10 +6962,10 @@ public sealed class AppState : INotifyPropertyChanged
         };
     }
 
-    private void SendSessionStart()
+    private bool SendSessionStart()
     {
         var @private = CaptureMode == "app" && !string.IsNullOrWhiteSpace(PrivateApp) ? PrivateApp : null;
-        _engine.SendSessionStart(
+        return _engine.SendSessionStart(
             BrainLaunch.SessionUrl(BrainUrl),
             ProtocolMode(),
             @private,
@@ -6805,44 +6994,52 @@ public sealed class AppState : INotifyPropertyChanged
 
     private void SendMemory()
     {
-        const int max = 2000;
-        if (!_storyMemoryEnabled)
+        // Writes can originate from background vision/local tasks. Wait until
+        // session.created before sending; session creation always requests a
+        // fresh snapshot, so earlier writes coalesce into that one message.
+        lock (_memorySendGate)
         {
-            _engine.SendData("memory.set", new { text = "" });
-            return;
-        }
-        string preferences;
-        string taskBlock;
-        lock (_conversationGate)
-        {
-            preferences = ConversationContext.FormatPreferences(_preferences);
-            taskBlock = ConversationContext.FormatCurrentTask(_currentTask);
-        }
-        var headParts = new List<string>();
-        if (preferences.Length > 0) headParts.Add(preferences);
-        var tasks = _memory.Context();
-        if (!string.IsNullOrWhiteSpace(tasks))
-        {
-            var recentTasks = tasks.Length > 300 ? tasks[^300..] : tasks;
-            headParts.Add("Recent tasks:\n" + recentTasks);
-        }
-        if (taskBlock.Length > 0) headParts.Add(taskBlock);
-        var head = string.Join("\n\n", headParts);
+            if (!_sessionLive) return;
 
-        const string storyHeading = "Conversation story (oldest to newest):\n";
-        var room = max - head.Length - storyHeading.Length - 2;
-        var story = room > 200
-            ? ConversationContext.Format(SnapshotConversation(), maxTotalChars: Math.Min(900, room))
-            : string.Empty;
-        var text = story.Length > 0
-            ? (head.Length > 0 ? head + "\n\n" + storyHeading + story : storyHeading + story)
-            : head;
-        if (text.Length > max)
-        {
-            text = text[..max];
-        }
+            const int max = 2000;
+            if (!_storyMemoryEnabled)
+            {
+                _engine.SendData("memory.set", new { text = "" });
+                return;
+            }
+            string preferences;
+            string taskBlock;
+            lock (_conversationGate)
+            {
+                preferences = ConversationContext.FormatPreferences(_preferences);
+                taskBlock = ConversationContext.FormatCurrentTask(_currentTask);
+            }
+            var headParts = new List<string>();
+            if (preferences.Length > 0) headParts.Add(preferences);
+            var tasks = _memory.Context();
+            if (!string.IsNullOrWhiteSpace(tasks))
+            {
+                var recentTasks = tasks.Length > 300 ? tasks[^300..] : tasks;
+                headParts.Add("Recent tasks:\n" + recentTasks);
+            }
+            if (taskBlock.Length > 0) headParts.Add(taskBlock);
+            var head = string.Join("\n\n", headParts);
 
-        _engine.SendData("memory.set", new { text });
+            const string storyHeading = "Conversation story (oldest to newest):\n";
+            var room = max - head.Length - storyHeading.Length - 2;
+            var story = room > 200
+                ? ConversationContext.Format(SnapshotConversation(), maxTotalChars: Math.Min(900, room))
+                : string.Empty;
+            var text = story.Length > 0
+                ? (head.Length > 0 ? head + "\n\n" + storyHeading + story : storyHeading + story)
+                : head;
+            if (text.Length > max)
+            {
+                text = text[..max];
+            }
+
+            _engine.SendData("memory.set", new { text });
+        }
     }
 
     private async Task<EngineEndpoint?> ResolveEngineEndpointAsync()
@@ -6888,7 +7085,7 @@ public sealed class AppState : INotifyPropertyChanged
 
     private void SendState(bool force)
     {
-        if (!_engine.IsConnected)
+        if (!_sessionLive || !_engine.IsConnected)
         {
             return;
         }
@@ -7337,7 +7534,9 @@ public sealed class AppState : INotifyPropertyChanged
 
     private void ApplyStopped(string reason)
     {
-        StopStateTimer();
+        // The engine session ended. Keep hello state when the transport is
+        // still up so the next command can request session.start again.
+        ResetEngineSession(forgetHello: false);
         StopSpeaking();
         Listening = false;
         _mic.Stop();

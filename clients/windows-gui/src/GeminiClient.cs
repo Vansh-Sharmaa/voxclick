@@ -12,7 +12,7 @@ namespace VoxClick.Windows;
 /// One persistent, pre-warmed HTTP client for Gemini so every call reuses the
 /// already-open TLS connection instead of paying a handshake per request.
 /// Supports SSE streaming (for live status tokens) with a non-streaming
-/// fallback.
+/// fallback only when streaming itself is rejected.
 /// </summary>
 internal static class GeminiClient
 {
@@ -56,7 +56,9 @@ internal static class GeminiClient
     /// <summary>
     /// Calls Gemini and returns the full generated text. Streams via SSE so
     /// <paramref name="onText"/> receives the accumulated text as tokens
-    /// arrive; falls back to a plain generateContent call if streaming fails.
+    /// arrive; falls back to a plain generateContent call only when the
+    /// streaming transport itself is rejected (400/405). Quota, auth, server
+    /// and timeout failures fail fast so the fallback runner can move on.
     /// </summary>
     public static async Task<string> CallJsonAsync(
         string apiKey,
@@ -64,35 +66,23 @@ internal static class GeminiClient
         string payloadJson,
         Action<string>? onText,
         CancellationToken token,
-        string? baseUrl = null)
+        string? baseUrl = null,
+        ModelEndpoint? endpoint = null)
     {
         try
         {
-            return await StreamAsync(apiKey, model, payloadJson, onText, token, baseUrl).ConfigureAwait(false);
+            return await StreamAsync(apiKey, model, payloadJson, onText, token, baseUrl, endpoint).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
             throw;
         }
-        catch (Exception streamError)
+        catch (ModelCallException streamError) when (streamError.StatusCode is 400 or 405)
         {
-            // Retry once without streaming so a streaming quirk never breaks the action.
-            try
-            {
-                var text = await GenerateAsync(apiKey, model, payloadJson, token, baseUrl).ConfigureAwait(false);
-                if (!string.IsNullOrEmpty(text)) onText?.Invoke(text);
-                return text;
-            }
-            catch (OperationCanceledException)
-            {
-                throw;
-            }
-            catch (Exception generateError)
-            {
-                throw new HttpRequestException(
-                    generateError.Message.Length > 0 ? generateError.Message : streamError.Message,
-                    generateError);
-            }
+            // The streaming surface may not exist on a proxy; try plain generate once.
+            var text = await GenerateAsync(apiKey, model, payloadJson, token, baseUrl, endpoint).ConfigureAwait(false);
+            if (!string.IsNullOrEmpty(text)) onText?.Invoke(text);
+            return text;
         }
     }
 
@@ -116,9 +106,10 @@ internal static class GeminiClient
         string payloadJson,
         Action<string>? onText,
         CancellationToken token,
-        string? baseUrl = null)
+        string? baseUrl = null,
+        ModelEndpoint? endpoint = null)
     {
-        var url = $"{GeminiBase(baseUrl)}/models/{model}:streamGenerateContent?alt=sse&key={apiKey}";
+        var url = $"{GeminiBase(baseUrl)}/models/{Uri.EscapeDataString(model)}:streamGenerateContent?alt=sse&key={Uri.EscapeDataString(apiKey)}";
         using var req = new HttpRequestMessage(HttpMethod.Post, url)
         {
             Content = new StringContent(payloadJson, Encoding.UTF8, "application/json"),
@@ -127,60 +118,132 @@ internal static class GeminiClient
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
         timeout.CancelAfter(TimeSpan.FromSeconds(60));
 
-        using var resp = await Http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false);
-        if (!resp.IsSuccessStatusCode)
+        HttpResponseMessage resp;
+        try
         {
-            var body = await resp.Content.ReadAsStringAsync(timeout.Token).ConfigureAwait(false);
-            throw new HttpRequestException(ExtractErrorMessage(body, (int)resp.StatusCode));
+            resp = await Http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested)
+        {
+            throw Failure(endpoint, 0, "timed out connecting", timedOut: true);
+        }
+        catch (HttpRequestException ex)
+        {
+            throw Failure(endpoint, 0, ex.Message, timedOut: false);
         }
 
-        await using var stream = await resp.Content.ReadAsStreamAsync(timeout.Token).ConfigureAwait(false);
-        using var reader = new StreamReader(stream, Encoding.UTF8);
-        var full = new StringBuilder();
-
-        while (true)
+        using (resp)
         {
-            token.ThrowIfCancellationRequested();
-            var line = await reader.ReadLineAsync(timeout.Token).ConfigureAwait(false);
-            if (line == null) break;
-            if (!line.StartsWith("data:", StringComparison.Ordinal)) continue;
-            var data = line.Substring(5).Trim();
-            if (data.Length == 0 || data == "[DONE]") continue;
+            LatencyTrace.MarkCurrentOnce("http-headers");
+            if (!resp.IsSuccessStatusCode)
+            {
+                string body;
+                try
+                {
+                    body = await resp.Content.ReadAsStringAsync(timeout.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (!token.IsCancellationRequested)
+                {
+                    throw Failure(endpoint, 0, "timed out reading error response", timedOut: true);
+                }
+                catch (Exception ex) when (ex is IOException or HttpRequestException)
+                {
+                    throw Failure(endpoint, 0, ex.Message, timedOut: false);
+                }
+                throw Failure(endpoint, (int)resp.StatusCode, ExtractErrorMessage(body, (int)resp.StatusCode),
+                    timedOut: false, ModelClient.ParseRetryAfter(resp.Headers));
+            }
 
+            Stream stream;
             try
             {
-                using var doc = JsonDocument.Parse(data);
-                var root = doc.RootElement;
-                if (!root.TryGetProperty("candidates", out var candidates) || candidates.GetArrayLength() == 0)
-                {
-                    continue;
-                }
+                stream = await resp.Content.ReadAsStreamAsync(timeout.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!token.IsCancellationRequested)
+            {
+                throw Failure(endpoint, 0, "timed out reading response", timedOut: true);
+            }
+            catch (Exception ex) when (ex is IOException or HttpRequestException)
+            {
+                throw Failure(endpoint, 0, ex.Message, timedOut: false);
+            }
 
-                var candidate = candidates[0];
-                if (!candidate.TryGetProperty("content", out var content) ||
-                    !content.TryGetProperty("parts", out var parts))
-                {
-                    continue;
-                }
+            await using (stream)
+            using (var reader = new StreamReader(stream, Encoding.UTF8))
+            {
+                var full = new StringBuilder();
 
-                foreach (var part in parts.EnumerateArray())
+                while (true)
                 {
-                    if (part.TryGetProperty("text", out var textEl) && textEl.ValueKind == JsonValueKind.String)
+                    token.ThrowIfCancellationRequested();
+                    string? line;
+                    try
                     {
-                        var delta = textEl.GetString() ?? string.Empty;
-                        if (delta.Length == 0) continue;
-                        full.Append(delta);
-                        onText?.Invoke(full.ToString());
+                        line = await reader.ReadLineAsync(timeout.Token).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (!token.IsCancellationRequested)
+                    {
+                        throw Failure(endpoint, 0, "timed out while streaming", timedOut: true);
+                    }
+                    catch (Exception ex) when (ex is IOException or HttpRequestException)
+                    {
+                        throw Failure(endpoint, 0, ex.Message, timedOut: false);
+                    }
+                    if (line == null) break;
+                    LatencyTrace.MarkCurrentOnce("first-byte");
+                    if (!line.StartsWith("data:", StringComparison.Ordinal)) continue;
+                    var data = line.Substring(5).Trim();
+                    if (data.Length == 0 || data == "[DONE]") continue;
+
+                    try
+                    {
+                        using var doc = JsonDocument.Parse(data);
+                        var root = doc.RootElement;
+                        if (root.TryGetProperty("error", out var error))
+                        {
+                            var detail = ExtractErrorMessage(error);
+                            throw EventFailure(endpoint, detail);
+                        }
+                        if (!root.TryGetProperty("candidates", out var candidates) || candidates.GetArrayLength() == 0)
+                        {
+                            continue;
+                        }
+
+                        var candidate = candidates[0];
+                        if (!candidate.TryGetProperty("content", out var content) ||
+                            !content.TryGetProperty("parts", out var parts))
+                        {
+                            continue;
+                        }
+
+                        foreach (var part in parts.EnumerateArray())
+                        {
+                            if (!part.TryGetProperty("text", out var textEl) || textEl.ValueKind != JsonValueKind.String)
+                            {
+                                continue;
+                            }
+                            var delta = textEl.GetString() ?? string.Empty;
+                            if (delta.Length == 0) continue;
+                            if (part.TryGetProperty("thought", out var thought) &&
+                                thought.ValueKind == JsonValueKind.True)
+                            {
+                                LatencyTrace.MarkCurrentOnce("first-reasoning");
+                                continue;
+                            }
+                            full.Append(delta);
+                            LatencyTrace.MarkCurrentOnce("first-content");
+                            onText?.Invoke(full.ToString());
+                        }
+                    }
+                    catch (JsonException)
+                    {
+                        // Ignore an incomplete SSE frame and keep reading.
                     }
                 }
-            }
-            catch (JsonException)
-            {
-                // Ignore an incomplete SSE frame and keep reading.
+
+                return full.ToString();
             }
         }
-
-        return full.ToString();
     }
 
     private static async Task<string> GenerateAsync(
@@ -188,9 +251,10 @@ internal static class GeminiClient
         string model,
         string payloadJson,
         CancellationToken token,
-        string? baseUrl = null)
+        string? baseUrl = null,
+        ModelEndpoint? endpoint = null)
     {
-        var url = $"{GeminiBase(baseUrl)}/models/{model}:generateContent?key={apiKey}";
+        var url = $"{GeminiBase(baseUrl)}/models/{Uri.EscapeDataString(model)}:generateContent?key={Uri.EscapeDataString(apiKey)}";
         using var req = new HttpRequestMessage(HttpMethod.Post, url)
         {
             Content = new StringContent(payloadJson, Encoding.UTF8, "application/json"),
@@ -199,32 +263,116 @@ internal static class GeminiClient
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
         timeout.CancelAfter(TimeSpan.FromSeconds(45));
 
-        using var resp = await Http.SendAsync(req, timeout.Token).ConfigureAwait(false);
-        var body = await resp.Content.ReadAsStringAsync(timeout.Token).ConfigureAwait(false);
-        if (!resp.IsSuccessStatusCode)
+        HttpResponseMessage resp;
+        try
         {
-            throw new HttpRequestException(ExtractErrorMessage(body, (int)resp.StatusCode));
+            resp = await Http.SendAsync(req, timeout.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested)
+        {
+            throw Failure(endpoint, 0, "timed out connecting", timedOut: true);
+        }
+        catch (HttpRequestException ex)
+        {
+            throw Failure(endpoint, 0, ex.Message, timedOut: false);
         }
 
-        var text = new StringBuilder();
-        using var doc = JsonDocument.Parse(body);
-        if (doc.RootElement.TryGetProperty("candidates", out var candidates) && candidates.GetArrayLength() > 0)
+        using (resp)
         {
-            var candidate = candidates[0];
-            if (candidate.TryGetProperty("content", out var content) &&
-                content.TryGetProperty("parts", out var parts))
+            LatencyTrace.MarkCurrentOnce("http-headers");
+            string body;
+            try
             {
-                foreach (var part in parts.EnumerateArray())
+                body = await resp.Content.ReadAsStringAsync(timeout.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!token.IsCancellationRequested)
+            {
+                throw Failure(endpoint, 0, "timed out reading response", timedOut: true);
+            }
+            catch (Exception ex) when (ex is IOException or HttpRequestException)
+            {
+                throw Failure(endpoint, 0, ex.Message, timedOut: false);
+            }
+            if (!resp.IsSuccessStatusCode)
+            {
+                throw Failure(endpoint, (int)resp.StatusCode, ExtractErrorMessage(body, (int)resp.StatusCode),
+                    timedOut: false, ModelClient.ParseRetryAfter(resp.Headers));
+            }
+            LatencyTrace.MarkCurrentOnce("first-byte");
+
+            var text = new StringBuilder();
+            try
+            {
+                using var doc = JsonDocument.Parse(body);
+                var root = doc.RootElement;
+                if (root.TryGetProperty("error", out var error))
                 {
-                    if (part.TryGetProperty("text", out var t) && t.ValueKind == JsonValueKind.String)
+                    throw EventFailure(endpoint, ExtractErrorMessage(error));
+                }
+                if (root.TryGetProperty("candidates", out var candidates) && candidates.GetArrayLength() > 0)
+                {
+                    var candidate = candidates[0];
+                    if (candidate.TryGetProperty("content", out var content) &&
+                        content.TryGetProperty("parts", out var parts))
                     {
-                        text.Append(t.GetString());
+                        foreach (var part in parts.EnumerateArray())
+                        {
+                            if (!part.TryGetProperty("text", out var t) || t.ValueKind != JsonValueKind.String) continue;
+                            var value = t.GetString() ?? "";
+                            if (value.Length == 0) continue;
+                            if (part.TryGetProperty("thought", out var thought) &&
+                                thought.ValueKind == JsonValueKind.True)
+                            {
+                                LatencyTrace.MarkCurrentOnce("first-reasoning");
+                                continue;
+                            }
+                            text.Append(value);
+                        }
                     }
                 }
             }
-        }
+            catch (JsonException)
+            {
+                var name = endpoint != null ? ModelFailoverPolicy.FormatRole(endpoint) : "Gemini";
+                throw new ModelCallException(0, ModelFailureKind.Format,
+                    $"{name}: response was not valid JSON.", detail: Truncate(body, 160));
+            }
 
-        return text.ToString();
+            var result = text.ToString();
+            if (result.Length > 0) LatencyTrace.MarkCurrentOnce("first-content");
+            return result;
+        }
+    }
+
+    private static ModelCallException Failure(
+        ModelEndpoint? endpoint, int statusCode, string detail, bool timedOut, TimeSpan? retryAfter = null)
+    {
+        var kind = timedOut
+            ? ModelFailureKind.Timeout
+            : ModelFailoverPolicy.ClassifyStatus(statusCode, detail);
+        if (endpoint != null)
+        {
+            var classified = ModelClient.ClassifyFailure(endpoint, statusCode, detail, timedOut);
+            return new ModelCallException(timedOut ? 0 : statusCode, kind, classified.Message, retryAfter, detail);
+        }
+        var message = timedOut
+            ? "Gemini request timed out."
+            : statusCode == 0
+                ? $"Could not reach Gemini endpoint: {detail}"
+                : $"Gemini HTTP {statusCode}: {detail}";
+        return new ModelCallException(timedOut ? 0 : statusCode, kind, message, retryAfter, detail);
+    }
+
+    private static ModelCallException EventFailure(ModelEndpoint? endpoint, string detail)
+    {
+        var name = endpoint != null ? ModelFailoverPolicy.FormatRole(endpoint) : "Gemini";
+        return new ModelCallException(0, ModelFailureKind.Server, $"{name}: {detail}", detail: detail);
+    }
+
+    private static string Truncate(string text, int max)
+    {
+        var t = (text ?? "").Trim();
+        return t.Length <= max ? t : t[..max] + "…";
     }
 
     private static string ExtractErrorMessage(string body, int statusCode)
@@ -245,5 +393,17 @@ internal static class GeminiClient
         }
 
         return $"HTTP {statusCode}";
+    }
+
+    private static string ExtractErrorMessage(JsonElement error)
+    {
+        if (error.ValueKind == JsonValueKind.String) return error.GetString() ?? "";
+        if (error.ValueKind == JsonValueKind.Object &&
+            error.TryGetProperty("message", out var message) &&
+            message.ValueKind == JsonValueKind.String)
+        {
+            return message.GetString() ?? "";
+        }
+        return error.ToString();
     }
 }

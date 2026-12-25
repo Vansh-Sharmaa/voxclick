@@ -110,7 +110,13 @@ public static class VoiceAppCommands
         new VoiceCapability("core", "hide_numbers", "Hide element numbers", new[] { "hide numbers" }),
         new VoiceCapability("core", "clear_region", "Clear the selected region", new[] { "clear region" }),
         new VoiceCapability("core", "click_here", "Click at the pointer", new[] { "click here" }),
-        new VoiceCapability("core", "read_screen", "Read the active window", new[] { "read screen", "read window text" }),
+        new VoiceCapability("core", "read_screen", "Read the active window", new[]
+        {
+            "read screen",
+            "read window text",
+            "copy screen text",
+            "what text is on screen",
+        }),
         new VoiceCapability("apps", "open", "Open apps and websites", new[]
         {
             "open notepad",
@@ -138,14 +144,22 @@ public static class VoiceAppCommands
             "show desktop",
             "switch window",
             "close window",
+            "minimize all windows",
+            "next desktop",
+            "previous desktop",
         }),
         new VoiceCapability("browser", "press", "Browser navigation and tabs", new[]
         {
             "go back",
             "go forward",
             "find",
+            "find next",
             "reload",
             "new tab",
+            "new window",
+            "new private window",
+            "home page",
+            "show downloads",
             "next tab",
             "previous tab",
             "undo",
@@ -161,6 +175,8 @@ public static class VoiceAppCommands
             "copy",
             "cut",
             "paste",
+            "paste without formatting",
+            "rename",
             "select all",
             "save",
             "save as",
@@ -171,6 +187,15 @@ public static class VoiceAppCommands
             "lock screen",
             "full screen",
             "task view",
+            "file explorer",
+            "run dialog",
+            "windows settings",
+            "task manager",
+            "take screenshot",
+            "clipboard history",
+            "emoji picker",
+            "quick settings",
+            "notification center",
         }),
         new VoiceCapability("voxclick", "app_open", "Open VoxClick windows", new[]
         {

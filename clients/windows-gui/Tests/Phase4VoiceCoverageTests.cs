@@ -215,12 +215,83 @@ public class Phase4VoiceCoverageTests
     [InlineData("print", "ctrl+p")]
     [InlineData("open file", "ctrl+o")]
     [InlineData("lock screen", "win+l")]
+    [InlineData("new window", "ctrl+n")]
+    [InlineData("new private window", "ctrl+shift+n")]
+    [InlineData("home page", "alt+home")]
+    [InlineData("show downloads", "ctrl+j")]
+    [InlineData("find next", "f3")]
+    [InlineData("find previous", "shift+f3")]
+    [InlineData("rename file", "f2")]
+    [InlineData("paste without formatting", "ctrl+shift+v")]
+    [InlineData("next desktop", "win+ctrl+right")]
+    [InlineData("previous desktop", "win+ctrl+left")]
+    [InlineData("minimize all windows", "win+m")]
+    [InlineData("open file explorer", "win+e")]
+    [InlineData("open run dialog", "win+r")]
+    [InlineData("open windows settings", "win+i")]
+    [InlineData("open task manager", "ctrl+shift+esc")]
+    [InlineData("take screenshot", "win+shift+s")]
+    [InlineData("open clipboard history", "win+v")]
+    [InlineData("open emoji", "win+period")]
+    [InlineData("quick settings", "win+a")]
+    [InlineData("notification center", "win+n")]
     public void New_Browser_Editing_And_System_Shortcuts_Map_To_Expected_Keys(string input, string key)
     {
         var decision = Route(input);
         decision.Kind.Should().Be(RouteKind.Local);
         decision.Intent.Should().Be("press");
         decision.Target.Should().Be(key);
+    }
+
+    [Theory]
+    [InlineData("read screen")]
+    [InlineData("read window text")]
+    [InlineData("read my screen")]
+    [InlineData("read the screen")]
+    [InlineData("read screen text")]
+    [InlineData("copy screen text")]
+    [InlineData("copy text from screen")]
+    [InlineData("copy the screen text")]
+    [InlineData("what text is on screen")]
+    [InlineData("what text is on my screen")]
+    [InlineData("what's written on screen")]
+    [InlineData("what is written on screen")]
+    public void Read_Screen_Aliases_Stay_Local(string input)
+    {
+        var decision = Route(input);
+        decision.Kind.Should().Be(RouteKind.Local);
+        decision.Intent.Should().Be("read_screen");
+    }
+
+    [Theory]
+    [InlineData("calendar", "https://calendar.google.com")]
+    [InlineData("google docs", "https://docs.google.com")]
+    [InlineData("google sheets", "https://docs.google.com/spreadsheets")]
+    [InlineData("google slides", "https://docs.google.com/presentation")]
+    [InlineData("outlook", "https://outlook.live.com")]
+    [InlineData("discord", "https://discord.com/app")]
+    [InlineData("telegram", "https://web.telegram.org")]
+    [InlineData("notion", "https://www.notion.so")]
+    [InlineData("figma", "https://www.figma.com")]
+    [InlineData("canva", "https://www.canva.com")]
+    [InlineData("microsoft teams", "https://teams.microsoft.com")]
+    [InlineData("zoom", "https://zoom.us")]
+    [InlineData("google meet", "https://meet.google.com")]
+    [InlineData("google translate", "https://translate.google.com")]
+    [InlineData("google keep", "https://keep.google.com")]
+    [InlineData("google photos", "https://photos.google.com")]
+    [InlineData("bing", "https://www.bing.com")]
+    [InlineData("duckduckgo", "https://duckduckgo.com")]
+    [InlineData("threads", "https://www.threads.net")]
+    [InlineData("bluesky", "https://bsky.app")]
+    [InlineData("trello", "https://trello.com")]
+    [InlineData("slack", "https://app.slack.com")]
+    [InlineData("dropbox", "https://www.dropbox.com")]
+    [InlineData("onedrive", "https://onedrive.live.com")]
+    public void Common_Sites_Resolve_To_Expected_Urls(string phrase, string expectedUrl)
+    {
+        CommandRouter.TryCommonSiteUrl(phrase, out var url).Should().BeTrue();
+        url.Should().Be(expectedUrl);
     }
 
     [Fact]

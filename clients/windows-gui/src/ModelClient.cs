@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Text;
@@ -463,50 +464,604 @@ internal static class ModelClient
         var t = (text ?? "").Trim();
         return t.Length <= max ? t : t[..max] + "…";
     }
+    internal static TimeSpan? ParseRetryAfter(HttpResponseHeaders? headers)
+    {
+        if (headers == null) return null;
+        if (headers.RetryAfter != null)
+        {
+            if (headers.RetryAfter.Delta is { } delta) return delta;
+            if (headers.RetryAfter.Date is { } date)
+            {
+                var wait = date - DateTimeOffset.UtcNow;
+                return wait > TimeSpan.Zero ? wait : TimeSpan.FromSeconds(1);
+            }
+        }
+        if (headers.TryGetValues("retry-after-ms", out var values))
+        {
+            foreach (var value in values)
+            {
+                if (double.TryParse(value, System.Globalization.NumberStyles.Float,
+                        System.Globalization.CultureInfo.InvariantCulture, out var ms) && ms > 0)
+                {
+                    return TimeSpan.FromMilliseconds(ms);
+                }
+            }
+        }
+        return null;
+    }
+
+    internal static ModelCallException CreateFailure(
+        ModelEndpoint endpoint, int statusCode, string detail, bool timedOut, TimeSpan? retryAfter = null)
+    {
+        var kind = timedOut
+            ? ModelFailureKind.Timeout
+            : ModelFailoverPolicy.ClassifyStatus(statusCode, detail);
+        var classified = ClassifyFailure(endpoint, statusCode, detail ?? "", timedOut);
+        return new ModelCallException(timedOut ? 0 : statusCode, kind, classified.Message, retryAfter, detail ?? "");
+    }
+
+    private static ModelCallException EventFailure(ModelEndpoint endpoint, string detail) =>
+        new(0, ModelFailureKind.Server, $"{EndpointName(endpoint)}: {detail}", detail: detail);
+
+    private static ModelCallException FormatFailure(ModelEndpoint endpoint, string detail) =>
+        new(0, ModelFailureKind.Format, $"{EndpointName(endpoint)}: response was not valid JSON.",
+            detail: Truncate(detail, 160));
+
+    private static string ShortEndpointLabel(ModelEndpoint endpoint)
+    {
+        var name = string.IsNullOrWhiteSpace(endpoint.Model) ? endpoint.Vendor : endpoint.Model;
+        return name.Length <= 28 ? name : name[..28] + "…";
+    }
+
     public static async Task<string> CallJsonAsync(
         ModelEndpoint endpoint,
         string geminiPayloadJson,
         Action<string>? onText,
         CancellationToken token)
     {
-        if (endpoint.Protocol == ModelProtocol.Gemini)
+        if (ModelHealth.TryGetActive(endpoint, out var cooldown))
         {
-            return await GeminiClient.CallJsonAsync(
-                endpoint.ApiKey, endpoint.Model, geminiPayloadJson, onText, token, endpoint.BaseUrl).ConfigureAwait(false);
+            throw ModelHealth.CooldownException(cooldown);
         }
-        if (endpoint.Protocol == ModelProtocol.Anthropic)
+        try
         {
-            return await CallAnthropicAsync(endpoint, geminiPayloadJson, onText, token).ConfigureAwait(false);
+            string result;
+            if (endpoint.Protocol == ModelProtocol.Gemini)
+            {
+                result = await GeminiClient.CallJsonAsync(
+                    endpoint.ApiKey, endpoint.Model, geminiPayloadJson, onText, token,
+                    endpoint.BaseUrl, endpoint).ConfigureAwait(false);
+            }
+            else if (endpoint.Protocol == ModelProtocol.Anthropic)
+            {
+                result = await CallAnthropicAsync(endpoint, geminiPayloadJson, onText, token).ConfigureAwait(false);
+            }
+            else
+            {
+                result = await CallOpenAICompatibleAsync(endpoint, geminiPayloadJson, onText, token).ConfigureAwait(false);
+            }
+            ModelHealth.ReportSuccess(endpoint);
+            return result;
         }
-        return await CallOpenAICompatibleAsync(endpoint, geminiPayloadJson, onText, token).ConfigureAwait(false);
+        catch (OperationCanceledException) when (!token.IsCancellationRequested)
+        {
+            var timeout = CreateFailure(endpoint, 0, "timed out", timedOut: true);
+            ModelHealth.ReportFailure(endpoint, timeout);
+            throw timeout;
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (ModelCallException ex)
+        {
+            ModelHealth.ReportFailure(endpoint, ex);
+            throw;
+        }
+        catch (HttpRequestException ex)
+        {
+            var wrapped = CreateFailure(endpoint, 0, ex.Message, timedOut: false);
+            ModelHealth.ReportFailure(endpoint, wrapped);
+            throw wrapped;
+        }
+    }
+
+    /// <summary>
+    /// Calls the primary endpoint and, when configured, falls back to other
+    /// endpoints. A fallback is hedged after <paramref name="hedgeAfterMs"/>
+    /// if the primary has produced no content yet; the first endpoint to emit
+    /// text wins and the other attempts are cancelled. Failures (429, auth,
+    /// quota, 5xx, timeout, network) fail fast into the next candidate — the
+    /// same endpoint is never retried after a failure.
+    /// </summary>
+    public static async Task<string> CallJsonWithFallbackAsync(
+        ModelEndpoint primary,
+        IReadOnlyList<ModelEndpoint>? fallbacks,
+        string geminiPayloadJson,
+        Action<string>? onText,
+        CancellationToken token,
+        int hedgeAfterMs = ModelFailoverPolicy.DefaultHedgeAfterMs)
+    {
+        var all = new List<ModelEndpoint>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        void AddCandidate(ModelEndpoint? endpoint)
+        {
+            if (endpoint == null || !endpoint.Usable) return;
+            if (seen.Add(ModelFailoverPolicy.EndpointKey(endpoint))) all.Add(endpoint);
+        }
+        AddCandidate(primary);
+        if (fallbacks != null)
+        {
+            foreach (var fallback in fallbacks) AddCandidate(fallback);
+        }
+        if (all.Count == 0)
+        {
+            throw new ModelCallException(0, ModelFailureKind.None,
+                primary.Usable ? "No model endpoint configured." : primary.UnusableReason);
+        }
+
+        var candidates = all.Where(endpoint => !ModelHealth.TryGetActive(endpoint, out _)).ToList();
+        if (candidates.Count == 0)
+        {
+            if (ModelHealth.TryGetActive(all[0], out var active)) throw ModelHealth.CooldownException(active);
+            throw new ModelCallException(0, ModelFailureKind.Unknown, "No model endpoint is available.");
+        }
+
+        var gate = new object();
+        var attemptCts = new Dictionary<int, CancellationTokenSource>();
+        var attemptEndpoints = new Dictionary<int, ModelEndpoint>();
+        var tasks = new Dictionary<int, Task<string>>();
+        var marked = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var winner = -1;
+        var nextAttempt = 0;
+        var nextCandidate = 0;
+        ModelCallException? lastError = null;
+
+        void MarkEndpoint(ModelEndpoint endpoint, bool fallback)
+        {
+            var key = $"{endpoint.Vendor}|{endpoint.Model}";
+            if (marked.Add(key))
+            {
+                LatencyTrace.MarkCurrentOnce("model:" + ShortEndpointLabel(endpoint));
+            }
+            if (fallback) LatencyTrace.MarkCurrentOnce("fallback-start");
+        }
+
+        void CancelExcept(int keep)
+        {
+            List<CancellationTokenSource>? cancel = null;
+            lock (gate)
+            {
+                foreach (var pair in attemptCts)
+                {
+                    if (pair.Key == keep) continue;
+                    (cancel ??= new List<CancellationTokenSource>()).Add(pair.Value);
+                }
+            }
+            if (cancel == null) return;
+            foreach (var cts in cancel)
+            {
+                try { cts.Cancel(); } catch { }
+            }
+        }
+
+        void Launch(ModelEndpoint endpoint, bool fallback)
+        {
+            var idx = nextAttempt++;
+            var cts = CancellationTokenSource.CreateLinkedTokenSource(token);
+            attemptCts[idx] = cts;
+            attemptEndpoints[idx] = endpoint;
+            MarkEndpoint(endpoint, fallback);
+            Action<string> wrapped = full =>
+            {
+                bool forward;
+                lock (gate)
+                {
+                    if (winner == -1) winner = idx;
+                    forward = winner == idx;
+                }
+                if (!forward) return;
+                CancelExcept(idx);
+                onText?.Invoke(full);
+            };
+            tasks[idx] = CallJsonAsync(endpoint, geminiPayloadJson, wrapped, cts.Token);
+        }
+
+        bool TryLaunchNext()
+        {
+            while (nextCandidate < candidates.Count)
+            {
+                var endpoint = candidates[nextCandidate];
+                var fallback = nextCandidate > 0;
+                nextCandidate++;
+                if (ModelHealth.TryGetActive(endpoint, out var cooldown))
+                {
+                    lastError ??= ModelHealth.CooldownException(cooldown);
+                    continue;
+                }
+                Launch(endpoint, fallback);
+                return true;
+            }
+            return false;
+        }
+
+        try
+        {
+            TryLaunchNext();
+            if (tasks.TryGetValue(0, out var primaryTask) &&
+                candidates.Count > 1 && nextCandidate < candidates.Count)
+            {
+                if (hedgeAfterMs > 0)
+                {
+                    var delay = Task.Delay(hedgeAfterMs, token);
+                    var first = await Task.WhenAny(primaryTask, delay).ConfigureAwait(false);
+                    if (first == delay)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        bool primaryRunning;
+                        bool hasWinner;
+                        lock (gate)
+                        {
+                            primaryRunning = !primaryTask.IsCompleted;
+                            hasWinner = winner != -1;
+                        }
+                        if (primaryRunning && !hasWinner && nextCandidate < candidates.Count)
+                        {
+                            var fallbackEndpoint = candidates[nextCandidate];
+                            nextCandidate++;
+                            if (!ModelHealth.TryGetActive(fallbackEndpoint, out _))
+                            {
+                                Launch(fallbackEndpoint, fallback: true);
+                            }
+                            else
+                            {
+                                TryLaunchNext();
+                            }
+                        }
+                    }
+                }
+                else
+                {
+                    TryLaunchNext();
+                }
+            }
+
+            while (true)
+            {
+                if (tasks.Count == 0)
+                {
+                    if (!TryLaunchNext()) break;
+                    continue;
+                }
+                var done = await Task.WhenAny(tasks.Values).ConfigureAwait(false);
+                var idx = tasks.First(pair => ReferenceEquals(pair.Value, done)).Key;
+                tasks.Remove(idx);
+                try
+                {
+                    var text = await done.ConfigureAwait(false);
+                    bool isWinner;
+                    lock (gate)
+                    {
+                        if (winner == -1) winner = idx;
+                        isWinner = winner == idx;
+                    }
+                    if (isWinner && !string.IsNullOrWhiteSpace(text))
+                    {
+                        CancelExcept(idx);
+                        return text;
+                    }
+                    if (isWinner)
+                    {
+                        lock (gate)
+                        {
+                            if (winner == idx) winner = -1;
+                        }
+                        var ep = attemptEndpoints[idx];
+                        lastError = new ModelCallException(0, ModelFailureKind.Format,
+                            $"{EndpointName(ep)}: returned an empty reply.");
+                    }
+                }
+                catch (OperationCanceledException) when (!token.IsCancellationRequested)
+                {
+                    lock (gate)
+                    {
+                        if (winner == idx) winner = -1;
+                    }
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
+                catch (ModelCallException ex)
+                {
+                    lastError = ex;
+                    lock (gate)
+                    {
+                        if (winner == idx) winner = -1;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    lastError = new ModelCallException(0, ModelFailureKind.Network,
+                        $"{EndpointName(attemptEndpoints[idx])}: {ex.Message}", detail: ex.Message, inner: ex);
+                    lock (gate)
+                    {
+                        if (winner == idx) winner = -1;
+                    }
+                }
+
+                if (tasks.Count == 0)
+                {
+                    TryLaunchNext();
+                }
+            }
+        }
+        finally
+        {
+            CancelExcept(-1);
+            if (tasks.Count > 0)
+            {
+                try
+                {
+                    await Task.WhenAll(tasks.Values).WaitAsync(TimeSpan.FromMilliseconds(300))
+                        .ConfigureAwait(false);
+                }
+                catch
+                {
+                    // Losing attempts are cancelled; observe their errors.
+                }
+            }
+            foreach (var cts in attemptCts.Values)
+            {
+                try { cts.Dispose(); } catch { }
+            }
+        }
+
+        if (token.IsCancellationRequested) token.ThrowIfCancellationRequested();
+        throw lastError ?? new ModelCallException(0, ModelFailureKind.Unknown,
+            "No model endpoint could complete the request.");
     }
 
     private static async Task<string> CallAnthropicAsync(
         ModelEndpoint endpoint, string geminiPayloadJson, Action<string>? onText, CancellationToken token)
     {
-        var url = endpoint.BaseUrl.TrimEnd('/') + "/messages";
         var payload = ModelEndpoints.ToAnthropicMessagesPayload(endpoint, geminiPayloadJson);
+        try
+        {
+            return await StreamAnthropicAsync(endpoint, payload, stream: true, onText, token).ConfigureAwait(false);
+        }
+        catch (ModelCallException ex) when (ex.StatusCode == 400)
+        {
+            // Some compatible proxies only accept non-streaming Messages.
+            return await StreamAnthropicAsync(endpoint, payload, stream: false, onText, token).ConfigureAwait(false);
+        }
+    }
+
+    private static async Task<string> StreamAnthropicAsync(
+        ModelEndpoint endpoint, string payloadJson, bool stream, Action<string>? onText, CancellationToken token)
+    {
+        var url = endpoint.BaseUrl.TrimEnd('/') + "/messages";
+        var bodyPayload = payloadJson;
+        if (stream)
+        {
+            var obj = JsonNode.Parse(payloadJson) as JsonObject ?? new JsonObject();
+            obj["stream"] = true;
+            bodyPayload = obj.ToJsonString();
+        }
         using var req = new HttpRequestMessage(HttpMethod.Post, url)
         {
-            Content = new StringContent(payload, Encoding.UTF8, "application/json"),
+            Content = new StringContent(bodyPayload, Encoding.UTF8, "application/json"),
         };
         req.Headers.TryAddWithoutValidation("x-api-key", endpoint.ApiKey.Trim());
         req.Headers.TryAddWithoutValidation("anthropic-version", AnthropicVersion);
 
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
-        timeout.CancelAfter(TimeSpan.FromSeconds(60));
-        using var resp = await GeminiClient.Shared.SendAsync(req, timeout.Token).ConfigureAwait(false);
-        var body = await resp.Content.ReadAsStringAsync(timeout.Token).ConfigureAwait(false);
-        if (!resp.IsSuccessStatusCode)
+        timeout.CancelAfter(TimeSpan.FromSeconds(stream ? 60 : 45));
+
+        HttpResponseMessage resp;
+        try
         {
-            var detail = ExtractBodyError(body);
-            if (detail.Length == 0) detail = $"HTTP {(int)resp.StatusCode}";
-            throw new HttpRequestException($"{endpoint.Vendor} at {endpoint.BaseUrl}: {detail}");
+            resp = await GeminiClient.Shared.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false);
         }
-        var (reply, error) = ExtractAnthropicReply(body);
-        if (error.Length > 0) throw new HttpRequestException($"{endpoint.Vendor} at {endpoint.BaseUrl}: {error}");
-        if (reply.Length > 0) onText?.Invoke(reply);
-        return ModelEndpoints.StripCodeFence(reply);
+        catch (OperationCanceledException) when (!token.IsCancellationRequested)
+        {
+            throw CreateFailure(endpoint, 0, "timed out connecting", timedOut: true);
+        }
+        catch (HttpRequestException ex)
+        {
+            throw CreateFailure(endpoint, 0, ex.Message, timedOut: false);
+        }
+
+        using (resp)
+        {
+            LatencyTrace.MarkCurrentOnce("http-headers");
+            if (!resp.IsSuccessStatusCode)
+            {
+                string body;
+                try
+                {
+                    body = await resp.Content.ReadAsStringAsync(timeout.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (!token.IsCancellationRequested)
+                {
+                    throw CreateFailure(endpoint, 0, "timed out reading error response", timedOut: true);
+                }
+                catch (Exception ex) when (ex is IOException or HttpRequestException)
+                {
+                    throw CreateFailure(endpoint, 0, ex.Message, timedOut: false);
+                }
+                var detail = ExtractBodyError(body);
+                if (detail.Length == 0) detail = $"HTTP {(int)resp.StatusCode}";
+                throw CreateFailure(endpoint, (int)resp.StatusCode, detail, timedOut: false,
+                    ParseRetryAfter(resp.Headers));
+            }
+
+            if (!stream)
+            {
+                string body;
+                try
+                {
+                    body = await resp.Content.ReadAsStringAsync(timeout.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (!token.IsCancellationRequested)
+                {
+                    throw CreateFailure(endpoint, 0, "timed out reading response", timedOut: true);
+                }
+                catch (Exception ex) when (ex is IOException or HttpRequestException)
+                {
+                    throw CreateFailure(endpoint, 0, ex.Message, timedOut: false);
+                }
+                LatencyTrace.MarkCurrentOnce("first-byte");
+                var parsed = ParseAnthropicMessage(body, endpoint);
+                if (parsed.Reasoning.Length > 0) LatencyTrace.MarkCurrentOnce("first-reasoning");
+                if (parsed.Reply.Length > 0)
+                {
+                    LatencyTrace.MarkCurrentOnce("first-content");
+                    onText?.Invoke(parsed.Reply);
+                }
+                return ModelEndpoints.StripCodeFence(parsed.Reply);
+            }
+
+            Stream streamBody;
+            try
+            {
+                streamBody = await resp.Content.ReadAsStreamAsync(timeout.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!token.IsCancellationRequested)
+            {
+                throw CreateFailure(endpoint, 0, "timed out reading response", timedOut: true);
+            }
+            catch (Exception ex) when (ex is IOException or HttpRequestException)
+            {
+                throw CreateFailure(endpoint, 0, ex.Message, timedOut: false);
+            }
+
+            await using (streamBody)
+            using (var reader = new StreamReader(streamBody, Encoding.UTF8))
+            {
+                var full = new StringBuilder();
+                while (true)
+                {
+                    token.ThrowIfCancellationRequested();
+                    string? line;
+                    try
+                    {
+                        line = await reader.ReadLineAsync(timeout.Token).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (!token.IsCancellationRequested)
+                    {
+                        throw CreateFailure(endpoint, 0, "timed out while streaming", timedOut: true);
+                    }
+                    catch (Exception ex) when (ex is IOException or HttpRequestException)
+                    {
+                        throw CreateFailure(endpoint, 0, ex.Message, timedOut: false);
+                    }
+                    if (line == null) break;
+                    LatencyTrace.MarkCurrentOnce("first-byte");
+                    if (!line.StartsWith("data:", StringComparison.Ordinal)) continue;
+                    var data = line.Substring(5).Trim();
+                    if (data.Length == 0 || data == "[DONE]") continue;
+
+                    try
+                    {
+                        using var doc = JsonDocument.Parse(data);
+                        var root = doc.RootElement;
+                        if (root.TryGetProperty("error", out var error))
+                        {
+                            throw EventFailure(endpoint, ExtractErrorMessage(error));
+                        }
+                        if (root.TryGetProperty("type", out var type) &&
+                            type.ValueKind == JsonValueKind.String &&
+                            type.GetString() == "error")
+                        {
+                            var detail = root.TryGetProperty("error", out var errEl) ? ExtractErrorMessage(errEl) : Truncate(data, 160);
+                            throw EventFailure(endpoint, detail);
+                        }
+                        string text = "";
+                        if (root.TryGetProperty("delta", out var delta) && delta.ValueKind == JsonValueKind.Object)
+                        {
+                            var deltaType = delta.TryGetProperty("type", out var t) && t.ValueKind == JsonValueKind.String
+                                ? t.GetString() ?? "" : "";
+                            if (deltaType == "thinking_delta")
+                            {
+                                LatencyTrace.MarkCurrentOnce("first-reasoning");
+                                continue;
+                            }
+                            if (delta.TryGetProperty("text", out var dt) && dt.ValueKind == JsonValueKind.String)
+                            {
+                                text = dt.GetString() ?? "";
+                            }
+                        }
+                        else if (root.TryGetProperty("content_block", out var block) && block.ValueKind == JsonValueKind.Object)
+                        {
+                            var blockType = block.TryGetProperty("type", out var bt) && bt.ValueKind == JsonValueKind.String
+                                ? bt.GetString() ?? "" : "";
+                            if (blockType == "thinking")
+                            {
+                                LatencyTrace.MarkCurrentOnce("first-reasoning");
+                                continue;
+                            }
+                            if (blockType == "text" && block.TryGetProperty("text", out var btEl) &&
+                                btEl.ValueKind == JsonValueKind.String)
+                            {
+                                text = btEl.GetString() ?? "";
+                            }
+                        }
+                        if (text.Length == 0) continue;
+                        full.Append(text);
+                        LatencyTrace.MarkCurrentOnce("first-content");
+                        onText?.Invoke(ModelEndpoints.StripCodeFence(full.ToString()));
+                    }
+                    catch (JsonException)
+                    {
+                        // Incomplete SSE frame; skip it.
+                    }
+                }
+                return ModelEndpoints.StripCodeFence(full.ToString());
+            }
+        }
+    }
+
+    private static (string Reply, string Reasoning) ParseAnthropicMessage(string body, ModelEndpoint endpoint)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(body);
+            var root = doc.RootElement;
+            if (root.TryGetProperty("error", out var error))
+            {
+                throw EventFailure(endpoint, ExtractErrorMessage(error));
+            }
+            var reply = new StringBuilder();
+            var reasoning = new StringBuilder();
+            if (root.TryGetProperty("content", out var content) && content.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var block in content.EnumerateArray())
+                {
+                    var blockType = block.TryGetProperty("type", out var type) &&
+                                    type.ValueKind == JsonValueKind.String ? type.GetString() ?? "" : "";
+                    if (blockType == "thinking")
+                    {
+                        if (block.TryGetProperty("thinking", out var thinking) &&
+                            thinking.ValueKind == JsonValueKind.String)
+                        {
+                            reasoning.Append(thinking.GetString());
+                        }
+                        continue;
+                    }
+                    if (blockType == "text" && block.TryGetProperty("text", out var text) &&
+                        text.ValueKind == JsonValueKind.String)
+                    {
+                        reply.Append(text.GetString());
+                    }
+                }
+            }
+            return (reply.ToString(), reasoning.ToString());
+        }
+        catch (JsonException)
+        {
+            throw FormatFailure(endpoint, body);
+        }
     }
 
     private static async Task<string> CallOpenAICompatibleAsync(
@@ -517,47 +1072,14 @@ internal static class ModelClient
         {
             return await StreamChatAsync(endpoint, chatPayload, stream: true, onText, token).ConfigureAwait(false);
         }
-        catch (OperationCanceledException)
+        catch (ModelCallException ex) when (ModelFailoverPolicy.ShouldRetryPlain(ex))
         {
-            throw;
-        }
-        catch (Exception streamError)
-        {
-            try
-            {
-                // Retry plainer: some compatible servers reject
-                // response_format/stream_options; the prompts already
-                // demand JSON-only, so dropping it is safe.
-                var plain = ModelEndpoints.StripCodeFence(
-                    await StreamChatAsync(endpoint, WithoutResponseFormat(chatPayload), stream: false, onText, token).ConfigureAwait(false));
-                return plain;
-            }
-            catch (OperationCanceledException)
-            {
-                throw;
-            }
-            catch (Exception fallbackError)
-            {
-                throw new HttpRequestException(
-                    fallbackError.Message.Length > 0 ? fallbackError.Message : streamError.Message, fallbackError);
-            }
-        }
-    }
-
-    private static string WithoutResponseFormat(string chatPayloadJson)
-    {
-        try
-        {
-            var obj = System.Text.Json.Nodes.JsonNode.Parse(chatPayloadJson) as System.Text.Json.Nodes.JsonObject;
-            if (obj == null) return chatPayloadJson;
-            obj.Remove("response_format");
-            obj.Remove("stream_options");
-            obj.Remove("stream");
-            return obj.ToJsonString();
-        }
-        catch (JsonException)
-        {
-            return chatPayloadJson;
+            // Only schema/stream incompatibilities (400) get one plain retry;
+            // 429/quota/auth/server/timeout failures fail fast so the caller
+            // can move to a fallback without duplicating the request.
+            var retryPayload = ModelFailoverPolicy.BuildPlainRetryPayload(chatPayload, $"{ex.Detail} {ex.Message}");
+            var plain = await StreamChatAsync(endpoint, retryPayload, stream: false, onText, token).ConfigureAwait(false);
+            return ModelEndpoints.StripCodeFence(plain);
         }
     }
 
@@ -568,10 +1090,9 @@ internal static class ModelClient
         if (stream)
         {
             // Add stream:true (+ usage) without disturbing the translated body.
-            var obj = System.Text.Json.Nodes.JsonNode.Parse(chatPayloadJson) as System.Text.Json.Nodes.JsonObject
-                      ?? new System.Text.Json.Nodes.JsonObject();
+            var obj = JsonNode.Parse(chatPayloadJson) as JsonObject ?? new JsonObject();
             obj["stream"] = true;
-            obj["stream_options"] = new System.Text.Json.Nodes.JsonObject { ["include_usage"] = true };
+            obj["stream_options"] = new JsonObject { ["include_usage"] = true };
             payload = obj.ToJsonString();
         }
 
@@ -588,39 +1109,119 @@ internal static class ModelClient
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
         timeout.CancelAfter(TimeSpan.FromSeconds(stream ? 60 : 45));
 
-        var http = GeminiClient.Shared;
-        using var resp = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false);
-        if (!resp.IsSuccessStatusCode)
+        HttpResponseMessage resp;
+        try
         {
-            var body = await resp.Content.ReadAsStringAsync(timeout.Token).ConfigureAwait(false);
-            throw new HttpRequestException(ExtractError(body, (int)resp.StatusCode, endpoint));
+            resp = await GeminiClient.Shared.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested)
+        {
+            throw CreateFailure(endpoint, 0, "timed out connecting", timedOut: true);
+        }
+        catch (HttpRequestException ex)
+        {
+            throw CreateFailure(endpoint, 0, ex.Message, timedOut: false);
         }
 
-        if (!stream)
+        using (resp)
         {
-            var body = await resp.Content.ReadAsStringAsync(timeout.Token).ConfigureAwait(false);
-            var text = ExtractChatText(body);
-            if (text.Length > 0) onText?.Invoke(text);
-            return text;
-        }
+            LatencyTrace.MarkCurrentOnce("http-headers");
+            if (!resp.IsSuccessStatusCode)
+            {
+                string body;
+                try
+                {
+                    body = await resp.Content.ReadAsStringAsync(timeout.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (!token.IsCancellationRequested)
+                {
+                    throw CreateFailure(endpoint, 0, "timed out reading error response", timedOut: true);
+                }
+                catch (Exception ex) when (ex is IOException or HttpRequestException)
+                {
+                    throw CreateFailure(endpoint, 0, ex.Message, timedOut: false);
+                }
+                var detail = ExtractBodyError(body);
+                if (detail.Length == 0) detail = $"HTTP {(int)resp.StatusCode}";
+                throw CreateFailure(endpoint, (int)resp.StatusCode, detail, timedOut: false,
+                    ParseRetryAfter(resp.Headers));
+            }
 
-        await using var streamBody = await resp.Content.ReadAsStreamAsync(timeout.Token).ConfigureAwait(false);
-        using var reader = new StreamReader(streamBody, Encoding.UTF8);
-        var full = new StringBuilder();
-        while (true)
-        {
-            token.ThrowIfCancellationRequested();
-            var line = await reader.ReadLineAsync(timeout.Token).ConfigureAwait(false);
-            if (line == null) break;
-            if (!line.StartsWith("data:", StringComparison.Ordinal)) continue;
-            var data = line.Substring(5).Trim();
-            if (data.Length == 0 || data == "[DONE]") continue;
-            var delta = ExtractDeltaText(data);
-            if (delta.Length == 0) continue;
-            full.Append(delta);
-            onText?.Invoke(ModelEndpoints.StripCodeFence(full.ToString()));
+            if (!stream)
+            {
+                string body;
+                try
+                {
+                    body = await resp.Content.ReadAsStringAsync(timeout.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (!token.IsCancellationRequested)
+                {
+                    throw CreateFailure(endpoint, 0, "timed out reading response", timedOut: true);
+                }
+                catch (Exception ex) when (ex is IOException or HttpRequestException)
+                {
+                    throw CreateFailure(endpoint, 0, ex.Message, timedOut: false);
+                }
+                LatencyTrace.MarkCurrentOnce("first-byte");
+                var parsed = ParseChatCompletion(body, endpoint);
+                if (parsed.Reasoning.Length > 0) LatencyTrace.MarkCurrentOnce("first-reasoning");
+                if (parsed.Content.Length > 0)
+                {
+                    LatencyTrace.MarkCurrentOnce("first-content");
+                    onText?.Invoke(parsed.Content);
+                }
+                return parsed.Content;
+            }
+
+            Stream streamBody;
+            try
+            {
+                streamBody = await resp.Content.ReadAsStreamAsync(timeout.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!token.IsCancellationRequested)
+            {
+                throw CreateFailure(endpoint, 0, "timed out reading response", timedOut: true);
+            }
+            catch (Exception ex) when (ex is IOException or HttpRequestException)
+            {
+                throw CreateFailure(endpoint, 0, ex.Message, timedOut: false);
+            }
+
+            await using (streamBody)
+            using (var reader = new StreamReader(streamBody, Encoding.UTF8))
+            {
+                var full = new StringBuilder();
+                while (true)
+                {
+                    token.ThrowIfCancellationRequested();
+                    string? line;
+                    try
+                    {
+                        line = await reader.ReadLineAsync(timeout.Token).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (!token.IsCancellationRequested)
+                    {
+                        throw CreateFailure(endpoint, 0, "timed out while streaming", timedOut: true);
+                    }
+                    catch (Exception ex) when (ex is IOException or HttpRequestException)
+                    {
+                        throw CreateFailure(endpoint, 0, ex.Message, timedOut: false);
+                    }
+                    if (line == null) break;
+                    LatencyTrace.MarkCurrentOnce("first-byte");
+                    if (!line.StartsWith("data:", StringComparison.Ordinal)) continue;
+                    var data = line.Substring(5).Trim();
+                    if (data.Length == 0 || data == "[DONE]") continue;
+                    var parsed = ParseChatDelta(data, endpoint);
+                    if (parsed.Reasoning.Length > 0) LatencyTrace.MarkCurrentOnce("first-reasoning");
+                    if (parsed.Content.Length == 0) continue;
+                    full.Append(parsed.Content);
+                    LatencyTrace.MarkCurrentOnce("first-content");
+                    onText?.Invoke(ModelEndpoints.StripCodeFence(full.ToString()));
+                }
+                return ModelEndpoints.StripCodeFence(full.ToString());
+            }
         }
-        return ModelEndpoints.StripCodeFence(full.ToString());
     }
 
     /// <summary>
@@ -652,40 +1253,7 @@ internal static class ModelClient
         return ModelEndpoints.ParseModels(body);
     }
 
-    private static string ExtractDeltaText(string dataJson)
-    {
-        try
-        {
-            using var doc = JsonDocument.Parse(dataJson);
-            var root = doc.RootElement;
-            if (root.TryGetProperty("error", out var error))
-            {
-                throw new HttpRequestException(ExtractErrorMessage(error));
-            }
-            if (!root.TryGetProperty("choices", out var choices) || choices.GetArrayLength() == 0)
-            {
-                return "";
-            }
-            var choice = choices[0];
-            if (choice.TryGetProperty("delta", out var delta) &&
-                delta.TryGetProperty("content", out var content) && content.ValueKind == JsonValueKind.String)
-            {
-                return content.GetString() ?? "";
-            }
-            if (choice.TryGetProperty("message", out var message) &&
-                message.TryGetProperty("content", out var msg) && msg.ValueKind == JsonValueKind.String)
-            {
-                return msg.GetString() ?? "";
-            }
-        }
-        catch (JsonException)
-        {
-            // Incomplete SSE frame: skip it, keep reading.
-        }
-        return "";
-    }
-
-    private static string ExtractChatText(string bodyJson)
+    private static (string Content, string Reasoning) ParseChatCompletion(string bodyJson, ModelEndpoint endpoint)
     {
         try
         {
@@ -693,49 +1261,116 @@ internal static class ModelClient
             var root = doc.RootElement;
             if (root.TryGetProperty("error", out var error))
             {
-                throw new HttpRequestException(ExtractErrorMessage(error));
+                throw EventFailure(endpoint, ExtractErrorMessage(error));
             }
             if (root.TryGetProperty("choices", out var choices) && choices.GetArrayLength() > 0)
             {
                 var choice = choices[0];
-                if (choice.TryGetProperty("message", out var message) &&
-                    message.TryGetProperty("content", out var content) && content.ValueKind == JsonValueKind.String)
+                string content = "";
+                string reasoning = "";
+                if (choice.TryGetProperty("message", out var message) && message.ValueKind == JsonValueKind.Object)
                 {
-                    return content.GetString() ?? "";
+                    content = ExtractContentText(message, "content");
+                    reasoning = ExtractReasoning(message);
                 }
-                if (choice.TryGetProperty("text", out var text) && text.ValueKind == JsonValueKind.String)
+                if (content.Length == 0 &&
+                    choice.TryGetProperty("text", out var text) && text.ValueKind == JsonValueKind.String)
                 {
-                    return text.GetString() ?? "";
+                    content = text.GetString() ?? "";
                 }
+                return (content, reasoning);
             }
+            return ("", "");
         }
         catch (JsonException)
         {
-            // Fall through: return the raw body so the caller's JSON parser
-            // produces its usual "unreadable reply" handling.
+            throw FormatFailure(endpoint, bodyJson);
         }
-        return bodyJson;
     }
 
-    private static string ExtractError(string body, int statusCode, ModelEndpoint endpoint)
+    private static (string Content, string Reasoning) ParseChatDelta(string dataJson, ModelEndpoint endpoint)
     {
-        var msg = "";
         try
         {
-            using var doc = JsonDocument.Parse(body);
-            if (doc.RootElement.TryGetProperty("error", out var error)) msg = ExtractErrorMessage(error);
+            using var doc = JsonDocument.Parse(dataJson);
+            var root = doc.RootElement;
+            if (root.TryGetProperty("error", out var error))
+            {
+                throw EventFailure(endpoint, ExtractErrorMessage(error));
+            }
+            if (!root.TryGetProperty("choices", out var choices) || choices.GetArrayLength() == 0)
+            {
+                return ("", "");
+            }
+            var choice = choices[0];
+            string content = "";
+            string reasoning = "";
+            if (choice.TryGetProperty("delta", out var delta) && delta.ValueKind == JsonValueKind.Object)
+            {
+                content = ExtractContentText(delta, "content");
+                reasoning = ExtractReasoning(delta);
+            }
+            if (content.Length == 0 &&
+                choice.TryGetProperty("message", out var message) && message.ValueKind == JsonValueKind.Object)
+            {
+                content = ExtractContentText(message, "content");
+                if (reasoning.Length == 0) reasoning = ExtractReasoning(message);
+            }
+            if (content.Length == 0 &&
+                choice.TryGetProperty("text", out var text) && text.ValueKind == JsonValueKind.String)
+            {
+                content = text.GetString() ?? "";
+            }
+            return (content, reasoning);
         }
         catch (JsonException)
         {
+            // Incomplete SSE frame: skip it, keep reading.
+            return ("", "");
         }
-        if (msg.Length == 0) msg = $"HTTP {statusCode}";
-        return $"{endpoint.Vendor} at {endpoint.BaseUrl}: {msg}";
+    }
+
+    private static string ExtractContentText(JsonElement obj, string propertyName)
+    {
+        if (!obj.TryGetProperty(propertyName, out var content)) return "";
+        if (content.ValueKind == JsonValueKind.String) return content.GetString() ?? "";
+        if (content.ValueKind != JsonValueKind.Array) return "";
+        var sb = new StringBuilder();
+        foreach (var part in content.EnumerateArray())
+        {
+            if (part.ValueKind == JsonValueKind.String)
+            {
+                sb.Append(part.GetString() ?? "");
+                continue;
+            }
+            if (part.ValueKind == JsonValueKind.Object &&
+                part.TryGetProperty("text", out var text) &&
+                text.ValueKind == JsonValueKind.String)
+            {
+                sb.Append(text.GetString() ?? "");
+            }
+        }
+        return sb.ToString();
+    }
+
+    private static string ExtractReasoning(JsonElement obj)
+    {
+        foreach (var name in new[] { "reasoning_content", "reasoning", "reasoning_text" })
+        {
+            if (obj.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String)
+            {
+                var text = value.GetString() ?? "";
+                if (text.Length > 0) return text;
+            }
+        }
+        return "";
     }
 
     private static string ExtractErrorMessage(JsonElement error)
     {
         if (error.ValueKind == JsonValueKind.String) return error.GetString() ?? "";
-        if (error.TryGetProperty("message", out var m) && m.ValueKind == JsonValueKind.String)
+        if (error.ValueKind == JsonValueKind.Object &&
+            error.TryGetProperty("message", out var m) && m.ValueKind == JsonValueKind.String)
         {
             return m.GetString() ?? "";
         }

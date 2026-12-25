@@ -23,6 +23,7 @@ internal static class LocalWhisperServer
     private static readonly HttpClient HealthHttp = new() { Timeout = Timeout.InfiniteTimeSpan };
     private static Process? _process;
     private static Task<bool>? _startTask;
+    private static CancellationTokenSource? _startCts;
     private static volatile bool _stopping;
     private static volatile string _configuredModel = NormalizeModel(
         Environment.GetEnvironmentVariable("VOXCLICK_WHISPER_MODEL_NAME"));
@@ -111,6 +112,9 @@ internal static class LocalWhisperServer
         lock (Gate)
         {
             _stopping = false;
+            _startCts?.Cancel();
+            _startCts?.Dispose();
+            _startCts = null;
             _startTask = null;
         }
         StopProcess();
@@ -175,7 +179,10 @@ internal static class LocalWhisperServer
         lock (Gate)
         {
             if (_startTask is { IsCompleted: false }) return _startTask;
-            _startTask = StartCoreAsync(token);
+            _startCts?.Cancel();
+            _startCts?.Dispose();
+            _startCts = CancellationTokenSource.CreateLinkedTokenSource(token);
+            _startTask = StartCoreAsync(_startCts.Token);
             return _startTask;
         }
     }
@@ -368,6 +375,9 @@ internal static class LocalWhisperServer
         _stopping = true;
         lock (Gate)
         {
+            _startCts?.Cancel();
+            _startCts?.Dispose();
+            _startCts = null;
             _startTask = null;
         }
         StopProcess();
