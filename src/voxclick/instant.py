@@ -747,6 +747,49 @@ def _chain_pieces(text: str) -> list[tuple[str, int]] | None:
     return pieces if len(pieces) >= 2 else None
 
 
+_SAFE_PARTIAL_KEYS = frozenset(
+    {
+        ("control", "tab"),
+        ("control", "shift", "tab"),
+        ("control", "="),
+        ("control", "-"),
+        ("cmd", "="),
+        ("cmd", "-"),
+        ("media_play_pause",),
+        ("media_next",),
+        ("media_prev",),
+        ("volume_mute",),
+        ("volume_up",),
+        ("volume_down",),
+    }
+)
+
+
+def match_early_partial(
+    text: str,
+    *,
+    last_scroll: tuple[float, int, int] | None = None,
+    now: float | None = None,
+    platform: str | None = None,
+) -> Intent | None:
+    """The safe subset of :func:`match` that may act on a live partial.
+
+    Only reversible, idempotent-ish local commands qualify: scrolling,
+    repeating a recent scroll, tab switching and zoom. Anything that can
+    submit, delete or type waits for the final transcript.
+    """
+    intent = match(text, last_scroll=last_scroll, now=now, platform=platform)
+    if intent is None:
+        return None
+    if intent.kind in {"scroll", "repeat"}:
+        return intent
+    if intent.kind == "press":
+        keys = tuple(k.lower() for k in intent.keys)
+        if keys in _SAFE_PARTIAL_KEYS:
+            return intent
+    return None
+
+
 def match_chain(
     text: str,
     *,

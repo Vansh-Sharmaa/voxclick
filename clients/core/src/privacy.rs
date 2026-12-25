@@ -287,6 +287,24 @@ pub fn frontmost_for_wire(frontmost: Option<TargetBinding>, scope: &CaptureScope
     }
 }
 
+pub const MAX_WINDOW_TITLE_CHARS: usize = 512;
+
+/// `client.state.frontmost_window_title`: the target window's title, flattened
+/// and capped, and only when the target is frontmost. Another app's title
+/// never leaves the client.
+pub fn window_title_for_wire(
+    frontmost: Option<TargetBinding>,
+    scope: &CaptureScope,
+    title: Option<&str>,
+) -> Option<String> {
+    frontmost_for_wire(frontmost, scope)?;
+    let flat = title?.split_whitespace().collect::<Vec<_>>().join(" ");
+    if flat.is_empty() {
+        return None;
+    }
+    Some(flat.chars().take(MAX_WINDOW_TITLE_CHARS).collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -469,6 +487,24 @@ mod tests {
         assert_eq!(
             frontmost_for_wire(Some(OTHER), &CaptureScope::FullScreen { display: 1 }),
             None
+        );
+    }
+
+    #[test]
+    fn other_apps_window_titles_never_reach_the_wire() {
+        assert_eq!(
+            window_title_for_wire(Some(APP), &private(), Some("  Fixture   Page \n 2 ")),
+            Some("Fixture Page 2".into())
+        );
+        assert_eq!(window_title_for_wire(Some(OTHER), &private(), Some("Secret Tab")), None);
+        assert_eq!(
+            window_title_for_wire(Some(APP), &CaptureScope::FullScreen { display: 1 }, Some("Secret Tab")),
+            None
+        );
+        assert_eq!(window_title_for_wire(Some(APP), &private(), Some("   ")), None);
+        assert_eq!(
+            window_title_for_wire(Some(APP), &private(), Some(&"x".repeat(600))).map(|t| t.chars().count()),
+            Some(MAX_WINDOW_TITLE_CHARS)
         );
     }
 }

@@ -810,9 +810,24 @@ impl<T: Transport> Client<T> {
         frontmost: Option<TargetBinding>,
         ax_focus: Option<Value>,
     ) -> Result<(), String> {
+        self.send_state_window(held, pointer, frontmost, ax_focus, None)
+    }
+
+    /// [`send_state_focus`] with the frontmost target window's title. The
+    /// title is dropped unless the target is frontmost, and is flattened and
+    /// capped before it leaves the client.
+    pub fn send_state_window(
+        &mut self,
+        held: Vec<String>,
+        pointer: Point,
+        frontmost: Option<TargetBinding>,
+        ax_focus: Option<Value>,
+        window_title: Option<&str>,
+    ) -> Result<(), String> {
         let mut state = serde_json::to_value(ClientState {
             held,
             frontmost_app: privacy::frontmost_for_wire(frontmost, &self.cfg.scope),
+            frontmost_window_title: privacy::window_title_for_wire(frontmost, &self.cfg.scope, window_title),
             pointer,
             drive_consent: (self.cfg.mode == Mode::Drive).then_some(self.cfg.drive_consent),
         })

@@ -119,7 +119,7 @@ internal static class LocalSpeech
         });
     }
 
-    private static async Task<bool> IsWhisperServerHealthyAsync(int timeoutMs)
+    public static async Task<bool> IsWhisperServerHealthyAsync(int timeoutMs)
     {
         try
         {
@@ -132,6 +132,35 @@ internal static class LocalSpeech
         {
             return false;
         }
+    }
+
+    public static Task<LocalTranscript> TranscribeWhisperPcmAsync(byte[] pcm16Mono16k, CancellationToken token = default)
+    {
+        if (pcm16Mono16k == null || pcm16Mono16k.Length == 0)
+        {
+            return Task.FromResult(new LocalTranscript { Source = "whisper-local-empty" });
+        }
+        var wav = BuildWav16kMono(pcm16Mono16k);
+        return TryWhisperServerAsync(wav, token);
+    }
+
+    private static byte[] BuildWav16kMono(byte[] pcm)
+    {
+        var wav = new byte[44 + pcm.Length];
+        System.Text.Encoding.ASCII.GetBytes("RIFF", 0, 4, wav, 0);
+        BitConverter.GetBytes(36 + pcm.Length).CopyTo(wav, 4);
+        System.Text.Encoding.ASCII.GetBytes("WAVEfmt ", 0, 8, wav, 8);
+        BitConverter.GetBytes(16).CopyTo(wav, 16);
+        BitConverter.GetBytes((short)1).CopyTo(wav, 20);
+        BitConverter.GetBytes((short)1).CopyTo(wav, 22);
+        BitConverter.GetBytes(16000).CopyTo(wav, 24);
+        BitConverter.GetBytes(32000).CopyTo(wav, 28);
+        BitConverter.GetBytes((short)2).CopyTo(wav, 32);
+        BitConverter.GetBytes((short)16).CopyTo(wav, 34);
+        System.Text.Encoding.ASCII.GetBytes("data", 0, 4, wav, 36);
+        BitConverter.GetBytes(pcm.Length).CopyTo(wav, 40);
+        Buffer.BlockCopy(pcm, 0, wav, 44, pcm.Length);
+        return wav;
     }
 
     internal static string BuildHealthUrl(string transcriptionUrl)
@@ -212,6 +241,12 @@ internal static class LocalSpeech
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
             throw;
+        }
+        catch (OperationCanceledException)
+        {
+            // This one request exceeded WhisperTimeoutMs, but the sidecar is
+            // still alive: don't trip the 15 s offline breaker for the next turn.
+            return new LocalTranscript { Source = "whisper-local-timeout" };
         }
         catch
         {

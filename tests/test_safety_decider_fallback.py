@@ -139,6 +139,43 @@ def test_a_failing_decider_still_falls_back_to_the_offline_check():
     assert v.action == "allow" and v.backend == "local (decider failed: RuntimeError)"
 
 
+def test_an_unreachable_decider_is_asked_only_once_per_run():
+    # The endpoint is down: the first check pays the failure, every later check
+    # goes straight to the offline answer instead of waiting again.
+    calls = 0
+
+    class Down:
+        name = "down"
+
+        async def decide(self, questions, **kw):
+            nonlocal calls
+            calls += 1
+            raise ConnectionError("no server answered")
+
+    gate = SafetyGate(Down(), platform="macos")
+    first = asyncio.run(gate.check(parse_line("click 500 300"), None, "Task: open the weather app"))
+    second = asyncio.run(gate.check(parse_line("click 500 300"), None, "Task: open the weather app"))
+
+    assert calls == 1
+    assert first.backend == "local (decider failed: ConnectionError)"
+    assert second.backend == "local (decider unreachable: ConnectionError)"
+    assert second.action == first.action
+
+
+def test_a_timeout_does_not_latch_the_decider():
+    # A slow answer may still arrive on the next check: only a decider that
+    # cannot be reached at all is skipped.
+    class Slow:
+        name = "slow"
+
+        async def decide(self, questions, **kw):
+            raise TimeoutError()
+
+    gate = SafetyGate(Slow(), platform="macos")
+    asyncio.run(gate.check(parse_line("click 500 300"), None, "Task: open the weather app"))
+    assert gate.decider_unreachable == ""
+
+
 def test_a_normal_low_score_still_runs():
     assert (
         asyncio.run(SafetyGate(FakeDecider({"risk": 1}), platform="macos").check(parse_line("click 5 5"))).action

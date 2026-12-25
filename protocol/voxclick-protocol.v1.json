@@ -1531,7 +1531,7 @@
       ],
       "x-direction": "client-to-brain",
       "x-swift": "ClientState",
-      "description": "Sent on change. With a target app, frontmost_app is the target's name or null: another app's name is never sent.",
+      "description": "Sent on change. With a target app, frontmost_app is the target's name or null: another app's name is never sent. frontmost_window_title is the frontmost window's title, only when that window is the target's and after client-side redaction; another app's title is never sent.",
       "type": "object",
       "required": [
         "held",
@@ -1550,6 +1550,14 @@
             "string",
             "null"
           ]
+        },
+        "frontmost_window_title": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 512,
+          "description": "Title of the frontmost target window (browser tab/window title), whitespace-collapsed, redacted before sending and capped at 512 characters. Omitted or null when the target is not frontmost or the client cannot tell."
         },
         "pointer": {
           "type": "object",
@@ -2513,7 +2521,10 @@
           "type": "string"
         },
         "task_id": {
-          "type": ["integer", "string"]
+          "type": [
+            "integer",
+            "string"
+          ]
         }
       },
       "examples": [

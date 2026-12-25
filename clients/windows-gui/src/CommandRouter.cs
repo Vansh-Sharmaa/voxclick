@@ -163,6 +163,55 @@ public static class CommandRouter
         ["full screen"] = "f11",
         ["fullscreen"] = "f11",
         ["toggle fullscreen"] = "f11",
+        // Browser navigation and page controls.
+        ["go back"] = "alt+left",
+        ["back"] = "alt+left",
+        ["go back a page"] = "alt+left",
+        ["back a page"] = "alt+left",
+        ["go forward"] = "alt+right",
+        ["forward a page"] = "alt+right",
+        ["find"] = "ctrl+f",
+        ["find on page"] = "ctrl+f",
+        ["find in page"] = "ctrl+f",
+        ["find on this page"] = "ctrl+f",
+        ["search this page"] = "ctrl+f",
+        ["search on this page"] = "ctrl+f",
+        ["open find"] = "ctrl+f",
+        ["open find bar"] = "ctrl+f",
+        ["show find bar"] = "ctrl+f",
+        ["next tab"] = "ctrl+tab",
+        ["go to next tab"] = "ctrl+tab",
+        ["switch to next tab"] = "ctrl+tab",
+        ["previous tab"] = "ctrl+shift+tab",
+        ["prev tab"] = "ctrl+shift+tab",
+        ["last tab"] = "ctrl+shift+tab",
+        ["go to previous tab"] = "ctrl+shift+tab",
+        ["switch to previous tab"] = "ctrl+shift+tab",
+        ["switch to prev tab"] = "ctrl+shift+tab",
+        ["reopen closed tab"] = "ctrl+shift+t",
+        ["restore tab"] = "ctrl+shift+t",
+        ["zoom in"] = "ctrl+equals",
+        ["zoom out"] = "ctrl+minus",
+        ["reset zoom"] = "ctrl+0",
+        ["undo"] = "ctrl+z",
+        ["undo that"] = "ctrl+z",
+        ["undo it"] = "ctrl+z",
+        ["undo this"] = "ctrl+z",
+        ["redo"] = "ctrl+y",
+        // Editing and standard app shortcuts.
+        ["copy"] = "ctrl+c",
+        ["cut"] = "ctrl+x",
+        ["paste"] = "ctrl+v",
+        ["select all"] = "ctrl+a",
+        ["save"] = "ctrl+s",
+        ["save as"] = "ctrl+shift+s",
+        ["print"] = "ctrl+p",
+        ["open file"] = "ctrl+o",
+        // System controls.
+        ["lock screen"] = "win+l",
+        ["lock computer"] = "win+l",
+        ["lock pc"] = "win+l",
+        ["lock windows"] = "win+l",
     };
 
     private static readonly Dictionary<string, string> CommonSites = new(StringComparer.OrdinalIgnoreCase)
@@ -265,6 +314,10 @@ public static class CommandRouter
         // shadow simple "open ..." / "focus ..." patterns.
         if (hasPersonalCommand != null && hasPersonalCommand(text))
             return Local("personal", text);
+
+        // VoxClick's own windows, settings pages, theme, mode and voice controls.
+        if (VoiceAppCommands.TryRoute(routeText, out var appCommand))
+            return appCommand;
 
         if (ShortcutPhrases.TryGetValue(CollapseSpaces(lower).TrimEnd('.', '!', '?'), out var shortcutKey))
             return Local("press", shortcutKey);

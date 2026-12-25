@@ -15,13 +15,24 @@ namespace VoxClick.Windows;
 /// </summary>
 public sealed class ActionScheduler : IDisposable
 {
+    private sealed class StepExecution
+    {
+        public Task<bool> Task = System.Threading.Tasks.Task.FromResult(false);
+        public CancellationTokenSource? Cts;
+        public int Attempts;
+    }
+
     private sealed class UtteranceState
     {
         public int LatestRevision = int.MinValue;
+        public bool HasCancelFloor;
+        public int CancelFloor;
         public CancellationTokenSource? CurrentCts;
-        public readonly Dictionary<string, (Task<bool> Task, CancellationTokenSource Cts)> Started = new(StringComparer.Ordinal);
+        public readonly Dictionary<string, StepExecution> Started = new(StringComparer.Ordinal);
         public readonly HashSet<string> Completed = new(StringComparer.Ordinal);
     }
+
+    public const int MaxStepAttempts = 2;
 
     private readonly Func<PlanStep, CancellationToken, Task> _execute;
     private readonly bool _allowParallel;
@@ -72,7 +83,8 @@ public sealed class ActionScheduler : IDisposable
                 _utterances[utteranceId] = state;
             }
 
-            if (plan.Revision < state.LatestRevision)
+            if (plan.Revision < state.LatestRevision ||
+                (state.HasCancelFloor && plan.Revision <= state.CancelFloor))
             {
                 Interlocked.Increment(ref _rejectedPlans);
                 return Task.CompletedTask;
@@ -106,11 +118,19 @@ public sealed class ActionScheduler : IDisposable
             {
                 var fingerprint = step.Fingerprint;
                 Task<bool> task;
-                if (state.Started.TryGetValue(fingerprint, out var existing) &&
-                    (ReferenceEquals(existing.Cts, planCts) ||
-                     (existing.Task.IsCompletedSuccessfully && existing.Task.Result)))
+                state.Started.TryGetValue(fingerprint, out var existing);
+                var samePlan = existing != null && ReferenceEquals(existing.Cts, planCts);
+                var completedOk = existing != null &&
+                                  existing.Task.IsCompletedSuccessfully &&
+                                  existing.Task.Result;
+                var runningSamePlan = samePlan && !existing!.Task.IsCompleted;
+                var failedSamePlan = samePlan && existing!.Task.IsCompleted && !completedOk;
+                var retryFinalStep = failedSamePlan && !plan.Speculative &&
+                                     existing!.Attempts < MaxStepAttempts;
+
+                if (completedOk || runningSamePlan || (failedSamePlan && !retryFinalStep))
                 {
-                    task = existing.Task;
+                    task = existing!.Task;
                     Interlocked.Increment(ref _skippedSteps);
                 }
                 else
@@ -135,7 +155,12 @@ public sealed class ActionScheduler : IDisposable
                     }
 
                     task = RunStepAsync(step, deps, state, planCts);
-                    state.Started[fingerprint] = (task, planCts);
+                    state.Started[fingerprint] = new StepExecution
+                    {
+                        Task = task,
+                        Cts = planCts,
+                        Attempts = retryFinalStep ? existing!.Attempts + 1 : 1,
+                    };
                 }
 
                 if (!string.IsNullOrEmpty(step.Id))
@@ -148,6 +173,68 @@ public sealed class ActionScheduler : IDisposable
         }
 
         return AwaitAllAsync(tasks);
+    }
+
+    /// <summary>
+    /// Cancels in-flight work for one utterance and rejects any later plan whose
+    /// revision is at or below <paramref name="throughRevision"/>. Newer
+    /// revisions are still accepted, so a correction can replace stale work.
+    /// </summary>
+    public int CancelUtterance(string utteranceId, int throughRevision)
+    {
+        if (string.IsNullOrEmpty(utteranceId)) return 0;
+        CancellationTokenSource? cts;
+        lock (_gate)
+        {
+            if (_isDisposed) return 0;
+            if (!_utterances.TryGetValue(utteranceId, out var state))
+            {
+                state = new UtteranceState();
+                _utterances[utteranceId] = state;
+            }
+            if (!state.HasCancelFloor || throughRevision > state.CancelFloor)
+            {
+                state.HasCancelFloor = true;
+                state.CancelFloor = throughRevision;
+            }
+            cts = state.CurrentCts;
+            state.CurrentCts = null;
+        }
+        if (cts == null) return 0;
+        try { cts.Cancel(); } catch { }
+        try { cts.Dispose(); } catch { }
+        return 1;
+    }
+
+    /// <summary>
+    /// Stops every running plan immediately (spoken "stop"/"cancel" or a new
+    /// barge-in). Each utterance only rejects the revisions it had already seen;
+    /// later revisions or a fresh utterance can still run.
+    /// </summary>
+    public int CancelAll()
+    {
+        var targets = new List<CancellationTokenSource>();
+        lock (_gate)
+        {
+            if (_isDisposed) return 0;
+            foreach (var state in _utterances.Values)
+            {
+                if (!state.HasCancelFloor || state.LatestRevision > state.CancelFloor)
+                {
+                    state.HasCancelFloor = true;
+                    state.CancelFloor = state.LatestRevision;
+                }
+                if (state.CurrentCts == null) continue;
+                targets.Add(state.CurrentCts);
+                state.CurrentCts = null;
+            }
+        }
+        foreach (var cts in targets)
+        {
+            try { cts.Cancel(); } catch { }
+            try { cts.Dispose(); } catch { }
+        }
+        return targets.Count;
     }
 
     private static async Task AwaitAllAsync(List<Task<bool>> tasks)

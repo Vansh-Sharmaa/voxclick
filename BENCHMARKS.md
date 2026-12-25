@@ -235,3 +235,30 @@ A steady sound well below the speech, held for a while, now ends the request.
 - `scroll+fan` endpoint p50: none before, 820 ms now.
 - `scroll+fan` no end: 30/30 before, 0/30 now.
 - `trailing` cut off early: 0/30 before, 0/30 now.
+
+## Latency pass and regression gate
+
+Restored the measured-safe endpoint after an experiment with a shorter hangover and faster partials cut off words after short pauses and broke VAD tests plus a voice-file STT test. Low latency comes from acting on early intent-complete partials and the GUI streaming path, not from an unsafe hangover. Also pooled local STT HTTP, made MCP sessions persistent, wired instant cues to a CuesOn toggle, added fast_model tiering, and added a --budget regression gate.
+
+### Latency pass
+
+Measured with the safe endpoint and the regression gate.
+
+`.venv/bin/python scripts/bench_speed.py --runs 5`: 5 runs per scenario, seed 1; speech to text 300 ms, model 1200 ms to first token, safety decision 400 ms, jitter ±15%; the simulated app acknowledges in 20 ms, sends a frame 150 ms after a change and its element table 100 ms after each frame. AMD64 Family 23 Model 96 Stepping 1, AuthenticAMD, Windows 11, Python 3.14.6, 2026-12-23. Raw: [`speed-latency-2026-12-23.json`](benchmarks/speed-latency-2026-12-23.json).
+
+| scenario | endpoint p50 / p95 | feedback p50 / p95 | pointer p50 / p95 | action p50 / p95 | answer p50 / p95 | done p50 / p95 | planner calls | frames to model | success |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| search | 532 / 535 | 856 / 880 | 2204 / 2240 | 2235 / 2270 | - | 3241 / 3274 | 1.0 | 4.0 | 5/5 |
+| answer | 532 / 534 | 844 / 907 | - | - | 2258 / 2341 | 2733 / 2814 | 1.0 | 2.0 | 5/5 |
+| scroll | 545 / 546 | 871 / 902 | 871 / 902 | 906 / 932 | - | 912 / 943 | 0.0 | 0.0 | 5/5 |
+| find | 507 / 512 | 834 / 876 | - | 2499 / 2569 | - | 4416 / 4499 | 1.0 | 4.0 | 5/5 |
+| click | 512 / 514 | 837 / 868 | 2115 / 2253 | 2549 / 2692 | - | 3033 / 3264 | 1.0 | 4.0 | 5/5 |
+
+
+Before (same machine, 280 ms hangover / 0.35 s partials, `--runs 3 --seed 1`): `search` endpoint
+294 / 296, feedback 626 / 630, action 1840 / 2010, done 2861 / 3035; `scroll` endpoint 314 / 316,
+feedback 634 / 653, action 658 / 684, done 666 / 691. The endpoint is ~220 ms slower now because
+the hangover was restored to the measured-safe 500 ms; the earlier 280 ms value cut off words.
+
+`--budget` checks p50 ceilings and structural counts (planner calls, frames to model, success)
+against [`benchmarks/budgets.json`](benchmarks/budgets.json) and exits 1 on any regression.

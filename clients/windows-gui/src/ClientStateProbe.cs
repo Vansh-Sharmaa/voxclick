@@ -7,7 +7,7 @@ using System.Text;
 namespace VoxClick.Windows;
 
 /// <summary>What the GUI itself can observe for the engine's "state" message.</summary>
-public sealed record ClientStateSnapshot(string[] Held, string? FrontmostApp, int X, int Y, string AxFocus, bool DriveConsent)
+public sealed record ClientStateSnapshot(string[] Held, string? FrontmostApp, string? FrontmostWindowTitle, int X, int Y, string AxFocus, bool DriveConsent)
 {
     public bool SameAs(ClientStateSnapshot? other)
     {
@@ -18,6 +18,7 @@ public sealed record ClientStateSnapshot(string[] Held, string? FrontmostApp, in
 
         if (X != other.X || Y != other.Y || AxFocus != other.AxFocus || DriveConsent != other.DriveConsent
             || !string.Equals(FrontmostApp, other.FrontmostApp, StringComparison.OrdinalIgnoreCase)
+            || !string.Equals(FrontmostWindowTitle, other.FrontmostWindowTitle, StringComparison.Ordinal)
             || Held.Length != other.Held.Length)
         {
             return false;
@@ -41,10 +42,33 @@ public sealed record ClientStateSnapshot(string[] Held, string? FrontmostApp, in
 /// </summary>
 public static class ClientStateProbe
 {
+    public const int MaxWindowTitleChars = 512;
+    private const int WindowTitleBuffer = 1024;
+
     public static ClientStateSnapshot Read(string? targetApp, bool driveConsent)
     {
         GetCursorPos(out var point);
-        return new ClientStateSnapshot(ReadHeldKeys(), ReadFrontmostApp(targetApp), point.x, point.y, "", driveConsent);
+        var (frontmost, title) = ReadFrontmost(targetApp);
+        return new ClientStateSnapshot(ReadHeldKeys(), frontmost, title, point.x, point.y, "", driveConsent);
+    }
+
+    /// <summary>Redacts, collapses whitespace and caps a window title before it
+    /// can be sent over the wire or persisted.</summary>
+    public static string? SanitizeWindowTitle(string? title)
+    {
+        if (string.IsNullOrWhiteSpace(title))
+        {
+            return null;
+        }
+
+        var redacted = ConversationContext.Redact(title);
+        var flat = string.Join(' ', redacted.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+        if (flat.Length == 0)
+        {
+            return null;
+        }
+
+        return flat.Length <= MaxWindowTitleChars ? flat : flat[..MaxWindowTitleChars];
     }
 
     private static string[] ReadHeldKeys()
@@ -88,18 +112,18 @@ public static class ClientStateProbe
         _ => null
     };
 
-    private static string? ReadFrontmostApp(string? targetApp)
+    private static (string? App, string? Title) ReadFrontmost(string? targetApp)
     {
         var hwnd = GetForegroundWindow();
         if (hwnd == IntPtr.Zero)
         {
-            return null;
+            return (null, null);
         }
 
         GetWindowThreadProcessId(hwnd, out var pid);
         if (pid == 0)
         {
-            return null;
+            return (null, null);
         }
 
         string name;
@@ -110,28 +134,33 @@ public static class ClientStateProbe
         }
         catch (ArgumentException)
         {
-            return null;
+            return (null, null);
         }
         catch (InvalidOperationException)
         {
-            return null;
+            return (null, null);
         }
 
         if (string.IsNullOrEmpty(name))
         {
-            return null;
+            return (null, null);
         }
 
-        if (string.IsNullOrWhiteSpace(targetApp))
+        if (!string.IsNullOrWhiteSpace(targetApp))
         {
-            return name;
+            // Private mode: another app's name and title must never leave this process.
+            var target = targetApp.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)
+                ? targetApp[..^4]
+                : targetApp;
+            if (!string.Equals(name, target, StringComparison.OrdinalIgnoreCase))
+            {
+                return (null, null);
+            }
         }
 
-        // Private mode: another app's name must never leave this process.
-        var target = targetApp.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)
-            ? targetApp[..^4]
-            : targetApp;
-        return string.Equals(name, target, StringComparison.OrdinalIgnoreCase) ? name : null;
+        var buffer = new StringBuilder(WindowTitleBuffer);
+        GetWindowTextW(hwnd, buffer, buffer.Capacity);
+        return (name, SanitizeWindowTitle(buffer.ToString()));
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -152,4 +181,7 @@ public static class ClientStateProbe
 
     [DllImport("user32.dll")]
     private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetWindowTextW(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
 }

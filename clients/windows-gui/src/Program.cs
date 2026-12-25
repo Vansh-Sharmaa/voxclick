@@ -178,7 +178,10 @@ internal sealed class Program
                     StartupLog.Write(step);
                     appState = host.Services.GetRequiredService<AppState>();
                     appState.Initialize(parsedArgs);
-                    appState.InlineConfirmEnabled = !skip.Contains("ui");
+                    // The command box renders its own inline approval card;
+                    // showing ConfirmWindow too would double every prompt.
+                    var inlineConfirm = !skip.Contains("ui") && !parsedArgs.Background;
+                    appState.InlineConfirmEnabled = inlineConfirm;
 
                     step = "tray";
                     StartupLog.Write(step);
@@ -187,8 +190,11 @@ internal sealed class Program
                         var trayManager = host.Services.GetRequiredService<SystemTrayManager>();
                         trayManager.Initialize(appState);
                         appState.Notice += trayManager.ShowBalloon;
-                        appState.ConfirmRequested += (id, summary, countdown) =>
-                            ConfirmWindow.Show(appState, id, summary, countdown);
+                        if (!inlineConfirm)
+                        {
+                            appState.ConfirmRequested += (id, summary, countdown) =>
+                                ConfirmWindow.Show(appState, id, summary, countdown);
+                        }
                     }
 
                     step = "overlay";

@@ -185,7 +185,7 @@ class ToolRequest:
     folder: str = "inbox"
 
     def as_dict(self) -> dict[str, Any]:
-        return {"tool": self.tool, "query": self.query, "count": self.count, "period": self.period}
+        return {"tool": self.tool, "query": self.query, "count": self.count, "period": self.period, "folder": self.folder}
 
 
 _POLITE = re.compile(r"^(?:please\s+|can you\s+|could you\s+|hey\s+(?:vox|voxclick)[,\s]+)+", re.I)
@@ -213,6 +213,12 @@ def _match_one(text: str, default_location: str = "") -> ToolRequest | None:
 
     # Sent mail: "check the latest mail I sent", "show my last 5 sent emails",
     # "gmail se latest mail maine kisi ko diya check karo".
+    # Composing / drafting / sending mail is a planner task, not a mail-read
+    # tool. Without this guard any occurrence of "email|mail|message" together
+    # with "show|check" hijacked normal requests ("write an email ... and show
+    # it to me", "show my emails and send one to Bob").
+    compose_word = re.search(r"\b(?:write|draft|compose|send|sending|reply|forward|type)\b", low)
+    other_tool_word = re.search(r"\b(?:calendar|weather|news|youtube|video)\b", low)
     mail_word = re.search(r"\b(?:gmail|e-?mails?|mails?|messages?|inbox)\b", low)
     sent_word = re.search(
         r"\b(?:sent|send|maine|mene|bheja|bheji|bheje|diya|diyaa|di|diye)\b",
@@ -222,8 +228,8 @@ def _match_one(text: str, default_location: str = "") -> ToolRequest | None:
         r"\b(?:check|read|show|list|get|find|summari[sz]e|dekh\w*|bata\w*|dikha\w*|kro|karo|kar\w*)\b",
         low,
     )
-    send_instruction = re.match(r"^(?:please\s+)?(?:send|email|mail)\b", low)
-    if mail_word and sent_word and not send_instruction:
+    send_instruction = compose_word or re.match(r"^(?:please\s+)?(?:send|email|mail)\b", low)
+    if mail_word and sent_word and not send_instruction and not other_tool_word:
         looks_like_sent = bool(
             read_word
             or re.search(
@@ -243,15 +249,23 @@ def _match_one(text: str, default_location: str = "") -> ToolRequest | None:
                 "email", query="latest", count=max(1, min(count, 20)), source=s, folder="sent"
             )
 
-    # Hinglish inbox: "gmail se latest mail check karo".
-    if (
-        mail_word
-        and re.search(r"\b(?:check|read|show|get|list|dekh\w*|bata\w*|dikha\w*)\b", low)
-        and not sent_word
-        and not send_instruction
-    ):
-        n_match = re.search(r"\b(\d{1,2})\b", low)
-        count = int(n_match.group(1)) if n_match else 5
+    # Hinglish inbox: "gmail se latest mail check karo". A read verb alone is
+    # not enough: "check my calendar and email" is a calendar request, and
+    # "draft a message ... and check it for typos" is a drafting task.
+    read_intent = re.match(
+        r"^(?:please\s+)?(?:check|read|show(?:\s+me)?|list|get|find|summari[sz]e|dekh\w*|bata\w*|dikha\w*)\b",
+        low,
+    ) or re.search(r"\b(?:check|dekh\w*|dikha\w*|bata\w*)\s+(?:kro|karo|kar\w*|kr)\b", low)
+    if (mail_word and read_intent and not sent_word and not send_instruction
+            and not other_tool_word):
+        # Only an explicit "last/latest N [mails]" phrase sets the count: a
+        # stray number ("check messages from 10am") is not a count.
+        n_match = re.search(
+            r"\b(?:last|latest|recent|newest|pichhle|pichla)\s+(\d{1,2})\b"
+            r"|\b(\d{1,2})\s+(?:e-?mails?|mails?|messages?|inbox)\b",
+            low,
+        )
+        count = int(n_match.group(1) or n_match.group(2)) if n_match else 5
         return ToolRequest("email", query="latest", count=max(1, min(count, 20)), source=s)
 
     # Calendar: "what's on my calendar today"
@@ -332,9 +346,11 @@ def match_requests(text: str, *, default_location: str = "") -> list[ToolRequest
     if not raw or len(raw) > 600:
         return None
     one = _match_one(raw, default_location)
-    if one is not None:
+    if one is not None and not _tail_unclaimed(one, raw):
         return [one]
     # Split only on " and " boundaries where every part is itself a request.
+    # Reached also when a single match swallowed words it does not cover
+    # ("summarize my last 5 emails and tell me a joke").
     parts = re.split(r"\s+and\s+", raw, flags=re.I)
     if len(parts) < 2:
         return None
@@ -345,6 +361,24 @@ def match_requests(text: str, *, default_location: str = "") -> list[ToolRequest
             return None
         out.append(req)
     return out
+
+
+def _tail_unclaimed(req: ToolRequest, text: str) -> bool:
+    """True when the words after an " and " are not part of what `req` reads.
+
+    A request that only covers the first half of a sentence must not claim the
+    whole sentence: "summarize my last 5 emails" is a mail request, but
+    "...and tell me a joke" is not, so the sentence goes to the planner. A
+    free-text query keeps its own "and" ("search the web for cats and dogs").
+    """
+    m = re.search(r"\s+and\s+(.+)$", text, flags=re.I)
+    if not m:
+        return False
+    tail = m.group(1).strip().lower()
+    covered = " ".join(
+        str(getattr(req, name, "") or "") for name in ("query", "period", "folder")
+    ).lower()
+    return tail not in covered
 
 
 def _local_tz() -> timezone:

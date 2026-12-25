@@ -176,6 +176,9 @@ pub struct ClientState {
     /// The target's name when it is frontmost, else null.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frontmost_app: Option<String>,
+    /// The target window's title when it is frontmost, else null.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frontmost_window_title: Option<String>,
     pub pointer: Point,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub drive_consent: Option<bool>,

@@ -27,7 +27,10 @@ def build_payload(model: str, messages: list[Message], images: Sequence[Frame], 
         convo[-1]["content"] = blocks + convo[-1]["content"]
     payload = {"model": model, "max_tokens": max_tokens, "messages": convo, "stream": True}
     if system:
-        payload["system"] = system
+        if len(system) >= 4096:
+            payload["system"] = [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}]
+        else:
+            payload["system"] = system
     return payload
 
 

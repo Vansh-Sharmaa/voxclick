@@ -890,6 +890,17 @@ fn client_state_never_names_another_app() {
     assert_eq!(brain.expect("client.state")["frontmost_app"], Value::Null);
     c.send_state(vec![], Point { x: 1.0, y: 2.0 }, Some(APP)).unwrap();
     assert_eq!(brain.expect("client.state")["frontmost_app"], json!("FixtureApp"));
+
+    c.send_state_window(vec![], Point { x: 1.0, y: 2.0 }, Some(other), None, Some("Other secret tab"))
+        .unwrap();
+    let state = brain.expect("client.state");
+    assert_eq!(state["frontmost_app"], Value::Null);
+    assert_eq!(state.get("frontmost_window_title"), None);
+    c.send_state_window(vec![], Point { x: 1.0, y: 2.0 }, Some(APP), None, Some("  Fixture   tab "))
+        .unwrap();
+    let state = brain.expect("client.state");
+    assert_eq!(state["frontmost_app"], json!("FixtureApp"));
+    assert_eq!(state["frontmost_window_title"], json!("Fixture tab"));
 }
 
 #[test]

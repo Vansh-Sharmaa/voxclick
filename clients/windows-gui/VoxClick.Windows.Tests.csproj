@@ -29,7 +29,7 @@
          targets need the Visual Studio AppxPackage tasks, which the .NET SDK
          does not ship. The tests use no XAML, so those build assets are left
          out; without this the test project cannot build outside Visual Studio. -->
-    <PackageReference Include="Microsoft.WindowsAppSDK" Version="1.7.260114001" ExcludeAssets="build;buildTransitive" />
+    <PackageReference Include="Microsoft.WindowsAppSDK" Version="2.7.2" ExcludeAssets="build;buildTransitive" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.10.0" />
     <PackageReference Include="xunit" Version="2.9.0" />
     <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" />
@@ -53,7 +53,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="VoxClick.Windows.csproj" />
+    <ProjectReference Include="VoxClick.Windows.csproj" AdditionalProperties="Platform=x64" />
   </ItemGroup>
 
   <ItemGroup>

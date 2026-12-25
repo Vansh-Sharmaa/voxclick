@@ -151,7 +151,39 @@ SECTIONS = (
             ),
         ),
     ),
+    Section(
+        "Latency pass and regression gate",
+        "Restored the measured-safe endpoint after an experiment with a shorter hangover and faster partials cut "
+        "off words after short pauses and broke VAD tests plus a voice-file STT test. Low latency comes from acting "
+        "on early intent-complete partials and the GUI streaming path, not from an unsafe hangover. Also pooled "
+        "local STT HTTP, made MCP sessions persistent, wired instant cues to a CuesOn toggle, added fast_model "
+        "tiering, and added a --budget regression gate.",
+        (
+            Step(
+                "speed-latency-2026-12-23",
+                "Latency pass",
+                "Measured with the safe endpoint and the regression gate.",
+            ),
+        ),
+    ),
 )
+
+# Prose that accompanies the latency-pass table above (kept here so render()
+# reproduces BENCHMARKS.md exactly; the table itself comes from the raw run).
+LATENCY_PASS_NOTES = """
+Before (same machine, 280 ms hangover / 0.35 s partials, `--runs 3 --seed 1`): `search` endpoint
+294 / 296, feedback 626 / 630, action 1840 / 2010, done 2861 / 3035; `scroll` endpoint 314 / 316,
+feedback 634 / 653, action 658 / 684, done 666 / 691. The endpoint is ~220 ms slower now because
+the hangover was restored to the measured-safe 500 ms; the earlier 280 ms value cut off words.
+
+`--budget` checks p50 ceilings and structural counts (planner calls, frames to model, success)
+against [`benchmarks/budgets.json`](benchmarks/budgets.json) and exits 1 on any regression.
+"""
+
+
+def raw_runs(runs_dir: Path = RUNS) -> set[str]:
+    """Names of raw benchmark runs in benchmarks/ (config files like budgets.json are not runs)."""
+    return {p.stem for p in runs_dir.glob("*.json") if "results" in load(p.stem, runs_dir)}
 
 
 def load(name: str, runs_dir: Path) -> dict:
@@ -283,6 +315,7 @@ def render(runs_dir: Path = RUNS) -> str:
                 diff = changes(step, data, load(step.vs, runs_dir))
                 if diff:
                     lines += ["", *diff]
+    lines += ["", LATENCY_PASS_NOTES.rstrip()]
     return "\n".join(lines) + "\n"
 
 

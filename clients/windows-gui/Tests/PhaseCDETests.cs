@@ -565,4 +565,43 @@ public class PhaseCDETests
         summary.Should().Contain("browser_ready");
         LatencyTrace.Current.Should().BeSameAs(trace);
     }
+
+    [Fact]
+    public void LatencyTrace_Child_Forwards_Marks_And_FirstAction_To_Voice_Root()
+    {
+        var voice = LatencyTrace.Begin("voice-stream");
+        voice.Mark("speech_end");
+        var plan = LatencyTrace.BeginChild("plan");
+        LatencyTrace.MarkCurrent("model");
+        LatencyTrace.MarkCurrentFirstAction();
+        LatencyTrace.MarkCurrent("step_start");
+
+        LatencyTrace.Current.Should().BeSameAs(plan);
+        plan.FirstActionMs.Should().NotBeNull();
+        voice.FirstActionMs.Should().NotBeNull();
+        plan.Summary().Should().Contain("first-action");
+        var root = voice.Summary();
+        root.Should().Contain("speech_end");
+        root.Should().Contain("model");
+        root.Should().Contain("first-action");
+        root.Should().Contain("step_start");
+    }
+
+    [Fact]
+    public void LatencyTrace_Child_Does_Not_Chain_Across_Turns()
+    {
+        var firstVoice = LatencyTrace.Begin("voice-stream");
+        var firstPlan = LatencyTrace.BeginChild("plan");
+        LatencyTrace.MarkCurrent("model");
+
+        var secondVoice = LatencyTrace.Begin("voice");
+        var secondPlan = LatencyTrace.BeginChild("plan");
+        secondPlan.Mark("second-only");
+
+        firstPlan.Summary().Should().Contain("model");
+        secondPlan.Summary().Should().Contain("second-only");
+        secondVoice.Summary().Should().Contain("second-only");
+        firstVoice.Summary().Should().Contain("model");
+        firstVoice.Summary().Should().NotContain("second-only");
+    }
 }

@@ -727,6 +727,40 @@ def table(results: dict) -> str:
     return "\n".join(rows)
 
 
+BUDGETS_FILE = ROOT / "benchmarks" / "budgets.json"
+
+
+def check_budgets(results: dict, budgets: dict) -> list[str]:
+    """Return a list of budget violations for the speed table (p50 / structural)."""
+    fails: list[str] = []
+    p50_budgets = budgets.get("p50_ms", {})
+    planner_max = budgets.get("planner_calls_max", {})
+    frames_max = budgets.get("frames_to_model_max", {})
+    for name, runs in results.items():
+        for label, key in COLUMNS:
+            if label not in p50_budgets:
+                continue
+            xs = [r[key] for r in runs if r.get(key) is not None]
+            m = pct(xs, 0.5)
+            if m is None:
+                continue
+            ceiling = p50_budgets[label]
+            if m > ceiling:
+                fails.append(f"{name} {label} p50 {m:.0f} ms > budget {ceiling} ms")
+        ok = sum(1 for r in runs if r["ok"])
+        if ok != len(runs):
+            fails.append(f"{name} success {ok}/{len(runs)} (expected all)")
+        turns = sum(r["planner_turns"] for r in runs) / max(1, len(runs))
+        if name in planner_max and turns > planner_max[name]:
+            fails.append(f"{name} planner calls {turns:.1f} > budget {planner_max[name]}")
+        counted = [r["model_frames"] for r in runs if "model_frames" in r]
+        if counted and name in frames_max:
+            frames = sum(counted) / len(counted)
+            if frames > frames_max[name]:
+                fails.append(f"{name} frames to model {frames:.1f} > budget {frames_max[name]}")
+    return fails
+
+
 def machine() -> str:
     chip = ""
     if sys.platform == "darwin":
@@ -775,6 +809,11 @@ def main() -> int:
         action="store_true",
         help="end of speech only: replay every fixture (plus a fan and a cough) through the energy endpoint",
     )
+    ap.add_argument(
+        "--budget",
+        action="store_true",
+        help="check the speed table against benchmarks/budgets.json and exit 1 on any regression",
+    )
     args = ap.parse_args()
     if not args.endpoint == "vad" and not args.endpoint.startswith("release:"):
         ap.error("--endpoint is vad or release:MS")
@@ -818,6 +857,15 @@ def main() -> int:
     )
     print("\n" + summary)
     print(table(results))
+    if args.budget:
+        budgets = json.loads(BUDGETS_FILE.read_text(encoding="utf-8"))
+        fails = check_budgets(results, budgets)
+        if fails:
+            print("\nBUDGET FAILURES:")
+            for f in fails:
+                print(f"  - {f}")
+            return 1
+        print("\nBudget check: PASS")
     return 0
 
 

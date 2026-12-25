@@ -554,7 +554,12 @@ class WireSink(Executor):
             # A stop or interrupt landed while the label went out: post nothing.
             return ExecResult(cmd, error=STOPPED_BEFORE_SEND)
         s.sent_cmd_id = s.cmd_id
-        reply = await s.request(s.cmd_id, "computer.commands", 30, cmds=[item])
+        reply = await s.request(
+            s.cmd_id,
+            "computer.commands",
+            getattr(getattr(s, "cfg", None), "action_timeout_s", 8.0),
+            cmds=[item],
+        )
         if not reply or reply.get("ok") is not True:
             return ExecResult(cmd, error=(reply or {}).get("error") or "no acknowledgement")
         await self._emit_step(cmd)

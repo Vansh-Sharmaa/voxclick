@@ -1,0 +1,25 @@
+{
+  "note": "Regression gate for scripts/bench_speed.py --budget (default simulated config, seed 1, 5+ runs). Ceilings have headroom over the measured 2026-12-23 Windows baseline; a breach means a stage got materially slower or an extra model round-trip was added. Check p50 and success on every scenario.",
+  "p50_ms": {
+    "endpoint": 700,
+    "feedback": 1150,
+    "pointer": 2800,
+    "action": 3200,
+    "answer": 2900,
+    "done": 5600
+  },
+  "planner_calls_max": {
+    "search": 1.2,
+    "answer": 1.2,
+    "scroll": 0.2,
+    "find": 1.2,
+    "click": 1.2
+  },
+  "frames_to_model_max": {
+    "search": 4.5,
+    "answer": 2.5,
+    "scroll": 0.5,
+    "find": 4.5,
+    "click": 4.5
+  }
+}

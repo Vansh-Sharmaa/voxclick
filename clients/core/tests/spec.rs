@@ -163,6 +163,7 @@ fn client_payloads_fit_the_spec() {
         &ClientState {
             held: vec![],
             frontmost_app: None,
+            frontmost_window_title: None,
             pointer: Point { x: 1.0, y: 2.0 },
             drive_consent: Some(false),
         },

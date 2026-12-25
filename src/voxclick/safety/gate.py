@@ -70,7 +70,7 @@ from ..commands import (
     quote,
 )
 from ..decide import base as q
-from ..decide.base import Answer, Decider, MalformedDecision
+from ..decide.base import Answer, Decider, MalformedDecision, is_unreachable
 from ..decide.local import BACKS_OUT, LocalDecider, normalize, readings, risky
 from ..platforms import resolve_platform
 from ..types import Frame
@@ -491,6 +491,10 @@ class SafetyGate:
         self.platform = resolve_platform(platform)
         self.decider = decider
         self.fallback = LocalDecider()
+        # Set when the decider cannot be reached at all. Every later check then
+        # goes straight to the offline check instead of waiting the full
+        # timeout again for the same dead endpoint (about 2 s per action).
+        self.decider_unreachable = ""
         self.threshold = threshold
         self.timeout_s = timeout_s
         self.mode = mode
@@ -644,19 +648,84 @@ class SafetyGate:
         return bool(names) and all(fast_name_ok(n) for n in names)
 
     def fast_allow(self, cmd: Command, held: Iterable[str] = ()) -> str | None:
-        """First tier: why this command needs no decider call, or None. Only
-        `press #N` on, and `type #N` into, an ordinary named text field."""
-        if not self.fast_path or self.mode == "off" or cmd.verb not in FAST_VERBS:
+        """First tier: why this command needs no decider call, or None."""
+        if not self.fast_path or self.mode == "off":
             return None
         if self.held_keys(held) or self.mouse_held(held):
             return None  # a held key turns typing and presses into chords
-        if cmd.verb == "el_type" and not plain_line(cmd.args["text"]):
+        if cmd.verb in FAST_VERBS:
+            if cmd.verb == "el_type" and not plain_line(cmd.args["text"]):
+                return None
+            el = command_element(cmd)
+            if not self.fast_field(el) or self.floor(cmd, "", [el]):
+                return None
+            what = element_describe(el)
+            return f"focuses {what}" if cmd.verb == "el_press" else f"one line into {what}"
+
+        if self.floor(cmd, "", []):
             return None
-        el = command_element(cmd)
-        if not self.fast_field(el) or self.floor(cmd, "", [el]):
-            return None
-        what = element_describe(el)
-        return f"focuses {what}" if cmd.verb == "el_press" else f"one line into {what}"
+        if cmd.verb in ("scroll", "move"):
+            return f"reversible {cmd.verb}"
+        if cmd.verb in ("key", "press", "hotkey"):
+            keys = cmd.args.get("keys") or ([cmd.args.get("key")] if cmd.args.get("key") else [])
+            norm = "+".join(str(k).strip().lower() for k in keys if str(k).strip())
+            # Space and Return are FOCUS_KEYS: they press whatever has focus,
+            # so they must go through the risk decider + name floor.
+            if norm in SAFE_KEYS or norm in {
+                "esc", "media_play_pause", "media_next",
+                "media_previous", "volume_up", "volume_down", "volume_mute",
+            }:
+                return f"safe key {norm}"
+        return None
+
+    async def decision(
+        self, questions: Sequence[q.Question], *, text: str, images: Sequence[Frame] = ()
+    ) -> tuple[list | None, float, str]:
+        """One decider call for questions sharing one observation.
+
+        Returns (answers, elapsed_ms, backend). `answers` is None when the
+        endpoint failed or timed out and [] when it replied with malformed
+        data; in both cases the caller applies the offline floor per question.
+        """
+        t0 = time.perf_counter()
+        answers = None
+        backend = ""
+        if self.decider is not None and not self.decider_unreachable:
+            try:
+                # asyncio.timeout, not wait_for: a turn the brain cancels must
+                # stay cancelled on Python 3.11 (tests/test_no_wait_for.py).
+                async with asyncio.timeout(self.timeout_s):
+                    answers = await self.decider.decide(list(questions), text=text, images=list(images))
+                backend = getattr(self.decider, "name", "decider")
+            except MalformedDecision:
+                # It answered, with nothing usable (decide/nemotron.py): like
+                # an answer without a risk score below, the gate asks.
+                answers = []
+                backend = f"{getattr(self.decider, 'name', 'decider')} (malformed reply)"
+            except Exception as exc:
+                backend = f"local (decider failed: {type(exc).__name__})"
+                if is_unreachable(exc):
+                    self.decider_unreachable = type(exc).__name__
+        elif self.decider_unreachable:
+            # Latched: this endpoint failed to answer earlier in the run.
+            backend = f"local (decider unreachable: {self.decider_unreachable})"
+        return answers, (time.perf_counter() - t0) * 1000, backend
+
+    async def offline_risk(
+        self, cmd: Command, text: str, what: str, action: str, decided: float | None, backend: str
+    ) -> tuple[float | None, str]:
+        """The keyword heuristic floor, used when no usable decider score exists
+        or when the decider only reads text and cannot see a pixel target."""
+        question = q.risk(self.levels)
+        answers = await self.fallback.decide([question], text=text if not what or is_focus_key(cmd) else action)
+        backend = backend or "local"
+        a = risk_answer(answers, question.name)
+        score = normalized_score(a, self.levels) if a is not None else None
+        if score is None:
+            backend = f"{backend} (offline check returned no usable risk score)"
+        elif decided is not None:
+            score = max(score, decided)
+        return score, backend
 
     async def risk(
         self, cmd: Command, frame: Frame | None, context: str, under: str = "", targets: Sequence[dict] = ()
@@ -668,24 +737,8 @@ class SafetyGate:
         target = f"\nTarget element (untrusted app text): {what}" if what else ""
         action = f"Proposed action: {cmd.raw}{target}"
         text = f"{action}\n{context}".strip()
-        images = [frame] if frame is not None else []
-        t0 = time.perf_counter()
-        answers = None
-        backend = ""
-        if self.decider is not None:
-            try:
-                # asyncio.timeout, not wait_for: a turn the brain cancels must
-                # stay cancelled on Python 3.11 (tests/test_no_wait_for.py).
-                async with asyncio.timeout(self.timeout_s):
-                    answers = await self.decider.decide([question], text=text, images=images)
-                backend = getattr(self.decider, "name", "decider")
-            except MalformedDecision:
-                # It answered, with nothing usable (decide/nemotron.py): like
-                # an answer without a risk score below, the gate asks.
-                answers = []
-                backend = f"{getattr(self.decider, 'name', 'decider')} (malformed reply)"
-            except Exception as exc:
-                backend = f"local (decider failed: {type(exc).__name__})"
+        answers, ms, backend = await self.decision([question], text=text, images=[frame] if frame else [])
+        decided = None
         if answers is not None:
             # The decider answered. A missing risk answer or an unusable score
             # (NaN, infinity, out of range, a boolean) means it is broken: no
@@ -697,8 +750,8 @@ class SafetyGate:
                 problem = "no risk answer" if a is None else f"unusable risk score {a.score!r}"
                 backend = f"{backend} (decider returned {problem})"
             if score is None or not getattr(self.decider, "text_only", False):
-                ms = (time.perf_counter() - t0) * 1000
                 return score, ms, backend
+            decided = score
         # The keyword heuristic cannot see the screen. With an element it
         # knows what is pressed or typed into (button "Send"), so the
         # action alone decides and "send Bob the report" does not make
@@ -709,17 +762,67 @@ class SafetyGate:
         # Return in a compose box sends ("send Bob the report").
         # A text-only decider cannot see a pixel target either (it scored
         # `click 812 640` in "reply to Bob" 0.03), so it never scores below this.
-        decided = score if answers is not None else None
-        answers = await self.fallback.decide([question], text=text if not what or is_focus_key(cmd) else action)
-        backend = backend or "local"
-        ms = (time.perf_counter() - t0) * 1000
-        a = risk_answer(answers, question.name)
-        score = normalized_score(a, self.levels) if a is not None else None
-        if score is None:
-            backend = f"{backend} (offline check returned no usable risk score)"
-        elif decided is not None:
-            score = max(score, decided)
+        score, backend = await self.offline_risk(cmd, text, what, action, decided, backend)
         return score, ms, backend
+
+    def verdict_from_score(
+        self,
+        cmd: Command,
+        score: float | None,
+        ms: float,
+        backend: str,
+        under: str = "",
+        targets: Sequence[dict] = (),
+    ) -> Verdict:
+        """Turn a risk score into a verdict, applying the name floor and the
+        focus rules. Shared by assess() and assess_batch() so a batched
+        decision has exactly the same safety properties as a single one."""
+        floor = self.floor(cmd, under, targets)
+        if not floor and presses_focus(cmd) and not command_element(cmd) and not targets and not under:
+            floor = "the focused element is unknown"
+        if not floor and cmd.verb in TEXT_VERBS and _tab_then_press(cmd.args["text"]):
+            # Tab moves focus mid-text; the space or line break after it
+            # presses whatever took focus.
+            floor = "the focused element is unknown"
+        if score is None:
+            # No usable score (a broken decider, see risk()): ask rather
+            # than read nothing as "no risk".
+            return Verdict("confirm", f"no usable risk score: {backend}", None, ms, backend)
+        if score >= self.threshold:
+            return Verdict("confirm", f"risk {score:.2f} >= {self.threshold}", score, ms, backend)
+        if floor:
+            # Floor: the decider's score varies from call to call. Live, the
+            # same press on button "Delete selected" scored 0.93, 0.70 and
+            # 0.36, and at 0.36 a report was deleted without asking. A
+            # target whose own name says send, submit, delete, pay or
+            # credentials always asks, whatever the score.
+            return Verdict("confirm", floor, score, ms, backend)
+        return Verdict("allow", "", score, ms, backend)
+
+    def pre_assess(
+        self,
+        cmd: Command,
+        held: Iterable[str] = (),
+        allow_fast: bool = True,
+    ) -> Verdict | None:
+        """The deterministic part of assess(). Returns a verdict when no
+        decider call is needed, or None when a risk score is required."""
+        v = self.rule_check(cmd, held)
+        if v is not None and v.action == "deny":
+            return v
+        if self.approval_mode == "every":
+            # Approval preset "every": ask before every action that changes
+            # something, without spending a decider call on the risk score.
+            # Pure reads and waits (move, scroll, say, done, inspect) still run.
+            if (v is not None and v.action == "confirm") or self.needs_risk_check(cmd, held):
+                return Verdict("confirm", "approval mode: ask for every action")
+            return v or Verdict("allow")
+        if v is None and self.needs_risk_check(cmd, held):
+            why = self.fast_allow(cmd, held) if allow_fast else None
+            if why is not None:
+                return Verdict("allow", f"fast path: {why}", None, 0.0, "fast path", fast=True)
+            return None
+        return v or Verdict("allow")
 
     async def assess(
         self,
@@ -742,44 +845,81 @@ class SafetyGate:
         same as plain text (`button "Delete selected"`). `held`: keys earlier
         planned lines hold down. Space or Return with no named focus asks:
         the gate cannot tell a search field from a Send button."""
-        v = self.rule_check(cmd, held)
-        if v is not None and v.action == "deny":
+        v = self.pre_assess(cmd, held, allow_fast)
+        if v is not None:
             return v
-        if self.approval_mode == "every":
-            # Approval preset "every": ask before every action that changes
-            # something, without spending a decider call on the risk score.
-            # Pure reads and waits (move, scroll, say, done, inspect) still run.
-            if (v is not None and v.action == "confirm") or self.needs_risk_check(cmd, held):
-                return Verdict("confirm", "approval mode: ask for every action")
-            return v or Verdict("allow")
-        if v is None and self.needs_risk_check(cmd, held):
-            why = self.fast_allow(cmd, held) if allow_fast else None
-            if why is not None:
-                return Verdict("allow", f"fast path: {why}", None, 0.0, "fast path", fast=True)
-            score, ms, backend = await self.risk(cmd, frame, context, under, targets)
-            floor = self.floor(cmd, under, targets)
-            if not floor and presses_focus(cmd) and not command_element(cmd) and not targets and not under:
-                floor = "the focused element is unknown"
-            if not floor and cmd.verb in TEXT_VERBS and _tab_then_press(cmd.args["text"]):
-                # Tab moves focus mid-text; the space or line break after it
-                # presses whatever took focus.
-                floor = "the focused element is unknown"
-            if score is None:
-                # No usable score (a broken decider, see risk()): ask rather
-                # than read nothing as "no risk".
-                v = Verdict("confirm", f"no usable risk score: {backend}", None, ms, backend)
-            elif score >= self.threshold:
-                v = Verdict("confirm", f"risk {score:.2f} >= {self.threshold}", score, ms, backend)
-            elif floor:
-                # Floor: the decider's score varies from call to call. Live, the
-                # same press on button "Delete selected" scored 0.93, 0.70 and
-                # 0.36, and at 0.36 a report was deleted without asking. A
-                # target whose own name says send, submit, delete, pay or
-                # credentials always asks, whatever the score.
-                v = Verdict("confirm", floor, score, ms, backend)
-            else:
-                v = Verdict("allow", "", score, ms, backend)
-        return v or Verdict("allow")
+        score, ms, backend = await self.risk(cmd, frame, context, under, targets)
+        return self.verdict_from_score(cmd, score, ms, backend, under, targets)
+
+    async def assess_batch(
+        self,
+        items: Sequence[dict],
+        *,
+        frame: Frame | None = None,
+        context: str = "",
+    ) -> list[Verdict]:
+        """Assess streamed commands against one shared observation.
+
+        `items` are dicts with keys `cmd`, `under`, `targets`, `held`,
+        `allow_fast`. The deterministic rules settle safe / fast / rule-denied
+        lines locally; every remaining line becomes one named question in a
+        SINGLE decider request carrying ONE screenshot. That turns N risk
+        calls (and N screenshot uploads) per planner turn into at most one,
+        while keeping the identical floor, threshold and focus rules of
+        assess(). Verdicts come back in item order.
+        """
+        verdicts: list[Verdict | None] = [
+            self.pre_assess(it["cmd"], it.get("held", ()), it.get("allow_fast", True)) for it in items
+        ]
+        pending: list[tuple[int, dict]] = [
+            (i, it) for i, (v, it) in enumerate(zip(verdicts, items)) if v is None
+        ]
+        if not pending:
+            return [v or Verdict("allow") for v in verdicts]
+
+        questions: list[q.Question] = []
+        actions: list[str] = []
+        details: list[tuple[int, dict, str, str, str, str]] = []
+        for i, it in pending:
+            cmd, under, targets = it["cmd"], it.get("under", ""), it.get("targets", ())
+            what = self._describe(cmd, under, targets)
+            target = f"\nTarget element (untrusted app text): {what}" if what else ""
+            action = f"Proposed action: {cmd.raw}{target}"
+            question = q.risk(self.levels)
+            # Keep the canonical "risk" name for the first question: test fakes
+            # and VOXCLICK_FAKE_ANSWERS key their answers by question name.
+            question.name = "risk" if not questions else f"risk_{len(questions)}"
+            # Each question carries its own proposed action in its instructions
+            # so a semantic decider scores each line independently against the
+            # shared screenshot and task context, not the riskiest action in a
+            # concatenated blob.
+            question.instructions = f"{question.instructions}\n{action}"
+            questions.append(question)
+            actions.append(action)
+            details.append((i, it, what, action, f"{action}\n{context}".strip(), question.name))
+
+        answers, ms, backend = await self.decision(
+            questions, text=context, images=[frame] if frame else []
+        )
+        text_only = bool(getattr(self.decider, "text_only", False))
+        for i, it, what, action, full_text, name in details:
+            cmd, under, targets = it["cmd"], it.get("under", ""), it.get("targets", ())
+            decided = None
+            score = None
+            item_backend = backend
+            if answers is not None:
+                a = risk_answer(answers, name)
+                score = normalized_score(a, self.levels) if a is not None else None
+                if score is None:
+                    problem = "no risk answer" if a is None else f"unusable risk score {a.score!r}"
+                    item_backend = f"{backend} (decider returned {problem})"
+                if score is None or not text_only:
+                    verdicts[i] = self.verdict_from_score(cmd, score, ms, item_backend, under, targets)
+                    continue
+                decided = score
+            score, item_backend = await self.offline_risk(cmd, full_text, what, action, decided, item_backend)
+            verdicts[i] = self.verdict_from_score(cmd, score, ms, item_backend, under, targets)
+        return [v or Verdict("allow") for v in verdicts]
 
     async def check(self, cmd: Command, frame: Frame | None = None, context: str = "") -> Verdict:
         return await self.finalize(cmd, await self.assess(cmd, frame, context))

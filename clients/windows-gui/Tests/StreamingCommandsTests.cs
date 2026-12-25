@@ -176,4 +176,56 @@ public class StreamingCommandsTests
         segments.Should().ContainSingle();
         segments[0].Text.Should().Be("click send");
     }
+
+    [Theory]
+    [InlineData("scroll down")]
+    [InlineData("scroll up three")]
+    [InlineData("scroll down.")]
+    [InlineData("stop")]
+    [InlineData("mute")]
+    [InlineData("volume up")]
+    [InlineData("next track")]
+    [InlineData("maximize")]
+    public void ReadyLocalCommand_Accepts_Complete_Safe_Commands(string hypothesis)
+    {
+        StreamingCommandExtractor.ReadyLocalCommand(hypothesis, Array.Empty<string>(), Route)
+            .Should().NotBeNull();
+    }
+
+    [Theory]
+    [InlineData("scroll")]             // direction missing: not complete
+    [InlineData("open notepad")]       // open target may still be growing
+    [InlineData("open note")]
+    [InlineData("click send")]         // can submit/delete: final only
+    [InlineData("press enter")]        // arbitrary key: final only
+    [InlineData("type hello")]         // greedy payload: final only
+    [InlineData("close window")]       // destructive shortcut: final only
+    [InlineData("scroll down and")]
+    public void ReadyLocalCommand_Rejects_Ambiguous_Or_Risky_Hypotheses(string hypothesis)
+    {
+        StreamingCommandExtractor.ReadyLocalCommand(hypothesis, Array.Empty<string>(), Route)
+            .Should().BeNull();
+    }
+
+    [Fact]
+    public void ReadyLocalCommand_Skips_Already_Executed_Command()
+    {
+        StreamingCommandExtractor.ReadyLocalCommand("scroll down", new[] { "scroll down" }, Route)
+            .Should().BeNull();
+    }
+
+    [Fact]
+    public void StreamingSession_Abort_Ends_Turn_Immediately_And_Is_Idempotent()
+    {
+        using var session = new StreamingVoiceSession(
+            useWarmMic: false,
+            usePreRoll: false,
+            allowGeminiLive: false);
+
+        session.Abort();
+
+        session.IsRunning.Should().BeFalse();
+        session.Abort();
+        session.Dispose();
+    }
 }

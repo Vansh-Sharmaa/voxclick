@@ -54,6 +54,55 @@ public class KokoroSpeechTests
         sentences.Should().OnlyContain(s => s.Length <= SpeechText.MaxSentenceChars + 1);
     }
 
+    [Fact]
+    public void SplitFirstClause_cuts_at_first_comma_within_window()
+    {
+        var (lead, rest) = SpeechText.SplitFirstClause(
+            "Done, I opened Notepad and pasted the link, then saved it.");
+
+        lead.Should().Be("Done,");
+        rest.Should().Be("I opened Notepad and pasted the link, then saved it.");
+    }
+
+    [Fact]
+    public void SplitFirstClause_cuts_at_colon_or_semicolon()
+    {
+        var (lead, rest) = SpeechText.SplitFirstClause("Here is the summary: the build passed and tests are green.");
+
+        lead.Should().Be("Here is the summary:");
+        rest.Should().Be("the build passed and tests are green.");
+    }
+
+    [Fact]
+    public void SplitFirstClause_uses_word_boundary_when_no_separator()
+    {
+        var (lead, rest) = SpeechText.SplitFirstClause(
+            "The quick brown fox jumps over the lazy dog and keeps running away.");
+
+        lead.Length.Should().BeLessOrEqualTo(SpeechText.SoftLeadClauseChars);
+        rest.Length.Should().BeGreaterThan(0);
+        (lead + " " + rest).Should().Be(
+            "The quick brown fox jumps over the lazy dog and keeps running away.");
+    }
+
+    [Fact]
+    public void SplitFirstClause_leaves_short_sentences_whole()
+    {
+        var (lead, rest) = SpeechText.SplitFirstClause("Done.");
+        lead.Should().Be("Done.");
+        rest.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void SplitFirstClause_keeps_lead_within_max_chars()
+    {
+        var (lead, rest) = SpeechText.SplitFirstClause(
+            "This opening clause runs on and on with several words before any comma appears, and then continues further.");
+
+        lead.Length.Should().BeLessOrEqualTo(SpeechText.MaxLeadClauseChars);
+        rest.Length.Should().BeGreaterThan(0);
+    }
+
     [Theory]
     [InlineData(null, "af_heart")]
     [InlineData("", "af_heart")]

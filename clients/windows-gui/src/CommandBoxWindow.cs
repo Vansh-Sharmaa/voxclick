@@ -950,11 +950,17 @@ public sealed partial class CommandBoxWindow : Window
     {
         var step = guide.CurrentStep!;
         var title = UiKit.Text($"{guide.StepBanner}: {step.Instruction}", UiTextStyle.BodyStrong, wrap: true);
+        var body = new StackPanel { Spacing = 8, Children = { title } };
+        if (!string.IsNullOrWhiteSpace(guide.Notice))
+        {
+            body.Children.Add(UiKit.Text(guide.Notice, UiTextStyle.Caption, wrap: true));
+        }
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         actions.Children.Add(UiKit.PrimaryButton("Next", () => _state.NextGuideStep()));
         actions.Children.Add(UiKit.GhostButton("Skip", () => _state.SkipGuideStep()));
         actions.Children.Add(UiKit.GhostButton("Exit", () => _state.ExitGuideWalkthrough()));
-        return UiKit.Card(new StackPanel { Spacing = 8, Children = { title, actions } });
+        body.Children.Add(actions);
+        return UiKit.Card(body);
     }
 
     private FrameworkElement BuildConfirmCard(ConfirmPrompt prompt)
@@ -1435,6 +1441,7 @@ public sealed partial class CommandBoxWindow : Window
             new System.Threading.Channels.UnboundedChannelOptions { SingleReader = true });
         var inFlight = new List<System.Threading.Tasks.Task>();
         var inFlightGate = new object();
+        var cancelRequested = 0;
 
         StreamingVoiceSession? session = null;
         try
@@ -1468,6 +1475,7 @@ public sealed partial class CommandBoxWindow : Window
 
             DispatcherQueue.TryEnqueue(() =>
             {
+                _state?.PlayCue("listening");
                 _buddyText.Text = Loc.Get("commandbox.listening");
                 _inputBox.PlaceholderText = Loc.Get("commandbox.speakNow");
                 var device = (session.DeviceName ?? "").Trim();
@@ -1499,10 +1507,16 @@ public sealed partial class CommandBoxWindow : Window
                             }
                             trace.Mark("cmd");
                             StartupLog.Transcript("voice exec", text);
-                            var lower = text.Trim().ToLowerInvariant();
+                            var lower = text.Trim().TrimEnd('.', '!', '?', ',', ';').ToLowerInvariant();
                             if (lower is "stop" or "cancel" or "stop everything")
                             {
                                 _stopRecordingRequested = true;
+                                System.Threading.Volatile.Write(ref cancelRequested, 1);
+                                StartupLog.Note("voice", "spoken cancel");
+                                try { _state?.CancelVoiceTurn(signal.UtteranceId, text); } catch { }
+                                try { cts.Cancel(); } catch { }
+                                try { session?.Abort(); } catch { }
+                                break;
                             }
                         }
 
@@ -1527,7 +1541,18 @@ public sealed partial class CommandBoxWindow : Window
                 }
                 if (pending.Length > 0)
                 {
-                    try { await System.Threading.Tasks.Task.WhenAll(pending); } catch { }
+                    if (System.Threading.Volatile.Read(ref cancelRequested) != 0)
+                    {
+                        // A spoken stop must not stay blocked behind a step
+                        // that ignores cancellation; give it a brief grace.
+                        try { await System.Threading.Tasks.Task.WhenAny(
+                            System.Threading.Tasks.Task.WhenAll(pending),
+                            System.Threading.Tasks.Task.Delay(120)); } catch { }
+                    }
+                    else
+                    {
+                        try { await System.Threading.Tasks.Task.WhenAll(pending); } catch { }
+                    }
                 }
             });
 
@@ -1569,7 +1594,11 @@ public sealed partial class CommandBoxWindow : Window
                 DispatcherQueue.TryEnqueue(() => overlay?.SetLevel(level));
                 await System.Threading.Tasks.Task.Delay(40);
             }
-            if (stopReason == "manual" && !session.IsRunning)
+            if (System.Threading.Volatile.Read(ref cancelRequested) != 0)
+            {
+                stopReason = "cancel";
+            }
+            else if (stopReason == "manual" && !session.IsRunning)
             {
                 stopReason = session.EndedReason == "mic-lost" ? "mic-lost" : "session-ended";
             }
@@ -1582,19 +1611,33 @@ public sealed partial class CommandBoxWindow : Window
                 // speech service was denied microphone access): fall back to
                 // the batch record-and-transcribe pipeline instead of doing
                 // nothing at all.
-                session.Stop();
+                await session.StopAsync();
                 queue.Writer.TryComplete();
                 StartupLog.Note("voice", "streaming ended early; falling back to batch");
                 return false;
             }
 
-            // Graceful stop: finalize the phrase being spoken (it still fires),
-            // then let queued commands finish before closing the pill.
-            session.Stop();
-            trace.Mark("stop");
-            queue.Writer.TryComplete();
-            try { await System.Threading.Tasks.Task.WhenAny(pump, System.Threading.Tasks.Task.Delay(4000)); } catch { }
-            cts.Cancel();
+            if (stopReason == "cancel")
+            {
+                // The stop path already aborted recognition and cancelled the
+                // plan/scheduler; close immediately without a final flush.
+                trace.Mark("cancel");
+                queue.Writer.TryComplete();
+                try { await System.Threading.Tasks.Task.WhenAny(pump, System.Threading.Tasks.Task.Delay(150)); } catch { }
+                cts.Cancel();
+            }
+            else
+            {
+                // Graceful stop: finalize the phrase being spoken (it still fires),
+                // then let queued commands finish before closing the pill. Await
+                // it: the local Whisper final pass can take seconds on a CPU and a
+                // blocking Stop() froze this handler (and the pill) with it.
+                await session.StopAsync();
+                trace.Mark("stop");
+                queue.Writer.TryComplete();
+                try { await System.Threading.Tasks.Task.WhenAny(pump, System.Threading.Tasks.Task.Delay(4000)); } catch { }
+                cts.Cancel();
+            }
 
             if (stopReason == "mic-lost")
             {
@@ -1605,7 +1648,7 @@ public sealed partial class CommandBoxWindow : Window
                 });
                 await System.Threading.Tasks.Task.Delay(1500);
             }
-            else if ((stopReason is "no-speech" or "session-ended") && !session.HeardSpeech)
+            else if ((stopReason is "no-speech" or "session-ended" or "silence") && !session.HeardSpeech)
             {
                 var hadInput = session.MicHeardSignal;
                 var device = session.DeviceName;
@@ -1620,6 +1663,15 @@ public sealed partial class CommandBoxWindow : Window
                         : Loc.Get("commandbox.didntHear"));
                 });
                 await System.Threading.Tasks.Task.Delay(1200);
+            }
+            else if (stopReason == "cancel")
+            {
+                DispatcherQueue.TryEnqueue(() =>
+                {
+                    _buddyText.Text = "Stopped";
+                    overlay?.ShowDone("Stopped");
+                });
+                await System.Threading.Tasks.Task.Delay(40);
             }
             else
             {
@@ -1651,6 +1703,7 @@ public sealed partial class CommandBoxWindow : Window
         {
             DispatcherQueue.TryEnqueue(() =>
             {
+                _state?.PlayCue("listening");
                 _buddyText.Text = Loc.Get("commandbox.listening");
                 _inputBox.PlaceholderText = Loc.Get("commandbox.speakNow");
                 overlay?.ShowListening();

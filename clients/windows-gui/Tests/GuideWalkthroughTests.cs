@@ -60,4 +60,59 @@ public class GuideWalkthroughTests
         session.HandlePointerClick(70, 70).Should().BeFalse();
         session.Next().Should().BeFalse();
     }
+
+    [Fact]
+    public void Unchanged_screen_keeps_the_step_and_warns_twice()
+    {
+        var steps = new List<GuideStep>
+        {
+            new("Click File", new RectInt32(10, 20, 80, 30), "File"),
+            new("Click Save", new RectInt32(100, 200, 90, 30), "Save"),
+        };
+        var session = new GuideWalkthroughSession(steps);
+
+        session.HandlePointerClickDeferred(40, 35).Should().BeTrue();
+        session.IsAwaitingScreenCheck.Should().BeTrue();
+        session.CurrentIndex.Should().Be(0);
+        // A second click while the first is being checked is ignored.
+        session.HandlePointerClickDeferred(40, 35).Should().BeFalse();
+
+        session.ResolveClick(screenChanged: false).Should().BeFalse();
+        session.IsAwaitingScreenCheck.Should().BeFalse();
+        session.CurrentIndex.Should().Be(0);
+        session.Notice.Should().Be(GuideWalkthroughSession.UnchangedFirstNotice);
+        session.UnchangedClicks.Should().Be(1);
+
+        session.HandlePointerClickDeferred(40, 35).Should().BeTrue();
+        session.ResolveClick(screenChanged: false).Should().BeFalse();
+        session.CurrentIndex.Should().Be(0);
+        session.Notice.Should().Be(GuideWalkthroughSession.UnchangedTwiceNotice);
+        session.UnchangedClicks.Should().Be(2);
+
+        session.HandlePointerClickDeferred(40, 35).Should().BeTrue();
+        session.ResolveClick(screenChanged: true).Should().BeTrue();
+        session.CurrentIndex.Should().Be(1);
+        session.Notice.Should().BeNull();
+        session.UnchangedClicks.Should().Be(0);
+    }
+
+    [Fact]
+    public void Next_clears_a_pending_screen_check_and_its_notice()
+    {
+        var steps = new List<GuideStep>
+        {
+            new("Click File", new RectInt32(10, 20, 80, 30)),
+            new("Click Save", new RectInt32(100, 200, 90, 30)),
+        };
+        var session = new GuideWalkthroughSession(steps);
+        session.HandlePointerClickDeferred(40, 35).Should().BeTrue();
+        session.ResolveClick(false);
+        session.HandlePointerClickDeferred(40, 35).Should().BeTrue();
+        session.Next().Should().BeTrue();
+        session.CurrentIndex.Should().Be(1);
+        session.IsAwaitingScreenCheck.Should().BeFalse();
+        session.Notice.Should().BeNull();
+        session.ResolveClick(false).Should().BeFalse();
+        session.CurrentIndex.Should().Be(1);
+    }
 }

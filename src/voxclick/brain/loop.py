@@ -34,6 +34,7 @@ from ..commands import (
     coordinate_space,
     element_name,
     element_describe,
+    element_role,
     parse_line,
     quote,
 )
@@ -65,6 +66,14 @@ from ..types import Frame
 from ..platforms import resolve_platform
 from .fallback import is_transient_provider_error
 from .prompt import build_context, system_prompt
+from .realtime import (
+    ActionPolicy,
+    FreshnessPolicy,
+    LoopObserver,
+    RiskBatcher,
+    execute_with_policy,
+    pick_fresh_frame,
+)
 from .steps import STEP_CONTEXT, app_for, short_text
 from .stream_guard import StreamGuard
 
@@ -122,6 +131,7 @@ class BrainConfig:
     app_response_timeout_s: float = 1.5
     dry_run: bool = True
     verify_done: bool = True
+    verify_done_async: bool = False
     done_threshold: float = 0.5  # step_done below this: keep going, or report unverified
     # After a turn that acted but did not say done, ask step_done about the
     # whole task while the next planner turn starts; at or above this the task
@@ -189,6 +199,19 @@ class BrainConfig:
     lite_mode: bool = False
     # Optional callback(provider_name, model, input_tokens, output_tokens) per turn.
     on_usage: Any = None
+    # Bounded per-action timeout and retries (idempotent verbs only).
+    action_timeout_s: float = 8.0
+    action_max_attempts: int = 2
+    # How old a frame can be before the loop waits for a new capture.
+    observation_max_age_s: float = 1.5
+    observation_wait_s: float = 0.6
+    # Opt-in batching of streamed risk questions into one decider request.
+    risk_batch: bool = False
+    # Optional async callback(stage, fields) for observable loop stages.
+    on_loop_event: Any = None
+    # Emit structured agent_loop telemetry events (off by default to keep
+    # telemetry logs compact; turn/timing/run_done events always exist).
+    loop_trace: bool = False
     # Optional async callback(namespaced_name, arguments) for enabled MCP tools.
     mcp_call: Any = None
     # Ordered fallback Provider instances/specs and optional offline local Provider.
@@ -463,6 +486,18 @@ class Brain:
         self._changes_at_mutation: int | None = None  # the ring's change count before that command
         self._seq_at_mutation: int | None = None  # the ring's newest frame seq before that command
         self._watchers: list[asyncio.Task] = []  # app-response clocks, outlive their turn
+        self._bg_tasks: set[asyncio.Task] = set()  # opt-in async verify_done, tracked for cleanup
+        self.observer = LoopObserver(
+            on_event=self.cfg.on_loop_event,
+            on_log=self._log if self.cfg.loop_trace else None,
+            clock=self.clock,
+        )
+        self.action_policy = ActionPolicy(
+            timeout_s=self.cfg.action_timeout_s, max_attempts=self.cfg.action_max_attempts
+        )
+        self.freshness_policy = FreshnessPolicy(
+            max_age_s=self.cfg.observation_max_age_s, wait_s=self.cfg.observation_wait_s
+        )
         self._hold: asyncio.Event | None = None  # set = the next turn's commands may run
         self._turn_mutated = False
         self._model_failed = False  # the last turn ended because the model call failed
@@ -538,6 +573,16 @@ class Brain:
             if text.strip() != self.task.strip():
                 self.feedback.append(f"The user finished speaking; full request: {text!r}")
                 self.task = text
+
+    async def _element_table(self, frame: Frame):
+        """The AX table for this frame, with a short wait for the client's
+        post-frame read. Falls back to the 3-arg form for minimal test stores."""
+        if not self.elements:
+            return None
+        try:
+            return await self.elements.wait_for(frame.seq, frame.width, frame.height, timeout=0.15)
+        except TypeError:
+            return await self.elements.wait_for(frame.seq, frame.width, frame.height)
 
     def _cursor_px(self, frame: Frame) -> tuple[int, int] | None:
         if not self.cursor or frame.display is None:
@@ -1156,6 +1201,18 @@ class Brain:
         if cmd.verb == "inspect":
             self._inspected = True
         cmd = self._snap(cmd)
+        if isinstance(cmd.args.get("element"), dict):
+            element = cmd.args["element"]
+            timing.extra["element_name"] = element_name(element)
+            timing.extra["element_role"] = element_role(element)
+            timing.extra["element_line"] = cmd.raw
+        if self.cfg.guide and cmd.verb in ("point_at", "el_point"):
+            # An element-backed point is verified against the current table;
+            # a bare coordinate is the model's guess (below the Guide "sure"
+            # threshold, so a future client label can say best guess).
+            verified = cmd.verb == "el_point"
+            timing.extra["verified"] = verified
+            timing.extra["confidence"] = 1.0 if verified else 0.5
         if cmd.verb == "point":
             if assessment is not None:
                 assessment.cancel()  # each line the pointer returns is gated on its own
@@ -1242,8 +1299,25 @@ class Brain:
             return
         changes0 = getattr(self.ring, "changes", None)  # counted, not timed: see _settle
         seq0 = getattr(self.ring, "seq", None)
-        res = await self.executor.execute(
-            replace(cmd, args={**cmd.args, "ax_only": True}) if verdict.fast else cmd, frame
+        outgoing = replace(cmd, args={**cmd.args, "ax_only": True}) if verdict.fast else cmd
+        outcome = await execute_with_policy(
+            lambda: self.executor.execute(outgoing, frame),
+            outgoing,
+            self.action_policy,
+            observer=self.observer,
+            timing=timing,
+        )
+        res = outcome.result
+        if res is None:
+            res = ExecResult(outgoing, error=outcome.error)
+        if outcome.attempts > 1:
+            timing.extra["attempts"] = outcome.attempts
+        await self.observer.stage(
+            "act",
+            verb=cmd.verb,
+            status="ok" if res.error is None else "error",
+            attempts=outcome.attempts,
+            ms=round(outcome.elapsed_ms, 1),
         )
         if res.error == STOPPED_BEFORE_SEND:
             self._skip_stopped(cmd, timing, held)  # the sink saw the stop before it posted
@@ -1498,7 +1572,9 @@ class Brain:
             # The element table read for this frame (the client sends it just
             # after the frame); none when the client sends no tables or its newest
             # one is for another frame size.
-            self.table = await self.elements.wait_for(frame.seq, frame.width, frame.height) if self.elements else None
+            # The AX table arrives just after the frame. Cap the wait so an
+            # absent/slow table never holds up the first model token by 300 ms.
+            self.table = await self._element_table(frame)
             # A new turn: lines that move focus have run, and client_focus() reads
             # their time against the client's reports instead.
             self._client_stale = False
@@ -1549,8 +1625,13 @@ class Brain:
         )
         context = build_context(**parts)
         # Private hints (the user's memory) and per-app notes reach the model but never the run log.
-        logged = build_context(
-            **{**parts, "hints": [h for h in self.hints if h not in self.private_hints], "app_notes": None}
+        # Only build the redacted copy when telemetry is actually listening.
+        logged = (
+            build_context(
+                **{**parts, "hints": [h for h in self.hints if h not in self.private_hints], "app_notes": None}
+            )
+            if self.telemetry is not None
+            else ""
         )
         self.feedback = []
         images = [] if self.cfg.lite_mode else (list(frames) + self.extra_images)
@@ -1582,6 +1663,13 @@ class Brain:
             frame_t=frame.t,
             request_t=request_t,
             context=logged,
+            elements=len(table) if table else 0,
+        )
+        await self.observer.stage(
+            "observe",
+            turn=turn,
+            frame_seq=frame.seq,
+            age_ms=round(1000 * (request_t - obs_t), 1),
             elements=len(table) if table else 0,
         )
 
@@ -1639,6 +1727,7 @@ class Brain:
             n_cmds = 0
             watchers = []
             assessments = []
+            risk_batch = RiskBatcher(self.gate)
 
             async def dispatcher(queue=queue, watchers=watchers) -> None:
                 while True:
@@ -1668,7 +1757,15 @@ class Brain:
             text_parts = []
             done_queued = False
 
-            def handle(parsed: list, now: float, ls: float | None, active_provider=active_provider, assessments=assessments, queue=queue) -> None:
+            def handle(
+                parsed: list,
+                now: float,
+                ls: float | None,
+                active_provider=active_provider,
+                assessments=assessments,
+                queue=queue,
+                risk_batch=risk_batch,
+            ) -> None:
                 nonlocal n_cmds, done_queued
                 pt = getattr(active_provider, "timing", None)
                 headers_t = _mono_to_session(self.clock, getattr(pt, "headers_at", None))
@@ -1696,7 +1793,17 @@ class Brain:
                     self.print(f"cmd {turn}.{n_cmds}  {p.raw}")
                     context_s = f"Task: {self.task}\nRecent: {'; '.join(self.confirmed[-4:])}"
                     plan = self._plan(p)
-                    assessment = asyncio.create_task(self.gate.assess(p, frame, context_s, **plan))
+                    # Opt-in: coalesce risk questions for all lines streamed in
+                    # this window into one decider request. Default keeps the
+                    # exact per-action assessment (safety fidelity first).
+                    if self.cfg.risk_batch:
+                        assessment, _ = risk_batch.submit(
+                            p, frame=frame, context=context_s, **plan
+                        )
+                    else:
+                        assessment = asyncio.create_task(
+                            self.gate.assess(p, frame, context_s, **plan)
+                        )
                     assessments.append(assessment)
                     queue.put_nowait((p, t, assessment, plan))
                     if p.verb == "done":
@@ -1737,10 +1844,26 @@ class Brain:
                         self.feedback.append("Part of your reply was lost in transit; the lines after it did not run.")
                     else:
                         handle(parser.flush(), self.clock.now(), line_start)
+                await risk_batch.flush()
+                self._log(
+                    "risk_batch",
+                    turn=turn,
+                    calls=risk_batch.decider_calls,
+                    questions=risk_batch.questions_batched,
+                    cache_hits=risk_batch.cache_hits,
+                )
+                if risk_batch.decider_calls:
+                    await self.observer.stage(
+                        "gate",
+                        turn=turn,
+                        calls=risk_batch.decider_calls,
+                        questions=risk_batch.questions_batched,
+                    )
                 queue.put_nowait(None)
                 await disp_task
                 break
             except (asyncio.CancelledError, Exception) as exc:
+                risk_batch.cancel()
                 children = [disp_task, *assessments, *watchers]
                 for child in children:
                     child.cancel()
@@ -1784,8 +1907,8 @@ class Brain:
                 if stopped and aclose:
                     try:
                         await aclose()
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        self._log("stream_aclose_error", error=str(exc)[:120])
 
         pt = getattr(active_provider, "timing", None)
         ttft = None
@@ -2639,7 +2762,7 @@ class Brain:
                 # Another CLI job may have taken and released the active slot.
                 self.tasks.activate(self.note_task_id)
         if not self.cfg.lite_mode:
-            first = await self.ring.wait_first(timeout=5.0)
+            first = await pick_fresh_frame(self.ring, self.clock, policy=self.freshness_policy)
             if first is None:
                 return RunResult("error", error="no frames captured (Screen Recording permission?)")
             utterance = self.transcript[-1] if self.transcript else task
@@ -2757,9 +2880,31 @@ class Brain:
                     result.status, result.summary = "unverified", summary
                     result.error = "model said done but its last action changed nothing on screen (no turns left)"
                     break
-                p = await self._verify_done(summary) if self.cfg.verify_done else None
+                if self.cfg.verify_done and self.cfg.verify_done_async and not self.cfg.dry_run:
+                    # Opt-in: verification runs after the reply/action so it never
+                    # stalls the critical path. It cannot gate `result.status` (that
+                    # is why this is OFF by default: final step_done is a correctness
+                    # gate), but failures and low scores are logged, and the task is
+                    # tracked so it is not orphaned or silently swallowed.
+                    async def _bg_verify(s: str = summary) -> None:
+                        try:
+                            vp = await self._verify_done(s)
+                            if vp is not None and vp < self.cfg.done_threshold:
+                                self._log("verify_done_async_warn", summary=s[:120], p=vp)
+                            elif vp is None:
+                                self._log("verify_done_async_warn", summary=s[:120], reason="no verdict")
+                        except Exception as exc:
+                            self._log("verify_done_async_error", error=str(exc)[:120])
+                        finally:
+                            self._bg_tasks.discard(asyncio.current_task())
+
+                    t = asyncio.create_task(_bg_verify())
+                    self._bg_tasks.add(t)
+                    p = None
+                else:
+                    p = await self._verify_done(summary) if self.cfg.verify_done else None
                 result.verified_p = p
-                if self.cfg.verify_done and not self.cfg.dry_run and p is None:
+                if self.cfg.verify_done and not self.cfg.verify_done_async and not self.cfg.dry_run and p is None:
                     # The action may have succeeded. A missing verdict is no reason to repeat it.
                     result.status, result.summary = "unverified", summary
                     result.error = "model said done but step_done returned no verdict"
@@ -2810,6 +2955,13 @@ class Brain:
             turns=turn,
             commands=result.commands,
             error=result.error,
+        )
+        await self.observer.stage(
+            "done",
+            status=result.status,
+            turns=turn,
+            commands=result.commands,
+            error=result.error or "",
         )
         return result
 

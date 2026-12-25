@@ -343,23 +343,44 @@ public static class DynamicAgent
         string? partialJson,
         int alreadyEmitted,
         out List<PlanStep> steps)
+        => TryParseCompletedPlanSteps(partialJson, alreadyEmitted, out steps, out _);
+
+    /// <summary>
+    /// Incrementally extracts complete step objects from a streaming planner
+    /// response. Already emitted objects are not returned again, so each step
+    /// can be dispatched as soon as its closing brace arrives. <paramref name="consumedObjects"/>
+    /// always advances over complete objects (including malformed ones) so a bad
+    /// object is never re-parsed and duplicated on the next chunk.
+    /// </summary>
+    public static bool TryParseCompletedPlanSteps(
+        string? partialJson,
+        int alreadyEmitted,
+        out List<PlanStep> steps,
+        out int consumedObjects)
     {
         steps = new List<PlanStep>();
+        consumedObjects = Math.Max(0, alreadyEmitted);
         var text = partialJson ?? string.Empty;
         if (text.Length == 0) return false;
 
         var objects = ExtractCompletePlanObjects(text, out var defaultTextRoot);
-        var startIndex = alreadyEmitted;
+        if (objects.Count > consumedObjects) consumedObjects = objects.Count;
+        var startIndex = Math.Max(0, alreadyEmitted);
         if (objects.Count <= startIndex && !defaultTextRoot) return false;
 
+        string? previousId = startIndex > 0 ? PreviousStepId(objects, startIndex - 1) : null;
         for (var i = startIndex; i < objects.Count; i++)
         {
             try
             {
                 using var doc = JsonDocument.Parse(objects[i]);
                 if (doc.RootElement.ValueKind != JsonValueKind.Object) continue;
-                var step = ParsePlanStep(doc.RootElement, i);
-                if (step != null) steps.Add(step);
+                var step = ParsePlanStep(doc.RootElement, i, previousId);
+                if (step != null)
+                {
+                    steps.Add(step);
+                    previousId = step.Id;
+                }
             }
             catch (JsonException)
             {
@@ -370,19 +391,46 @@ public static class DynamicAgent
         return steps.Count > 0;
     }
 
+    private static string? PreviousStepId(List<string> objects, int index)
+    {
+        for (var i = index; i >= 0; i--)
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(objects[i]);
+                var root = doc.RootElement;
+                if (root.ValueKind != JsonValueKind.Object) continue;
+                var id = (ReadString(root, "id") ?? string.Empty).Trim();
+                if (id.Length > 0) return id;
+                var action = (ReadString(root, "action") ?? ReadString(root, "type") ?? string.Empty).Trim();
+                if (action.Length > 0) return "s" + (i + 1);
+            }
+            catch (JsonException)
+            {
+                // Keep scanning backwards for the last usable step id.
+            }
+        }
+        return null;
+    }
+
     private static void AppendPlanSteps(JsonElement array, List<PlanStep> result)
     {
         var index = 0;
+        string? previousId = null;
         foreach (var item in array.EnumerateArray())
         {
             if (item.ValueKind != JsonValueKind.Object) { index++; continue; }
-            var step = ParsePlanStep(item, index);
-            if (step != null) result.Add(step);
+            var step = ParsePlanStep(item, index, previousId);
+            if (step != null)
+            {
+                result.Add(step);
+                previousId = step.Id;
+            }
             index++;
         }
     }
 
-    private static PlanStep? ParsePlanStep(JsonElement obj, int index)
+    private static PlanStep? ParsePlanStep(JsonElement obj, int index, string? previousId = null)
     {
         var action = (ReadString(obj, "action") ?? ReadString(obj, "type") ?? string.Empty)
             .Trim().ToLowerInvariant();
@@ -415,7 +463,8 @@ public static class DynamicAgent
         }
         if (deps.Count == 0 && index > 0 && ActionPlanPolicy.IsInteraction(action))
         {
-            deps.Add("s" + index);
+            var prior = string.IsNullOrWhiteSpace(previousId) ? "s" + index : previousId!;
+            deps.Add(prior);
         }
 
         return new PlanStep

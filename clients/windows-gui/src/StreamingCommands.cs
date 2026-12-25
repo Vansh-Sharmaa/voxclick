@@ -78,6 +78,46 @@ public static class StreamingCommandExtractor
         return appMatchScore(target) >= 80 ? trimmed : null;
     }
 
+    private static readonly HashSet<string> SafeEarlyPressKeys = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "media_play_pause", "media_next", "media_prev", "media_stop",
+        "volume_mute", "volume_up", "volume_down",
+        "win+up", "win+down", "win+left", "win+right", "win+d", "win+tab",
+        "alt+tab", "ctrl+t", "f5", "f11",
+    };
+
+    /// <summary>
+    /// Returns a single complete, safe local command from an open hypothesis
+    /// ("scroll down", "mute", "next track"). Callers still require it to be
+    /// stable across partial snapshots before firing. Risky or greedy intents
+    /// (click, type, arbitrary keys, personal phrases, app/file opens) stay on
+    /// the final transcript so a growing phrase cannot trigger the wrong action.
+    /// </summary>
+    public static string? ReadyLocalCommand(
+        string? hypothesis,
+        IReadOnlyList<string> executed,
+        Func<string, RouteDecision> route)
+    {
+        var trimmed = (hypothesis ?? string.Empty).Trim().TrimEnd('.', '!', '?', '。', '？', '！');
+        if (trimmed.Length == 0) return null;
+        if (trimmed.StartsWith("type ", StringComparison.OrdinalIgnoreCase)) return null;
+
+        var chunks = SplitWithPositions(trimmed, out var endsWithSeparator);
+        if (endsWithSeparator || chunks.Count != 1) return null;
+        if (executed != null && executed.Any(e => SameSpokenText(e, trimmed))) return null;
+
+        var decision = route(trimmed);
+        return IsSafeEarlyLocal(decision) ? trimmed : null;
+    }
+
+    /// <summary>True for local intents that are safe to run from a partial.</summary>
+    public static bool IsSafeEarlyLocal(RouteDecision? decision)
+    {
+        if (decision == null || decision.Kind != RouteKind.Local) return false;
+        if (decision.Intent == "scroll" || decision.Intent == "stop") return true;
+        return decision.Intent == "press" && SafeEarlyPressKeys.Contains(decision.Target ?? "");
+    }
+
     private static List<(string Text, int Start)> SplitWithPositions(string text, out bool endsWithSeparator)
     {
         // The trailing space lets "open notepad and" match the " and " separator

@@ -126,6 +126,12 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         "risk_threshold",
         "risk_timeout_s",
         "risk_fast_path",
+        "action_timeout_s",
+        "action_max_attempts",
+        "risk_batch",
+        "observation_max_age_s",
+        "observation_wait_s",
+        "loop_trace",
         "confirmations",
         "approval_mode",
         # Typed plans change what the planner is asked to emit; a cloned
@@ -261,6 +267,18 @@ class Config:
     max_tokens: int = 600
     frames_per_turn: int = 1
     app_response_timeout_s: float = 1.5
+    # Bounded per-action timeout and retries (idempotent verbs only, see
+    # brain/realtime.py). A lost ack on `scroll` or `move` can be retried; a
+    # click, type, press or open is always attempted exactly once.
+    action_timeout_s: float = 8.0
+    action_max_attempts: int = 2
+    # How old a frame can be before the loop waits for a new capture, and how
+    # long it waits at most. Reusing a recent frame overlaps capture with
+    # model inference instead of idling behind a 5 s wait.
+    observation_max_age_s: float = 1.5
+    observation_wait_s: float = 0.6
+    # Emit structured agent_loop telemetry stages (observe/gate/act/retry/done).
+    loop_trace: bool = False
     coordinate_space: str = "auto"  # how the planner writes X Y: auto (per provider) | pixels | norm1000
 
     # safety
@@ -272,6 +290,13 @@ class Config:
     # skips the decider call; pixel lines never do (docs/safety.md layer 4).
     # False: every mutating command waits for the decider.
     risk_fast_path: bool = True
+    # Opt-in: batch the risk questions for all lines streamed in one turn into
+    # a single decider request (one screenshot upload instead of N). OFF by
+    # default because a decider that reads only `text` (or a custom rule keyed
+    # on "Proposed action:" in text) cannot separate the actions; with a
+    # multi-question backend each question carries its own action in
+    # `instructions`, so enable only after verifying your decider's scores.
+    risk_batch: bool = False
     # Ask before irreversible, high-risk actions (send, delete, pay,
     # credentials). False: never ask; deny rules still apply. A client can
     # turn it off per session (session.create `confirmations: false`).
@@ -335,6 +360,17 @@ class Config:
     # replan_check: "auto" (live mode only), "on" or "off". replan_min_area: the
     # smallest screen change, as a share of the frame, that triggers a re-plan.
     verify_done: bool = True
+    # Opt-in: run final step_done verification after the reply so it never adds
+    # a model round-trip to the task's end. OFF by default because final
+    # verification is a correctness gate (low p must continue / unverified).
+    # Non-blocking verification on acting turns is already handled by
+    # early_done_threshold. When enabling this, failures are logged, not gated.
+    verify_done_async: bool = False
+    # Optional faster/cheaper model tier for short single-action requests:
+    # "" (off, the default), "vendor:model", or a bare model name inheriting
+    # the primary provider's vendor. Risky verbs and multi-step requests
+    # always stay on the primary model (server/session.py).
+    fast_model: str = ""
     done_threshold: float = 0.5
     early_done_threshold: float = 0.8
     replan_check: str = "auto"
@@ -666,6 +702,14 @@ def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None
         )
     if cfg.frames_per_turn < 1:
         raise ConfigError("frames_per_turn must be at least 1 (check VOXCLICK_FRAMES_PER_TURN or the config file)")
+    if not 0.5 <= cfg.action_timeout_s <= 120:
+        raise ConfigError("action_timeout_s must be between 0.5 and 120")
+    if not 1 <= cfg.action_max_attempts <= 3:
+        raise ConfigError("action_max_attempts must be between 1 and 3")
+    if not 0.1 <= cfg.observation_max_age_s <= 10:
+        raise ConfigError("observation_max_age_s must be between 0.1 and 10")
+    if not 0.0 <= cfg.observation_wait_s <= 10:
+        raise ConfigError("observation_wait_s must be between 0 and 10")
     early = str(cfg.stt_early or "auto").strip().lower()
     if early not in ("auto", "on", "off"):
         raise ConfigError(
@@ -738,6 +782,20 @@ def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None
         if not off_model and off_vendor not in ("local", "local-only", "offline"):
             raise ConfigError(f"offline_provider {off_spec!r} needs a model (e.g. {off_vendor}:<model>)")
     cfg.offline_provider = off_spec
+
+    # fast_model: optional cheaper model tier for short, simple, single-action
+    # requests. Either a full "vendor:model" spec or a bare model name that
+    # inherits the primary provider's vendor. Empty = off (use the primary).
+    fast_spec = str(getattr(cfg, "fast_model", "") or "").strip()
+    if fast_spec:
+        fv, fm = split_spec(fast_spec)
+        if ":" in fast_spec and fv not in VENDORS:
+            raise ConfigError(
+                f"unknown fast_model {fast_spec!r} (check VOXCLICK_FAST_MODEL or the config file)"
+            )
+        if ":" in fast_spec and not fm and fv not in ("fake", "chatgpt", "codex", "claude-plan", "claude-code", "local", "local-only", "offline"):
+            raise ConfigError(f"fast_model {fast_spec!r} needs a model (e.g. {fv}:<model>)")
+    cfg.fast_model = fast_spec
 
     return cfg
 

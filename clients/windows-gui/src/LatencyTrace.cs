@@ -19,8 +19,19 @@ public sealed class LatencyTrace
 
     private readonly Stopwatch _clock = Stopwatch.StartNew();
     private readonly List<(string Stage, double Ms)> _marks = new(12);
+    private readonly HashSet<string> _once = new(StringComparer.Ordinal);
+    private readonly string _label;
+    private readonly LatencyTrace? _parent;
     private double _lastMs;
+    private bool _hasFirstAction;
+    private double? _firstActionMs;
     private static LatencyTrace? _current;
+
+    private LatencyTrace(string label, LatencyTrace? parent)
+    {
+        _label = label;
+        _parent = parent;
+    }
 
     public static string LastSummary { get; private set; } = string.Empty;
 
@@ -32,23 +43,97 @@ public sealed class LatencyTrace
         try { Current?.Mark(stage); } catch { }
     }
 
-    public static LatencyTrace Begin(string label)
+    public static void MarkCurrentOnce(string stage)
     {
-        var trace = new LatencyTrace();
+        try { Current?.MarkOnce(stage); } catch { }
+    }
+
+    public static void MarkCurrentFirstAction()
+    {
+        try { Current?.MarkFirstAction(); } catch { }
+    }
+
+    /// <summary>Starts a trace that is not attached to an outer trace.</summary>
+    public static LatencyTrace Begin(string label) => Begin(label, null);
+
+    /// <summary>
+    /// Starts a child trace attached to the active voice root ("voice" or
+    /// "voice-stream"). Marks on the child are forwarded to that root so the
+    /// end-to-end turn keeps dispatch/step/first-action timings even when a
+    /// nested planner or vision trace becomes <see cref="Current"/>.
+    /// </summary>
+    public static LatencyTrace BeginChild(string label)
+    {
+        var current = Volatile.Read(ref _current);
+        LatencyTrace? parent = null;
+        if (current != null)
+        {
+            if (IsVoiceRoot(current._label)) parent = current;
+            else if (current._parent != null && IsVoiceRoot(current._parent._label)) parent = current._parent;
+        }
+        return Begin(label, parent);
+    }
+
+    private static bool IsVoiceRoot(string label) => label is "voice" or "voice-stream";
+
+    private static LatencyTrace Begin(string label, LatencyTrace? parent)
+    {
+        var trace = new LatencyTrace(label, parent);
         Volatile.Write(ref _current, trace);
         return trace;
     }
 
     public double TotalMs => _clock.Elapsed.TotalMilliseconds;
 
+    /// <summary>Time from this trace's start to the first plan step, if seen.</summary>
+    public double? FirstActionMs
+    {
+        get { lock (_marks) return _firstActionMs; }
+    }
+
     public void Mark(string stage)
+    {
+        MarkCore(stage, once: false);
+        _parent?.Mark(stage);
+    }
+
+    /// <summary>Records a stage at most once on this trace (and its parent).</summary>
+    public bool MarkOnce(string stage)
+    {
+        if (!MarkCore(stage, once: true)) return false;
+        _parent?.MarkOnce(stage);
+        return true;
+    }
+
+    /// <summary>Records the first action start once and keeps its elapsed time.</summary>
+    public void MarkFirstAction()
+    {
+        var ms = _clock.Elapsed.TotalMilliseconds;
+        var added = false;
+        lock (_marks)
+        {
+            if (!_hasFirstAction)
+            {
+                _hasFirstAction = true;
+                _firstActionMs = ms;
+                _marks.Add(("first-action", ms - _lastMs));
+                _lastMs = ms;
+                added = true;
+            }
+        }
+        if (added) _parent?.MarkFirstAction();
+    }
+
+    private bool MarkCore(string stage, bool once)
     {
         var ms = _clock.Elapsed.TotalMilliseconds;
         lock (_marks)
         {
+            if (once && !_once.Add(stage)) return false;
             _marks.Add((stage, ms - _lastMs));
+            _lastMs = ms;
+            return true;
         }
-        _lastMs = ms;
     }
 
     public string Summary()
@@ -67,11 +152,27 @@ public sealed class LatencyTrace
         return sb.ToString();
     }
 
+    /// <summary>
+    /// Writes the stage budget to the startup log on every turn. It used to be
+    /// silent unless VOXCLICK_LATENCY=1, so a slow turn left no trace to read.
+    /// The env flag now only adds chatty per-stage notes, never the summary.
+    /// </summary>
     public void Log(string label)
     {
         var summary = Summary();
         LastSummary = $"{label}: {summary}";
-        if (!Verbose) return;
         try { StartupLog.Note("latency " + label, summary); } catch { }
+        if (!Verbose) return;
+        try
+        {
+            lock (_marks)
+            {
+                foreach (var (stage, ms) in _marks)
+                {
+                    StartupLog.Note("latency stage", $"{label} {stage} {Math.Round(ms, 1)}ms");
+                }
+            }
+        }
+        catch { }
     }
 }

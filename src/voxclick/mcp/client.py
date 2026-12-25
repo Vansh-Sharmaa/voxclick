@@ -152,6 +152,65 @@ def is_mutating_tool(server: MCPServerConfig, tool_name: str, annotations: dict[
     return False
 
 
+class _LiveSession:
+    """Owns one long-lived MCP session inside a dedicated asyncio Task so anyio
+    cancel scopes are always entered and exited by the exact same task."""
+
+    def __init__(self, fingerprint: tuple[Any, ...], loop: asyncio.AbstractEventLoop) -> None:
+        self.fingerprint = fingerprint
+        self.loop = loop
+        self.queue: asyncio.Queue[tuple[Callable[[Any], Awaitable[Any]] | None, float | None, asyncio.Future[Any] | None]] = asyncio.Queue()
+        self.ready: asyncio.Future[None] = loop.create_future()
+        self.task: asyncio.Task[None] | None = None
+
+    async def run(self, opener) -> None:
+        try:
+            async with opener as session:
+                if not self.ready.done():
+                    self.ready.set_result(None)
+                while True:
+                    op, timeout_s, fut = await self.queue.get()
+                    if op is None:
+                        if fut is not None and not fut.done():
+                            fut.set_result(None)
+                        return
+                    try:
+                        if timeout_s is not None:
+                            async with asyncio.timeout(timeout_s):
+                                res = await op(session)
+                        else:
+                            res = await op(session)
+                        if fut is not None and not fut.done():
+                            fut.set_result(res)
+                    except BaseException as exc:
+                        if fut is not None and not fut.done():
+                            fut.set_exception(exc)
+        except BaseException as exc:
+            if not self.ready.done():
+                self.ready.set_exception(exc)
+            while not self.queue.empty():
+                _, _, fut = self.queue.get_nowait()
+                if fut is not None and not fut.done():
+                    fut.set_exception(exc)
+
+    async def execute(self, op: Callable[[Any], Awaitable[Any]], timeout_s: float | None = None) -> Any:
+        fut: asyncio.Future[Any] = self.loop.create_future()
+        await self.queue.put((op, timeout_s, fut))
+        return await fut
+
+    async def aclose(self) -> None:
+        if self.task is None or self.task.done():
+            return
+        fut: asyncio.Future[Any] = self.loop.create_future()
+        await self.queue.put((None, None, fut))
+        try:
+            async with asyncio.timeout(2.0):
+                await self.task
+        except Exception:
+            self.task.cancel()
+            await asyncio.gather(self.task, return_exceptions=True)
+
+
 class MCPConnectionManager:
     """Manages external MCP server configs, live discovery, permissions, and fenced tool calls."""
 
@@ -159,6 +218,8 @@ class MCPConnectionManager:
         self.path = Path(data_dir) / CONNECTIONS_FILE
         self._discovered: dict[str, list[dict[str, Any]]] = {}
         self._status: dict[str, dict[str, Any]] = {}
+        self._sessions: dict[str, _LiveSession] = {}
+        self._locks: dict[tuple[asyncio.AbstractEventLoop, str], asyncio.Lock] = {}
 
     def _load(self) -> dict[str, MCPServerConfig]:
         try:
@@ -262,6 +323,7 @@ class MCPConnectionManager:
         self._save(servers)
         if not enabled:
             self._status[key] = {"status": "disabled", "error": "", "tools": []}
+            self._schedule_close(key)
         return cfg
 
     def remove_server(self, name: str) -> bool:
@@ -273,6 +335,7 @@ class MCPConnectionManager:
         self._save(servers)
         self._discovered.pop(key, None)
         self._status.pop(key, None)
+        self._schedule_close(key)
         return True
 
     def set_tool_enabled(self, server_name: str, tool_name: str, enabled: bool) -> MCPServerConfig | None:
@@ -289,6 +352,83 @@ class MCPConnectionManager:
         cfg.allowed_tools = tools
         self._save(servers)
         return cfg
+
+    @staticmethod
+    def _cfg_fingerprint(cfg: MCPServerConfig) -> tuple[Any, ...]:
+        return (
+            cfg.transport,
+            cfg.command,
+            tuple(cfg.args),
+            tuple(sorted(cfg.env.items())),
+            cfg.url,
+            cfg.token_env,
+        )
+
+    def _lock_for(self, server_name: str) -> asyncio.Lock:
+        loop = asyncio.get_running_loop()
+        k = (loop, server_name)
+        lock = self._locks.get(k)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._locks[k] = lock
+        return lock
+
+    def _schedule_close(self, server_name: str) -> None:
+        entry = self._sessions.pop(server_name, None)
+        if entry is None:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+            if entry.loop is loop and entry.task is not None and not entry.task.done():
+                loop.create_task(entry.aclose())
+        except RuntimeError:
+            pass
+
+    async def close_server(self, server_name: str) -> None:
+        entry = self._sessions.pop(server_name, None)
+        if entry is None:
+            return
+        try:
+            if entry.loop is asyncio.get_running_loop():
+                await entry.aclose()
+        except Exception:
+            pass
+
+    async def aclose(self) -> None:
+        loop = asyncio.get_running_loop()
+        for name in list(self._sessions):
+            entry = self._sessions.get(name)
+            if entry is not None and entry.loop is loop:
+                self._sessions.pop(name, None)
+                try:
+                    await entry.aclose()
+                except Exception:
+                    pass
+
+    async def _get_live(self, cfg: MCPServerConfig) -> _LiveSession:
+        loop = asyncio.get_running_loop()
+        fp = self._cfg_fingerprint(cfg)
+        existing = self._sessions.get(cfg.name)
+        if (
+            existing is not None
+            and existing.loop is loop
+            and existing.fingerprint == fp
+            and existing.task is not None
+            and not existing.task.done()
+        ):
+            return existing
+        if existing is not None:
+            await self.close_server(cfg.name)
+
+        live = _LiveSession(fp, loop)
+        live.task = loop.create_task(live.run(self._open_session(cfg)))
+        try:
+            await live.ready
+        except BaseException:
+            await live.aclose()
+            raise
+        self._sessions[cfg.name] = live
+        return live
 
     @asynccontextmanager
     async def _open_session(self, cfg: MCPServerConfig):
@@ -349,8 +489,9 @@ class MCPConnectionManager:
             return info
         try:
             async with asyncio.timeout(cfg.timeout_s):
-                async with self._open_session(cfg) as session:
-                    resp = await session.list_tools()
+                async with self._lock_for(key):
+                    live = await self._get_live(cfg)
+                    resp = await live.execute(lambda s: s.list_tools())
             tools_out: list[dict[str, Any]] = []
             for tool in resp.tools:
                 ann = tool.annotations.model_dump() if getattr(tool, "annotations", None) is not None else {}
@@ -372,6 +513,7 @@ class MCPConnectionManager:
             self._status[key] = info
             return info
         except Exception as exc:
+            await self.close_server(key)
             status = self._classify_error(exc)
             info = {"name": key, "status": status, "error": str(exc)[:300], "tools": []}
             self._status[key] = info
@@ -444,9 +586,18 @@ class MCPConnectionManager:
 
         try:
             async with asyncio.timeout(cfg.timeout_s):
-                async with self._open_session(cfg) as session:
-                    result = await session.call_tool(tool_name, arguments or {})
+                async with self._lock_for(server_name):
+                    try:
+                        live = await self._get_live(cfg)
+                        result = await live.execute(lambda s: s.call_tool(tool_name, arguments or {}), timeout_s=cfg.timeout_s)
+                    except Exception:
+                        if mutating:
+                            raise
+                        await self.close_server(server_name)
+                        live = await self._get_live(cfg)
+                        result = await live.execute(lambda s: s.call_tool(tool_name, arguments or {}), timeout_s=cfg.timeout_s)
         except Exception as exc:
+            await self.close_server(server_name)
             raise ToolUnavailable(f"MCP call {namespaced_name} failed ({self._classify_error(exc)}): {exc}") from exc
 
         texts: list[str] = []

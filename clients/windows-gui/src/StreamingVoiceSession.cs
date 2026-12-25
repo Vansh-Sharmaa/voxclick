@@ -37,6 +37,18 @@ public sealed class StreamingVoiceSession : IDisposable
     /// <summary>Idle time with no speech at all before the session gives up.</summary>
     public const int NoSpeechAutoStopMs = 5000;
 
+    /// <summary>
+    /// How long Stop() waits for the local Whisper sidecar to finish its final
+    /// pass. CPU Whisper costs ~1.5-2 s per pass for "base" and ~6-7 s for
+    /// "small" on a laptop CPU, and the final pass can queue behind one
+    /// in-flight partial. The old fixed 2.5 s budget silently dropped every
+    /// transcript slower than that, so the mic looked dead.
+    /// </summary>
+    public const int LocalFinalizeTimeoutMs = 12000;
+
+    /// <summary>Idle gap between local partial requests once the previous one returned.</summary>
+    private const int LocalPartialIntervalMs = 150;
+
     private readonly Func<string, bool>? _hasPersonalCommand;
     private readonly IReadOnlyList<string>? _personalPhrases;
     private readonly LatencyTrace? _trace;
@@ -59,6 +71,14 @@ public sealed class StreamingVoiceSession : IDisposable
     private StreamingMicCapture? _mic;
     private GeminiLiveTranscriber? _live;
     private Task? _sendPump;
+    private Task? _localPump;
+    private CancellationTokenSource? _localCts;
+    private readonly System.IO.MemoryStream _localPcm = new();
+    private readonly TaskCompletionSource<bool> _localFinalDone = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private bool _localFinalize;
+    private int _localResultBytes;
+    private string _localResultText = "";
+    private volatile bool _localMode;
     private volatile bool _stopped;
     private volatile bool _disposed;
     private volatile bool _started;
@@ -104,7 +124,7 @@ public sealed class StreamingVoiceSession : IDisposable
     public event Action? Completed;
 
     public bool IsRunning =>
-        _live != null && _live.IsOpen && !_stopped && !_completed &&
+        (_localMode || (_live != null && _live.IsOpen)) && !_stopped && !_completed &&
         (_mic != null || _warmSubscribed || _recovering);
 
     /// <summary>Why the session ended on its own ("server-closed", "error", "mic-lost"), or empty.</summary>
@@ -144,7 +164,19 @@ public sealed class StreamingVoiceSession : IDisposable
     /// Adaptive trailing-silence threshold from the current partial and the
     /// detected room noise floor (see <see cref="EndpointPolicy"/>).
     /// </summary>
-    public int EndpointSilenceMs => EndpointPolicy.SilenceMs(_lastPartial, _vad?.NoiseFloor ?? 0);
+    public int EndpointSilenceMs =>
+        EndpointPolicy.SilenceMs(_lastPartial, _vad?.NoiseFloor ?? 0, IsCompleteLocalCommand(_lastPartial));
+
+    private bool IsCompleteLocalCommand(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return false;
+        if (StreamingCommandExtractor.ReadyLocalCommand(text, Array.Empty<string>(), Route) != null) return true;
+        var ready = StreamingCommandExtractor.ReadyAppOpen(text, AppIndex.BestMatchScore);
+        if (ready == null) return false;
+        var space = ready.IndexOf(' ');
+        var target = space >= 0 ? ready.Substring(space + 1).Trim() : ready;
+        return AppIndex.BestMatchScore(target) >= InstantAppMatchScore;
+    }
 
     private void MarkSpeechActivity()
     {
@@ -182,8 +214,41 @@ public sealed class StreamingVoiceSession : IDisposable
             // local STT + the configured vision loop (no Gemini quota).
             if (!_allowGeminiLive)
             {
-                StartupLog.Note("stream voice", "active endpoint is not Gemini; using local STT");
-                return false;
+                if (!await LocalSpeech.IsWhisperServerHealthyAsync(250).ConfigureAwait(false))
+                {
+                    StartupLog.Note("stream voice", "active endpoint is not Gemini and local Whisper sidecar is unavailable; using batch");
+                    return false;
+                }
+                _localMode = true;
+                // Same sensitivity as the batch recorder (MinThreshold 0.07):
+                // the old 0.15 default missed quiet and distant speakers, so
+                // no partial ever ran and the turn was dropped on release.
+                _vad = StreamingVadPolicy.Create(SilenceAutoStopMs);
+                Interlocked.Exchange(ref _lastSpeechTick, Environment.TickCount64);
+                _lastPartial = "";
+                if (_useWarmMic && await WarmMic.EnsureStartedAsync())
+                {
+                    _usingWarmMic = true;
+                    DeviceName = WarmMic.DeviceName;
+                    _trace?.Mark("mic");
+                    _warmSubscribed = true;
+                    _warmSubscription = WarmMic.Subscribe(OnMicChunk, replay: _usePreRoll);
+                    WarmMic.CaptureLost += OnWarmCaptureLost;
+                }
+                else
+                {
+                    var mic = await StartFreshMicAsync(null, OnMicChunk).ConfigureAwait(false);
+                    if (mic == null) return false;
+                    _mic = mic;
+                    DeviceName = mic.DeviceName;
+                    _trace?.Mark("mic");
+                }
+                _localCts = new CancellationTokenSource();
+                _localPump = Task.Run(() => PumpLocalWhisperAsync(_localCts.Token));
+                _started = true;
+                _trace?.Mark("recog");
+                StartupLog.Note("stream voice", $"started local-whisper streaming device='{DeviceName}'");
+                return true;
             }
             var apiKey = CredentialManager.Read("GEMINI_API_KEY")
                          ?? Environment.GetEnvironmentVariable("GEMINI_API_KEY");
@@ -194,13 +259,7 @@ public sealed class StreamingVoiceSession : IDisposable
             }
             _apiKey = apiKey!.Trim();
 
-            _vad = new VoiceActivityDetector
-            {
-                SilenceStopMs = SilenceAutoStopMs,
-                StartTimeoutMs = NoSpeechAutoStopMs,
-                MaxDurationMs = 60000,
-                MinSpeechMs = 120,
-            };
+            _vad = StreamingVadPolicy.Create(SilenceAutoStopMs);
             Interlocked.Exchange(ref _lastSpeechTick, Environment.TickCount64);
             _lastPartial = "";
 
@@ -372,6 +431,16 @@ public sealed class StreamingVoiceSession : IDisposable
             try { live.Dispose(); } catch { }
         }
         try { _audio.Writer.TryComplete(); } catch { }
+        CleanupLocalResources();
+    }
+
+    private void CleanupLocalResources()
+    {
+        try { _localCts?.Cancel(); } catch { }
+        try { _localCts?.Dispose(); } catch { }
+        _localCts = null;
+        // _localPcm is intentionally left to the GC: a timed-out pump thread
+        // may still touch it, and disposing it under that thread would throw.
     }
 
     private void OnMicChunk(byte[] pcm)
@@ -407,6 +476,25 @@ public sealed class StreamingVoiceSession : IDisposable
 
         lock (_gate)
         {
+            if (_localMode)
+            {
+                _localPcm.Write(pcm, 0, pcm.Length);
+                // Keep the last 12 s whatever the VAD said. The old 300 ms cap
+                // before VAD confirmation truncated quiet speech to nothing, so
+                // the final pass had no words to transcribe.
+                const int maxBytes = 16000 * 2 * 15;
+                const int keepBytes = 16000 * 2 * 12;
+                if (_localPcm.Length > maxBytes)
+                {
+                    var buf = _localPcm.GetBuffer();
+                    var offset = (int)_localPcm.Length - keepBytes;
+                    Buffer.BlockCopy(buf, offset, buf, 0, keepBytes);
+                    _localPcm.SetLength(keepBytes);
+                }
+                _chunksSent++;
+                _sentBytes += pcm.Length;
+                return;
+            }
             if (!_liveReady)
             {
                 // Buffer the first ~1s of speech while the socket is still
@@ -419,6 +507,151 @@ public sealed class StreamingVoiceSession : IDisposable
             _sentBytes += pcm.Length;
             _audio.Writer.TryWrite(pcm);
         }
+    }
+
+    private async Task PumpLocalWhisperAsync(CancellationToken token)
+    {
+        long lastSentBytes = 0;
+        while (!token.IsCancellationRequested && !_disposed)
+        {
+            bool finalizing;
+            lock (_gate) finalizing = _localFinalize;
+
+            if (!finalizing)
+            {
+                try
+                {
+                    await Task.Delay(LocalPartialIntervalMs, token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    break;
+                }
+                if (token.IsCancellationRequested || _disposed) break;
+                lock (_gate) finalizing = _localFinalize;
+                if (!finalizing && !_vadDetected) continue;
+            }
+
+            // One serial request at a time: the sidecar transcribes under a
+            // single lock, so firing the final pass while a partial is still
+            // running only makes it queue behind an abandoned request.
+            byte[]? snapshot = null;
+            int snapshotBytes = 0;
+            string? reuse = null;
+            try
+            {
+                lock (_gate)
+                {
+                    if (_localPcm.Length == 0)
+                    {
+                        if (finalizing)
+                        {
+                            _localFinalDone.TrySetResult(true);
+                            return;
+                        }
+                        continue;
+                    }
+                    if (finalizing && (LocalFinalizePolicy.CanReusePartial(_localResultBytes, _localPcm.Length, _localResultText.Length) ||
+                        LocalFinalizePolicy.CanReusePartialForStop(
+                            _localResultBytes, _localPcm.Length, _localResultText.Length, MsSinceSpeech)))
+                    {
+                        // The last completed pass already covered the whole
+                        // buffer, or only trailing silence arrived since it
+                        // finished: a second full Whisper pass would add
+                        // seconds to the turn and change nothing.
+                        reuse = _localResultText;
+                    }
+                    else if (finalizing || _sentBytes > lastSentBytes)
+                    {
+                        if (!finalizing && _localPcm.Length < 16000 * 2 / 4)
+                        {
+                            continue;
+                        }
+                        lastSentBytes = _sentBytes;
+                        snapshot = _localPcm.ToArray();
+                        snapshotBytes = snapshot.Length;
+                    }
+                    else
+                    {
+                        continue;
+                    }
+                }
+            }
+            catch (ObjectDisposedException)
+            {
+                break;
+            }
+
+            if (reuse != null)
+            {
+                StartupLog.Note("stream voice",
+                    $"local final reused partial chars={reuse.Length} coveredBytes={Volatile.Read(ref _localResultBytes)} silenceMs={MsSinceSpeech}");
+                OnFinal(reuse);
+                _localFinalDone.TrySetResult(true);
+                return;
+            }
+            if (snapshot == null) continue;
+
+            var started = Environment.TickCount64;
+            var text = "";
+            var source = "";
+            try
+            {
+                var res = await LocalSpeech.TranscribeWhisperPcmAsync(snapshot, token).ConfigureAwait(false);
+                text = res.Text ?? "";
+                source = res.Source ?? "";
+            }
+            catch (OperationCanceledException)
+            {
+                if (token.IsCancellationRequested) break;
+            }
+            catch (Exception ex)
+            {
+                source = "error";
+                StartupLog.Note("stream voice", $"local transcribe failed: {ex.GetType().Name}: {ex.Message}");
+            }
+            var elapsed = Environment.TickCount64 - started;
+
+            string lastGood;
+            lock (_gate)
+            {
+                if (text.Length > 0)
+                {
+                    _localResultBytes = snapshotBytes;
+                    _localResultText = text;
+                }
+                else
+                {
+                    // An empty pass proves nothing: never let an older, shorter
+                    // pass look like it covers this audio.
+                    _localResultBytes = 0;
+                }
+                lastGood = _localResultText;
+            }
+
+            if (finalizing)
+            {
+                var finalText = text.Length > 0 ? text : _lastPartial;
+                if (finalText.Length == 0) finalText = lastGood;
+                StartupLog.Note("stream voice",
+                    $"local final ms={elapsed} chars={finalText.Length} source={source} audioMs={snapshotBytes / 32}");
+                if (!string.IsNullOrWhiteSpace(finalText)) OnFinal(finalText);
+                _localFinalDone.TrySetResult(true);
+                return;
+            }
+
+            if (text.Length > 0)
+            {
+                StartupLog.Note("stream voice", $"local partial ms={elapsed} chars={text.Length} audioMs={snapshotBytes / 32}");
+                if (!string.Equals(text, _lastPartial, StringComparison.Ordinal)) OnInterim(text);
+            }
+            else if (source is not "" and not "whisper-local" and not "whisper-local-off")
+            {
+                StartupLog.Note("stream voice", $"local partial ms={elapsed} empty source={source}");
+            }
+        }
+        // The loop ended without a final pass (cancelled / disposed): release any waiter.
+        _localFinalDone.TrySetResult(false);
     }
 
     private async Task PumpAudioAsync()
@@ -444,7 +677,11 @@ public sealed class StreamingVoiceSession : IDisposable
         var text = LocalSpeech.CleanTranscript(raw);
         if (text.Length == 0) return;
         _lastPartial = text;
-        MarkSpeechActivity();
+        // A transcript proves speech was heard, but it must not refresh the
+        // end-of-turn timer: partials keep arriving while the room is silent
+        // (the buffer is re-read), and that kept the turn open forever. Only
+        // voiced microphone frames move _lastSpeechTick (OnMicChunk).
+        _heardSpeech = true;
         if (!_firstHypMarked)
         {
             _firstHypMarked = true;
@@ -480,6 +717,17 @@ public sealed class StreamingVoiceSession : IDisposable
                     var target = space >= 0 ? ready.Substring(space + 1).Trim() : ready;
                     if (AppIndex.BestMatchScore(target) >= InstantAppMatchScore) instant = ready;
                 }
+            }
+
+            if (candidates.Count == 0)
+            {
+                // A single safe local command ("scroll down", "mute", "next
+                // track") is not followed by a separator while the user is
+                // still speaking. It goes through the same stable-hits gate
+                // below, never firing on the first snapshot.
+                var readyLocal = StreamingCommandExtractor.ReadyLocalCommand(text, _executed, Route);
+                if (readyLocal != null && !_executed.Contains(readyLocal, StringComparer.OrdinalIgnoreCase))
+                    candidates.Add(readyLocal);
             }
 
             if (instant != null)
@@ -632,7 +880,7 @@ public sealed class StreamingVoiceSession : IDisposable
     /// audio, flushes the stream so the final transcript still fires, then
     /// releases the device and socket. Safe to call more than once.
     /// </summary>
-    public void Stop(int finalizeTimeoutMs = 650)
+    public void Stop(int finalizeTimeoutMs = 650, bool waitForFinal = true)
     {
         if (!_started)
         {
@@ -654,9 +902,52 @@ public sealed class StreamingVoiceSession : IDisposable
 
         StartupLog.Note("voice input",
             $"device='{DeviceName}' chunks={_chunksSent} audioSeconds={AudioSecondsSent:F2} " +
-            $"peak={_maxLevel:F3} micSignal={_micSignal} heardSpeech={_heardSpeech} rate={micRate:F2}");
+            $"peak={_maxLevel:F3} micSignal={_micSignal} vad={_vadDetected} heardSpeech={_heardSpeech} rate={micRate:F2}");
 
         // Drain audio that was already captured before flushing the stream.
+        if (_localMode)
+        {
+            long buffered;
+            lock (_gate) buffered = _localPcm.Length;
+            if (!LocalFinalizePolicy.ShouldFinalize(waitForFinal, _vadDetected, _heardSpeech, _maxLevel, buffered))
+            {
+                StartupLog.Note("stream voice",
+                    $"local final skipped vad={_vadDetected} heard={_heardSpeech} peak={_maxLevel:F3} bytes={buffered}");
+                try { _localCts?.Cancel(); } catch { }
+                try { _localPump?.Wait(200); } catch { }
+                _localPump = null;
+                CleanupLocalResources();
+                return;
+            }
+
+            // Let the pump finish the pass it is running and then transcribe
+            // the whole buffer once, instead of cancelling the in-flight
+            // request (the sidecar keeps transcribing it anyway and the final
+            // request would queue behind it) and timing out after 2.5 s.
+            _trace?.Mark("finalize");
+            lock (_gate) _localFinalize = true;
+            var waitMs = LocalFinalizePolicy.WaitMs(
+                finalizeTimeoutMs,
+                LocalFinalizePolicy.LocalTimeoutMsFor(LocalWhisperServer.ActiveModel));
+            var finished = false;
+            try { finished = _localFinalDone.Task.Wait(waitMs); } catch { }
+            if (!finished)
+            {
+                StartupLog.Note("stream voice",
+                    $"local final timeout ms={waitMs} partialChars={_lastPartial.Length}");
+                try { _localCts?.Cancel(); } catch { }
+                var fallback = _lastPartial;
+                if (string.IsNullOrWhiteSpace(fallback))
+                {
+                    lock (_gate) fallback = _localResultText;
+                }
+                if (!string.IsNullOrWhiteSpace(fallback)) OnFinal(fallback);
+            }
+            try { _localPump?.Wait(300); } catch { }
+            _localPump = null;
+            CleanupLocalResources();
+            return;
+        }
         try { _audio.Writer.TryComplete(); } catch { }
         try { _sendPump?.Wait(300); } catch { }
         _sendPump = null;
@@ -678,11 +969,106 @@ public sealed class StreamingVoiceSession : IDisposable
         }
     }
 
+    /// <summary>
+    /// Same as <see cref="Stop"/>, without blocking the caller. The local
+    /// Whisper final pass can take several seconds on a CPU; a UI handler must
+    /// await this instead of freezing on Stop().
+    /// </summary>
+    public Task StopAsync(int finalizeTimeoutMs = 650, bool waitForFinal = true) =>
+        Task.Run(() => Stop(finalizeTimeoutMs, waitForFinal));
+
+    /// <summary>
+    /// Stops recognition immediately without flushing a final transcript or
+    /// waiting for the local Whisper pass. Used by spoken "stop"/"cancel" and
+    /// barge-in, where the turn must end now rather than finish gracefully.
+    /// </summary>
+    public void Abort()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        _stopped = true;
+        Cleanup();
+    }
+
     public void Dispose()
     {
         if (_disposed) return;
         _disposed = true;
-        Stop(400);
+        Stop(400, waitForFinal: false);
+    }
+}
+
+/// <summary>Pure rules for finalizing a local Whisper turn.</summary>
+public static class LocalFinalizePolicy
+{
+    /// <summary>
+    /// Stop() must give the sidecar at least the local slow-model budget, no
+    /// matter how short the streaming finalize timeout is. The old fixed 2.5 s
+    /// cut off every Whisper pass (base ~1.7 s, small ~6.9 s on a laptop CPU).
+    /// </summary>
+    public static int WaitMs(int finalizeTimeoutMs, int localTimeoutMs = StreamingVoiceSession.LocalFinalizeTimeoutMs) =>
+        Math.Max(localTimeoutMs, finalizeTimeoutMs);
+
+    /// <summary>
+    /// Budget for the local final pass, by model. A fixed 12 s froze the UI for
+    /// 12 s whenever the sidecar hung, even with "base" (about 1.7 s a pass).
+    ///
+    /// base, tiny and turbo: 6 s, which is several passes of headroom.
+    /// small and bigger: the long budget, because one pass is already ~7 s.
+    /// </summary>
+    public static int LocalTimeoutMsFor(string? model)
+    {
+        var m = (model ?? string.Empty).ToLowerInvariant();
+        var slow = m.Contains("small") || m.Contains("medium") || m.Contains("large");
+        return slow ? StreamingVoiceSession.LocalFinalizeTimeoutMs : BaseFinalizeTimeoutMs;
+    }
+
+    /// <summary>Final-pass budget for the fast local models on a CPU.</summary>
+    public const int BaseFinalizeTimeoutMs = 6000;
+
+    /// <summary>True when the last completed partial already covers the whole buffer.</summary>
+    public static bool CanReusePartial(int resultBytes, long bufferBytes, int textLength) =>
+        textLength > 0 && resultBytes > 0 && resultBytes >= bufferBytes;
+
+    /// <summary>Peak level that counts as audible speech when the VAD missed it.</summary>
+    public const double AudiblePeak = 0.07;
+
+    /// <summary>
+    /// True when Stop() must run the local final pass. A VAD that never
+    /// confirmed speech used to skip the pass entirely, so a quiet or distant
+    /// speaker was recorded and then thrown away. Audio still counts when the
+    /// mic signal was audible: the VAD is a convenience, not the only ear.
+    /// Pure noise (no VAD, no transcript, a peak under <see cref="AudiblePeak"/>
+    /// or no audio) is still skipped, so Whisper is not asked to invent words.
+    /// </summary>
+    public static bool ShouldFinalize(
+        bool waitForFinal,
+        bool vadDetected,
+        bool heardSpeech,
+        double peakLevel,
+        long bufferedBytes,
+        int minAudioBytes = 16000 * 2 / 5) =>
+        waitForFinal &&
+        bufferedBytes >= minAudioBytes &&
+        (vadDetected || heardSpeech || peakLevel >= AudiblePeak);
+
+    /// <summary>
+    /// At Stop(), a completed partial is a complete transcript when the audio
+    /// added since it started is only trailing silence (plus 200 ms of slack).
+    /// Reusing it saves a whole Whisper pass on the end of every turn.
+    /// </summary>
+    public static bool CanReusePartialForStop(
+        int resultBytes,
+        long bufferBytes,
+        int textLength,
+        int silenceMs,
+        int sampleRate = 16000,
+        int slackMs = 200)
+    {
+        if (textLength <= 0 || resultBytes <= 0 || bufferBytes < resultBytes) return false;
+        var addedBytes = bufferBytes - resultBytes;
+        var quietBytes = (long)(Math.Max(0, silenceMs) + slackMs) * sampleRate * 2 / 1000;
+        return addedBytes <= quietBytes;
     }
 }
 

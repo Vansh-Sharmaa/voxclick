@@ -397,4 +397,241 @@ public class PhaseABTests
 
         submitCount.Should().Be(0);
     }
+
+    [Fact]
+    public async Task Scheduler_CancelUtterance_Cancels_Running_And_Allows_Only_Newer_Revisions()
+    {
+        var oldStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var oldCanceled = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var executed = new ConcurrentBag<string>();
+
+        using var scheduler = new ActionScheduler(async (step, token) =>
+        {
+            if (step.Target == "old")
+            {
+                oldStarted.TrySetResult(true);
+                try
+                {
+                    await Task.Delay(Timeout.Infinite, token);
+                }
+                catch (OperationCanceledException)
+                {
+                    oldCanceled.TrySetResult(true);
+                    throw;
+                }
+            }
+            executed.Add(step.Target);
+        });
+
+        var rev1 = scheduler.SubmitAsync(new ActionPlan
+        {
+            UtteranceId = "u-cancel",
+            Revision = 1,
+            Steps = new[] { new PlanStep { Id = "s1", Action = "open", Target = "old", Order = 0 } },
+        });
+        await oldStarted.Task.WaitAsync(TimeSpan.FromSeconds(2));
+
+        scheduler.CancelUtterance("u-cancel", 1).Should().Be(1);
+        await oldCanceled.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        await rev1.WaitAsync(TimeSpan.FromSeconds(2));
+
+        await scheduler.SubmitAsync(new ActionPlan
+        {
+            UtteranceId = "u-cancel",
+            Revision = 1,
+            Steps = new[] { new PlanStep { Id = "s1", Action = "open", Target = "stale", Order = 0 } },
+        });
+        await scheduler.SubmitAsync(new ActionPlan
+        {
+            UtteranceId = "u-cancel",
+            Revision = 2,
+            Steps = new[] { new PlanStep { Id = "s1", Action = "open", Target = "new", Order = 0 } },
+        });
+
+        executed.Should().ContainSingle().Which.Should().Be("new");
+        scheduler.RejectedPlans.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task Scheduler_CancelUtterance_Blocks_Stale_Revisions_Even_Before_First_Submit()
+    {
+        using var scheduler = new ActionScheduler((_, _) => Task.CompletedTask);
+
+        scheduler.CancelUtterance("u-pre", 2);
+
+        await scheduler.SubmitAsync(new ActionPlan
+        {
+            UtteranceId = "u-pre",
+            Revision = 2,
+            Steps = new[] { new PlanStep { Id = "s1", Action = "open", Target = "stale", Order = 0 } },
+        });
+
+        scheduler.RejectedPlans.Should().Be(1);
+        scheduler.ExecutedSteps.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task Scheduler_CancelAll_Stops_Running_Work_Across_Utterances()
+    {
+        var startedA = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var startedB = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var canceledA = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var canceledB = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        using var scheduler = new ActionScheduler(async (step, token) =>
+        {
+            if (step.Target == "a") startedA.TrySetResult(true);
+            if (step.Target == "b") startedB.TrySetResult(true);
+            try
+            {
+                await Task.Delay(Timeout.Infinite, token);
+            }
+            catch (OperationCanceledException)
+            {
+                if (step.Target == "a") canceledA.TrySetResult(true);
+                if (step.Target == "b") canceledB.TrySetResult(true);
+                throw;
+            }
+        });
+
+        var a = scheduler.SubmitAsync(new ActionPlan
+        {
+            UtteranceId = "u-a",
+            Revision = 1,
+            Steps = new[] { new PlanStep { Id = "s1", Action = "open", Target = "a", Order = 0 } },
+        });
+        var b = scheduler.SubmitAsync(new ActionPlan
+        {
+            UtteranceId = "u-b",
+            Revision = 1,
+            Steps = new[] { new PlanStep { Id = "s1", Action = "open", Target = "b", Order = 0 } },
+        });
+        await Task.WhenAll(startedA.Task, startedB.Task).WaitAsync(TimeSpan.FromSeconds(2));
+
+        scheduler.CancelAll().Should().Be(2);
+
+        await Task.WhenAll(canceledA.Task, canceledB.Task).WaitAsync(TimeSpan.FromSeconds(2));
+        await Task.WhenAll(a, b).WaitAsync(TimeSpan.FromSeconds(2));
+    }
+
+    [Fact]
+    public async Task Scheduler_Shared_Plan_Key_Dedupes_Steps_Already_Run_Speculatively()
+    {
+        var counts = new ConcurrentDictionary<string, int>();
+        using var scheduler = new ActionScheduler((step, _) =>
+        {
+            counts.AddOrUpdate(step.Target, 1, (_, n) => n + 1);
+            return Task.CompletedTask;
+        });
+
+        var key = AppState.PlanUtteranceKey("u-shared");
+        await scheduler.SubmitAsync(new ActionPlan
+        {
+            UtteranceId = key,
+            Revision = 1,
+            Speculative = true,
+            Steps = new[] { new PlanStep { Id = "s1", Action = "open", Target = "notepad", Order = 0 } },
+        });
+        await scheduler.SubmitAsync(new ActionPlan
+        {
+            UtteranceId = AppState.PlanUtteranceKey(key),
+            Revision = 2,
+            Steps = new[]
+            {
+                new PlanStep { Id = "s1", Action = "open", Target = "notepad", Order = 0 },
+                new PlanStep { Id = "s2", Action = "type", Target = "hello", DependsOn = new[] { "s1" }, Order = 1 },
+            },
+        });
+
+        counts["notepad"].Should().Be(1);
+        counts["hello"].Should().Be(1);
+        scheduler.SkippedSteps.Should().BeGreaterOrEqualTo(1);
+    }
+
+    [Fact]
+    public void PlanUtteranceKey_Is_Stable_And_Separate_From_Local_Command_Keys()
+    {
+        AppState.PlanUtteranceKey("u1").Should().Be("u1#plan");
+        AppState.PlanUtteranceKey("u1#plan").Should().Be("u1#plan");
+        AppState.PlanUtteranceKey(null).Should().Be("#plan");
+        AppState.PlanUtteranceKey("u1").Should().NotBe("u1#c1");
+    }
+
+    [Fact]
+    public async Task SpeculativeCoordinator_Cancel_Stops_InFlight_Speculation_For_Matching_Utterance()
+    {
+        var started = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var canceled = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var submitCount = 0;
+
+        using var coordinator = new SpeculativePlanCoordinator(
+            async (utteranceId, revision, text, onPartial, token) =>
+            {
+                started.TrySetResult(true);
+                try
+                {
+                    await Task.Delay(Timeout.Infinite, token);
+                    return null;
+                }
+                catch (OperationCanceledException)
+                {
+                    canceled.TrySetResult(true);
+                    throw;
+                }
+            },
+            plan => Interlocked.Increment(ref submitCount),
+            debounceMs: 0);
+
+        coordinator.OnUpdate(new VoicePlanSignal
+        {
+            UtteranceId = "u-cancel",
+            Kind = VoiceSignalKind.Speculative,
+            Revision = 1,
+            Text = "summarize everything on the screen",
+        });
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(2));
+
+        coordinator.Cancel("other-utterance");
+        await Task.Delay(50);
+        canceled.Task.IsCompleted.Should().BeFalse();
+
+        coordinator.Cancel("u-cancel");
+        await coordinator.CurrentTask.WaitAsync(TimeSpan.FromSeconds(2));
+        await canceled.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        submitCount.Should().Be(0);
+    }
+
+    [Fact]
+    public void ActionPlanPolicy_Speculative_Only_Allows_Safe_Reversible_Steps()
+    {
+        ActionPlanPolicy.CanRunSpeculatively("open").Should().BeTrue();
+        ActionPlanPolicy.CanRunSpeculatively("navigate").Should().BeTrue();
+        ActionPlanPolicy.CanRunSpeculatively("search").Should().BeTrue();
+
+        foreach (var risky in new[]
+        {
+            "type", "click", "press", "key", "scroll", "powershell", "task", "say", "stop", null, "",
+        })
+        {
+            ActionPlanPolicy.CanRunSpeculatively(risky).Should().BeFalse($"'{risky}' must wait for the final result");
+        }
+    }
+
+    [Fact]
+    public void SpeculativeContextPolicy_Requires_Fresh_Window_Fingerprint_And_Age()
+    {
+        const long now = 100_000;
+        SpeculativeContextPolicy.IsFresh(now, now - 500, "Untitled - Notepad", 42, "Untitled - Notepad", 42)
+            .Should().BeTrue();
+        SpeculativeContextPolicy.IsFresh(now, now - SpeculativeContextPolicy.MaxAgeMs, "Notepad", 42, "Notepad", 42)
+            .Should().BeTrue();
+        SpeculativeContextPolicy.IsFresh(now, now - SpeculativeContextPolicy.MaxAgeMs - 1, "Notepad", 42, "Notepad", 42)
+            .Should().BeFalse();
+        SpeculativeContextPolicy.IsFresh(now, now - 100, "Notepad", 42, "Brave", 42).Should().BeFalse();
+        SpeculativeContextPolicy.IsFresh(now, now - 100, "Notepad", 42, "Notepad", 43).Should().BeFalse();
+        SpeculativeContextPolicy.IsFresh(now, 0, "Notepad", 42, "Notepad", 42).Should().BeFalse();
+        SpeculativeContextPolicy.IsFresh(now, now + 1, "Notepad", 42, "Notepad", 42).Should().BeFalse();
+        SpeculativeContextPolicy.IsFresh(now, now - 101, "Notepad", 42, "Notepad", 42, maxAgeMs: 100)
+            .Should().BeFalse();
+    }
 }

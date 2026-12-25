@@ -458,9 +458,10 @@ impl<T: Transport> Engine<T> {
             (Some(live), Some(front)) if live.private.as_deref() == Some(front) => Some(live.target),
             _ => None,
         };
+        let window_title = msg.get("frontmost_window_title").and_then(Value::as_str);
         self.with_client("state", |c| {
             let held = c.held();
-            c.send_state_focus(held, pointer, frontmost, ax_focus)
+            c.send_state_window(held, pointer, frontmost, ax_focus, window_title)
         });
     }
 

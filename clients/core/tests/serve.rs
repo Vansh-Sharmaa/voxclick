@@ -581,18 +581,26 @@ fn the_gui_drives_tasks_state_and_the_rest_without_the_engine_reshaping_it() {
     // and what the agent holds comes from the engine, not from the GUI.
     r.send(&json!({
         "type": "state", "held": ["control"], "frontmost_app": "SomeOtherApp",
+        "frontmost_window_title": "Private - SomeOtherApp",
         "pointer": [12.0, 34.0], "ax_focus": {"role": "field", "title": "Name"}, "drive_consent": true
     })
     .to_string());
     let state = r.brain.expect("client.state");
     assert_eq!(state["held"], json!([]));
     assert_eq!(state["frontmost_app"], Value::Null);
+    assert_eq!(state.get("frontmost_window_title"), None, "another app's title never reaches the brain");
     assert_eq!(state["pointer"], json!({"x": 12.0, "y": 34.0}));
     assert_eq!(state["ax_focus"], json!({"role": "field", "title": "Name"}));
     assert_eq!(state.get("drive_consent"), None, "consent is the session's");
 
-    r.send(&json!({"type": "state", "held": [], "frontmost_app": "FixtureApp", "pointer": [1.0, 2.0]}).to_string());
-    assert_eq!(r.brain.expect("client.state")["frontmost_app"], json!("FixtureApp"));
+    r.send(&json!({
+        "type": "state", "held": [], "frontmost_app": "FixtureApp",
+        "frontmost_window_title": "  Inbox   -  Fixture ", "pointer": [1.0, 2.0]
+    })
+    .to_string());
+    let state = r.brain.expect("client.state");
+    assert_eq!(state["frontmost_app"], json!("FixtureApp"));
+    assert_eq!(state["frontmost_window_title"], json!("Inbox - Fixture"));
 }
 
 #[test]

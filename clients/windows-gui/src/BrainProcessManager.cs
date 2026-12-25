@@ -146,6 +146,7 @@ public sealed class BrainProcessManager : IDisposable
         psi.EnvironmentVariables["VOXCLICK_LEARN_SKILLS_AUTO"] = _state.LearnSkillsAuto ? "1" : "0";
         psi.EnvironmentVariables["VOXCLICK_FALLBACK_PROVIDERS"] = _state.FallbackProviders ?? "";
         psi.EnvironmentVariables["VOXCLICK_OFFLINE_PROVIDER"] = _state.OfflineProvider ?? "";
+        psi.EnvironmentVariables["VOXCLICK_FAST_MODEL"] = _state.FastModel ?? "";
 
         // Dynamic endpoint: the brain reads VOXCLICK_<VENDOR>_BASE_URL, so a
         // user pointed Settings at 9Router/a custom server and the brain

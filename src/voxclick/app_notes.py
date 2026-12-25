@@ -185,7 +185,18 @@ class AppNotes:
         so a reader never sees half a file."""
         # Private like the rest of the data folder (tasks, control endpoint).
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        fd = os.open(self.path.with_name(self.path.name + ".lock"), os.O_CREAT | os.O_RDWR, 0o600)
+        # On Windows, opening the lock file itself can raise PermissionError
+        # (errno 13, sometimes without winerror) while another writer holds the
+        # byte lock. Retry until the shared deadline, like _lock_windows does.
+        deadline = time.monotonic() + LOCK_WAIT_S
+        while True:
+            try:
+                fd = os.open(self.path.with_name(self.path.name + ".lock"), os.O_CREAT | os.O_RDWR, 0o600)
+                break
+            except PermissionError:
+                if msvcrt is None or time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.01)
         try:
             if fcntl is not None:
                 fcntl.flock(fd, fcntl.LOCK_EX)

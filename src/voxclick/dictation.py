@@ -262,8 +262,12 @@ def _variants(term: str) -> list[re.Pattern[str]]:
     return re.compile(r"(?<!\w)(?:" + body + r")(?!\w)", re.IGNORECASE)
 
 
+# The separator around the marker is matched by look-around, not consumed: when
+# it consumed ". " the clause check lost the sentence dot of the clause it was
+# about to drop, and a trailing domain went with it
+# ("email example.com. Scratch that, send it to bob" kept only "send it to bob").
 _REPAIR_MARKER_RE = re.compile(
-    r"(?:^|[.,;!?—–-]\s+|\s+)(?:scratch that|no,?\s+i mean|make that)(?:[,:;—–-]|\s+|$)",
+    r"(?:^|(?<=[.,;!?\s]))(?:scratch that|no,?\s+i mean|make that)(?=[,:;\s—–-]|$)",
     re.IGNORECASE,
 )
 _PROTECTED_TOKEN_RE = re.compile(
@@ -290,15 +294,21 @@ def apply_spoken_repairs(text: str) -> str:
             break
         before = out[: match.start()].rstrip(" ,;:-—–")
         after = out[match.end() :].lstrip(" ,;:-—–")
-        # Keep everything up to the previous sentence/clause boundary.
-        boundary = max(
-            before.rfind("."),
-            before.rfind("!"),
-            before.rfind("?"),
-            before.rfind(";"),
-            before.rfind("\n"),
-            before.rfind(","),
-        )
+        # Keep everything up to the previous sentence/clause boundary, but do
+        # not split a domain ("example.com") or a decimal ("10.5"): a dot
+        # surrounded by alphanumerics is not a sentence boundary.
+        boundaries = [
+            m.end() - 1
+            for m in re.finditer(r"[.!?;\n,]", before)
+            if not (
+                m.group() == "."
+                and m.start() > 0
+                and m.end() < len(before)
+                and before[m.start() - 1].isalnum()
+                and before[m.end()].isalnum()
+            )
+        ]
+        boundary = max(boundaries) if boundaries else -1
         prefix = before[: boundary + 1].rstrip() if boundary >= 0 else ""
         if prefix and after:
             out = f"{prefix} {after}"
@@ -496,8 +506,10 @@ class TargetWindowLock:
             return cls(0, "")
 
     def verify(self, current_hwnd: int | None = None) -> bool:
+        # Fail closed when the foreground window could not be captured: without
+        # an identity there is nothing to verify against.
         if self.hwnd == 0:
-            return True
+            return False
         if current_hwnd is not None:
             return int(current_hwnd) == self.hwnd
         if sys.platform != "win32":

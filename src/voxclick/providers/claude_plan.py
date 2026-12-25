@@ -14,6 +14,7 @@ import os
 import subprocess
 import sys
 import time
+from contextlib import suppress
 from pathlib import Path
 from typing import Any, AsyncIterator, Sequence
 
@@ -211,7 +212,16 @@ class ClaudePlanProvider:
             stderr=asyncio.subprocess.PIPE,
             env=_trimmed_env(),
         )
-        stdout_bytes, stderr_bytes = await proc.communicate(user_prompt.encode("utf-8"))
+        timeout_s = float(getattr(self.config, "max_seconds", 120) or 120) if self.config else 120.0
+        try:
+            async with asyncio.timeout(timeout_s):
+                stdout_bytes, stderr_bytes = await proc.communicate(user_prompt.encode("utf-8"))
+        except (TimeoutError, asyncio.CancelledError):
+            with suppress(Exception):
+                proc.kill()
+            with suppress(Exception):
+                await proc.wait()
+            raise
         if proc.returncode != 0:
             err = (stderr_bytes or b"").decode("utf-8", errors="replace").strip()
             raise ProviderError(f"Claude Code CLI failed (exit {proc.returncode}): {err[:240]}")

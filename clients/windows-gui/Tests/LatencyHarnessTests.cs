@@ -213,6 +213,13 @@ internal static class LatencyHarness
                     }
                 }
 
+                if (candidates.Count == 0)
+                {
+                    var readyLocal = StreamingCommandExtractor.ReadyLocalCommand(text, executed, route);
+                    if (readyLocal != null && !executed.Contains(readyLocal, StringComparer.OrdinalIgnoreCase))
+                        candidates.Add(readyLocal);
+                }
+
                 if (instant != null)
                 {
                     executed.Add(instant);
@@ -330,6 +337,52 @@ public class LatencyHarnessTests
         (final.AtMs - report.SpeechEndMs).Should().BeLessOrEqualTo(FinalCommandBudgetMs);
         report.Commands.Should().OnlyContain(c => c.Decision.Kind == RouteKind.Local);
         report.Commands.Select(c => c.Text).Should().Equal("open notepad", "scroll down");
+    }
+
+    [Fact]
+    public void ScriptedSafeLocalCommand_FiresMidSentence_AndEndsWithinBudget()
+    {
+        var clip = new ScriptedClip().Say(960).Pause(640);
+        using var wav = TempWaveFile.FromClip(clip);
+        var report = LatencyHarness.Run(
+            wav.Path,
+            hypotheses: new[]
+            {
+                (400, "scroll down"),
+                (480, "scroll down"),
+            },
+            finalText: "scroll down",
+            clip: clip);
+
+        report.First.Should().NotBeNull();
+        report.First!.Text.Should().Be("scroll down");
+        report.First.Decision.Kind.Should().Be(RouteKind.Local);
+        report.First.Decision.Intent.Should().Be("scroll");
+        report.First.AtMs.Should().Be(480);
+        report.First.AtMs.Should().BeLessThan(report.SpeechEndMs);
+        report.Commands.Should().ContainSingle();
+        report.EndpointLatencyMs.Should().BeLessOrEqualTo(EndpointBudgetMs);
+    }
+
+    [Fact]
+    public void ScriptedRiskyClick_WaitsForFinal_NotPartial()
+    {
+        var clip = new ScriptedClip().Say(720).Pause(640);
+        using var wav = TempWaveFile.FromClip(clip);
+        var report = LatencyHarness.Run(
+            wav.Path,
+            hypotheses: new[]
+            {
+                (320, "click send"),
+                (400, "click send"),
+            },
+            finalText: "click send",
+            clip: clip);
+
+        report.Commands.Should().ContainSingle();
+        report.First!.Text.Should().Be("click send");
+        report.First.AtMs.Should().BeGreaterThanOrEqualTo(report.SpeechEndMs);
+        report.EndpointLatencyMs.Should().BeLessOrEqualTo(EndpointBudgetMs);
     }
 
     [Fact]

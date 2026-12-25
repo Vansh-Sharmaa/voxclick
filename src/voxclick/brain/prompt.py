@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from functools import lru_cache
 
 from ..commands import MAX_STROKE_POINTS, MAX_STROKES_PER_TURN
 from ..platforms import PLATFORM_NAMES, local_platform, resolve_platform
@@ -315,6 +316,42 @@ def system_prompt(
     plans: bool = False,
     reminders: bool = False,
     lite_mode: bool = False,
+) -> str:
+    # Resolve the platform before hitting the cache so a host override (tests,
+    # or an explicit client OS) always maps to its own cached prompt.
+    return _cached_system_prompt(
+        space,
+        pointer=pointer,
+        elements=elements,
+        guide=guide,
+        platform=resolve_platform(platform),
+        language=language,
+        app_client=app_client,
+        draw=draw,
+        draw_visible=draw_visible,
+        voice_profile=voice_profile,
+        plans=plans,
+        reminders=reminders,
+        lite_mode=lite_mode,
+    )
+
+
+@lru_cache(maxsize=128)
+def _cached_system_prompt(
+    space: str,
+    *,
+    pointer: bool,
+    elements: bool,
+    guide: bool,
+    platform: str,
+    language: str,
+    app_client: bool,
+    draw: bool,
+    draw_visible: bool,
+    voice_profile: str,
+    plans: bool,
+    reminders: bool,
+    lite_mode: bool,
 ) -> str:
     """The planner prompt in the coordinate space the model writes.
 

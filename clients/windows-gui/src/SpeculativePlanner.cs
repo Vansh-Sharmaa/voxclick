@@ -115,6 +115,24 @@ public sealed class SpeculativePlanCoordinator : IDisposable
         }
     }
 
+    /// <summary>Cancels speculative work now (spoken stop, barge-in, correction).</summary>
+    public void Cancel(string? utteranceId = null)
+    {
+        lock (_gate)
+        {
+            if (!string.IsNullOrEmpty(utteranceId) &&
+                _utteranceId.Length > 0 &&
+                !string.Equals(_utteranceId, utteranceId, StringComparison.Ordinal))
+            {
+                return;
+            }
+            CancelLocked();
+            _latestText = "";
+            _generation++;
+            _pending = Task.CompletedTask;
+        }
+    }
+
     private async Task RunAsync(
         string utteranceId,
         int revision,
@@ -201,5 +219,30 @@ public sealed class SpeculativePlanCoordinator : IDisposable
             _generation++;
             _pending = Task.CompletedTask;
         }
+    }
+}
+
+/// <summary>
+/// Freshness rules for the frame + UIA snapshot captured while the user is
+/// still speaking. A snapshot is only reused when it is recent, the foreground
+/// window is unchanged, and the visible screen fingerprint matches.
+/// </summary>
+public static class SpeculativeContextPolicy
+{
+    public const int MaxAgeMs = 6000;
+
+    public static bool IsFresh(
+        long nowTick,
+        long capturedTick,
+        string? capturedWindow,
+        long capturedFingerprint,
+        string? currentWindow,
+        long currentFingerprint,
+        int maxAgeMs = MaxAgeMs)
+    {
+        if (capturedTick <= 0 || nowTick < capturedTick) return false;
+        if (nowTick - capturedTick > maxAgeMs) return false;
+        if (capturedFingerprint != currentFingerprint) return false;
+        return string.Equals(capturedWindow ?? string.Empty, currentWindow ?? string.Empty, StringComparison.Ordinal);
     }
 }

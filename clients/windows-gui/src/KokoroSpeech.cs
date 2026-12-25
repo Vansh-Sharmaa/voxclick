@@ -101,6 +101,52 @@ public static class SpeechText
         }
         if (chunk.Length > 0) result.Add(chunk);
     }
+
+    /// <summary>Maximum length of the fast lead clause.</summary>
+    public const int MaxLeadClauseChars = 70;
+    private const int MinLeadClauseChars = 4;
+    public const int SoftLeadClauseChars = 35;
+
+    /// <summary>
+    /// Splits a short lead clause off the front of a sentence so the first audio
+    /// can start before a long sentence finishes synthesizing. Prefers the first
+    /// comma / semicolon / colon within <see cref="MaxLeadClauseChars"/>, else
+    /// the nearest word boundary around <see cref="SoftLeadClauseChars"/>.
+    /// Returns (lead, rest); when the sentence is already short or has no clean
+    /// break the whole sentence is the lead and rest is empty.
+    /// </summary>
+    public static (string Lead, string Tail) SplitFirstClause(string? sentence)
+    {
+        var s = (sentence ?? string.Empty).Trim();
+        if (s.Length <= SoftLeadClauseChars) return (s, string.Empty);
+
+        var window = Math.Min(s.Length, MaxLeadClauseChars);
+        var sep = -1;
+        for (var i = MinLeadClauseChars; i < window; i++)
+        {
+            if (s[i] is ',' or ';' or ':')
+            {
+                sep = i;
+                break;
+            }
+        }
+        int cut;
+        if (sep >= 0)
+        {
+            cut = sep + 1; // keep the punctuation so Kokoro keeps natural prosody
+        }
+        else
+        {
+            cut = s.LastIndexOf(' ', SoftLeadClauseChars);
+            if (cut < MinLeadClauseChars) return (s, string.Empty);
+        }
+
+        var lead = s[..cut].Trim();
+        var tail = s[cut..].Trim();
+        if (lead.Length < MinLeadClauseChars || tail.Length < MinLeadClauseChars)
+            return (s, string.Empty);
+        return (lead, tail);
+    }
 }
 
 /// <summary>
@@ -108,7 +154,9 @@ public static class SpeechText
 /// A reply is split into sentences, synthesized one by one and handed as
 /// 24 kHz mono PCM16 to the shared <see cref="VoicePlayer"/> (the same player
 /// Live mode uses), so the first sentence starts before the whole reply is
-/// ready. The model (about 325 MB) downloads once into the app data folder.
+/// ready. The first sentence also yields a short lead clause first, so the very
+/// first audio starts before a long sentence finishes synthesizing. The model
+/// (about 325 MB) downloads once into the app data folder.
 /// </summary>
 public sealed class KokoroSpeech : IDisposable
 {
@@ -313,14 +361,26 @@ public sealed class KokoroSpeech : IDisposable
                 if (synth == null) continue;
                 var voice = ResolveVoice(_voiceId());
                 var sentences = SpeechText.SplitSentences(line);
+                var first = true;
                 foreach (var sentence in sentences)
                 {
                     if (cts.IsCancellationRequested) break;
                     var config = new KokoroTTSPipelineConfig { Speed = SpeedFromRate(_rate()) };
-                    var pcm = await synth.SynthesizeAsync(sentence, voice, config).ConfigureAwait(false);
-                    if (cts.IsCancellationRequested) break;
-                    if (pcm.Length == 0) continue;
-                    await _play(pcm).ConfigureAwait(false);
+                    // On the first sentence, cut a short lead clause so the first
+                    // audio starts before a long sentence finishes synthesizing.
+                    // _play only enqueues PCM, so synthesis of the next chunk
+                    // overlaps playback of this one without concurrent inference
+                    // on the single ONNX session.
+                    var chunks = first ? LeadChunks(sentence) : new[] { sentence };
+                    first = false;
+                    foreach (var chunk in chunks)
+                    {
+                        if (cts.IsCancellationRequested) break;
+                        var pcm = await synth.SynthesizeAsync(chunk, voice, config).ConfigureAwait(false);
+                        if (cts.IsCancellationRequested) break;
+                        if (pcm.Length == 0) continue;
+                        await _play(pcm).ConfigureAwait(false);
+                    }
                 }
             }
             catch (OperationCanceledException)
@@ -333,6 +393,12 @@ public sealed class KokoroSpeech : IDisposable
                 StartupLog.Write("kokoro speak failed", ex);
             }
         }
+    }
+
+    private static string[] LeadChunks(string sentence)
+    {
+        var (lead, tail) = SpeechText.SplitFirstClause(sentence);
+        return tail.Length > 0 ? new[] { lead, tail } : new[] { sentence };
     }
 
     private static KokoroVoice ResolveVoice(string? id)

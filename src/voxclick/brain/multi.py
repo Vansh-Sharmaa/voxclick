@@ -76,6 +76,46 @@ def looks_compound(text: str) -> bool:
     return opened >= 2
 
 
+def deterministic_split(text: str) -> list[str] | None:
+    """Fast deterministic splitter for clear compound commands (no LLM call).
+
+    Handles patterns like "open YouTube and then open GitHub", "scroll down,
+    then click save", "open GitHub and also open Calculator", and enumerated
+    command lists ("open YouTube, GitHub and Calculator"). Returns None when
+    ambiguous (e.g. anaphoric pronouns like "it"/"that") so the caller can
+    fall back to the model splitter.
+    """
+    clean = _norm(text)
+    if not clean or "\n" in clean or not _CONNECTOR.search(clean):
+        return None
+    if re.search(r"\b(?:it|them|that|those|there|this)\b", clean, re.I):
+        return None
+    raw_parts = [
+        p.strip().rstrip(".!?")
+        for p in re.split(r"\s*(?:,|;|\band\s+then\b|\band\s+also\b|\bthen\b|\band\b)\s*", clean, flags=re.I)
+        if p.strip().rstrip(".!?")
+    ]
+    if len(raw_parts) < 2 or len(raw_parts) > _MAX_PARTS:
+        return None
+    has_explicit_seq = bool(re.search(r"(?:;|\band\s+then\b|\band\s+also\b|,\s*then\b)", clean, re.I))
+    out: list[str] = []
+    last_verb = ""
+    for i, part in enumerate(raw_parts):
+        m = _OPENER.match(part)
+        if m:
+            verb = m.group(0).strip().lower()
+            if i > 0 and not has_explicit_seq and last_verb in ("open", "go", "navigate", "switch") and verb in ("type", "write", "paste", "enter", "press", "search", "find"):
+                return None
+            last_verb = verb
+            out.append(part)
+        elif last_verb in ("open", "close", "quit", "start") and len(part.split()) <= 3 and not _LIST_NOUN.search(part):
+            # Enumerated target inheriting the previous clause's app verb ("open GitHub and Calculator").
+            out.append(f"{last_verb} {part}")
+        else:
+            return None
+    return out if len(out) >= 2 else None
+
+
 def parse_split(reply: str) -> list[str]:
     """The model's numbered or one-per-line rewrite -> the request parts.
 

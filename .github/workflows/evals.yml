@@ -31,3 +31,5 @@ jobs:
         run: python -m voxclick.cli evals --floor
       - name: Tests
         run: python -m pytest -p no:cacheprovider
+      - name: Speed regression gate
+        run: python scripts/bench_speed.py --runs 3 --seed 1 --budget

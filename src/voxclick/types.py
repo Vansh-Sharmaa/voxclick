@@ -51,13 +51,19 @@ class Frame:
     meta: dict[str, Any] = field(default_factory=dict)
     observation_id: str = ""  # stable identity of this frame (obs-<seq>)
     scene_revision: int = 0  # increments whenever the scene changes
+    # The same frame is encoded once per planner turn and once per decider
+    # question (and again for replan / step_done / safety). Base64 is cheap
+    # but not free on a 100-300 KB JPEG, so cache it on the frame itself.
+    _b64: str | None = field(default=None, repr=False, compare=False)
 
     @property
     def mime(self) -> str:
         return "image/jpeg"
 
     def b64(self) -> str:
-        return base64.b64encode(self.jpeg).decode("ascii")
+        if self._b64 is None:
+            self._b64 = base64.b64encode(self.jpeg).decode("ascii")
+        return self._b64
 
     def data_url(self) -> str:
         return f"data:image/jpeg;base64,{self.b64()}"

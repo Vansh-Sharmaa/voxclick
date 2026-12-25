@@ -30,6 +30,7 @@ from ..audio.wake import strip_wake
 from ..brain import BrainConfig
 from ..brain.lang import LanguageLock
 from ..brain.prompt import BACKGROUND_HINT
+from ..brain.realtime import FreshnessPolicy, pick_fresh_frame
 from ..commands import PIXELS
 from ..config import split_spec
 from ..platforms import PLATFORMS, resolve_platform  # `platform` in session.create (platforms.py)
@@ -42,6 +43,14 @@ from ..redact import error_text, redact
 from ..safety.targets import authorize_send, user_typed_targets
 from ..schedules import ScheduleStore, format_when
 from ..shortcuts import ShortcutStore
+from ..guide_walkthroughs import (
+    GuideWalkthroughs,
+    clean_title,
+    handoff as walkthrough_handoff,
+    process_name,
+    replay as replay_walkthrough,
+    steps_from_brain,
+)
 from ..tasks import TaskStore
 from ..tasks.recovery import DONE, FAILED, RunJournal
 from ..tasks.routines import Recording
@@ -408,6 +417,7 @@ class Session:
         self._validated_jpeg: tuple[bytes, int, int] | None = None
         self.tasks = TaskStore()
         self.shortcuts = ShortcutStore(Path(cfg.data_dir))
+        self.walkthroughs = GuideWalkthroughs(Path(cfg.data_dir))
         self.schedules = ScheduleStore(Path(cfg.data_dir) / "schedules.json")
         self.recovery = RunJournal(Path(cfg.runs_dir) / "recovery.jsonl")
         self.scheduled_tasks: set[asyncio.Task] = set()
@@ -1378,10 +1388,25 @@ class Session:
                 held = d.get("held", [])
                 if not isinstance(held, list) or not all(isinstance(k, str) for k in held):
                     raise ValueError("invalid held keys")
+                raw_title = d.get("frontmost_window_title")
+                if raw_title is not None and not isinstance(raw_title, str):
+                    raise ValueError("invalid frontmost_window_title")
+                state = dict(d)
+                front = state.get("frontmost_app")
+                title = None
+                if isinstance(raw_title, str) and isinstance(front, str) and front.strip():
+                    if not self.target_app or process_name(front) == process_name(self.target_app):
+                        title = clean_title(raw_title) or None
+                if title:
+                    state["frontmost_window_title"] = title
+                else:
+                    state.pop("frontmost_window_title", None)
                 # A report without ax_focus means nothing is focused (or the
-                # client cannot tell): never keep an older focus.
+                # client cannot tell): never keep an older focus. A report
+                # without a valid title likewise clears the old tab title.
                 self.state.pop("ax_focus", None)
-                self.state.update(d)
+                self.state.pop("frontmost_window_title", None)
+                self.state.update(state)
                 self.state_t = time.monotonic()
                 if "drive_consent" in d:
                     self.consent = d["drive_consent"] is True
@@ -1393,6 +1418,10 @@ class Session:
                     if r["cmd_id"] == getattr(self, "cmd_id", None):
                         self.resolve(r["cmd_id"], r)
             case "confirm.reply":
+                if d["confirm_id"] == getattr(self, "cmd_id", None):
+                    # A confirm reply must never resolve a pending computer.commands
+                    # future (it expects a dict, not a bool).
+                    return
                 active = getattr(self, "active_confirm", None)
                 if (
                     isinstance(active, dict)
@@ -1576,7 +1605,15 @@ class Session:
                 max_tokens=cfg.max_tokens,
                 frames_per_turn=0 if self.lite_mode else cfg.frames_per_turn,
                 app_response_timeout_s=cfg.app_response_timeout_s,
+                action_timeout_s=cfg.action_timeout_s,
+                action_max_attempts=cfg.action_max_attempts,
+                risk_batch=cfg.risk_batch,
+                observation_max_age_s=cfg.observation_max_age_s,
+                observation_wait_s=cfg.observation_wait_s,
+                on_loop_event=getattr(self, "on_loop_event", None),
+                loop_trace=cfg.loop_trace,
                 verify_done=cfg.verify_done,
+                verify_done_async=cfg.verify_done_async,
                 done_threshold=cfg.done_threshold,
                 early_done_threshold=cfg.early_done_threshold or None,
                 replan_check={"auto": None, "on": True, "off": False}.get(cfg.replan_check),
@@ -1618,8 +1655,13 @@ class Session:
             self.draw_notes = []
         # ax_focus (app text: a name and dialog text) is for the safety gate
         # only; the planner sees the app through the screenshot and the
-        # element table. drive_consent is not the planner's business either.
-        state_hint = {k: v for k, v in self.state.items() if k not in ("ax_focus", "drive_consent")}
+        # element table. drive_consent is not the planner's business either,
+        # and the window title is used only to guard saved walkthroughs.
+        state_hint = {
+            k: v
+            for k, v in self.state.items()
+            if k not in ("ax_focus", "drive_consent", "frontmost_window_title")
+        }
         if state_hint:
             b.hints.append("Client state (untrusted): " + json.dumps(state_hint)[:1024])
         if planning and self.ambiguous_names:
@@ -1770,6 +1812,13 @@ class Session:
             handled = await self.maybe_workflow(text, mode, decider, user=user)
             if handled is not None:
                 return handled
+            if (mode or self.mode) == "guide":
+                app = self._walkthrough_app()
+                saved = self.walkthroughs.find(app, text, title=self._walkthrough_title()) if app else None
+                if saved is not None:
+                    return self._start_planner(
+                        text, mode=mode, provider=provider, decider=decider, key=key, walkthrough=saved, user=user
+                    )
             # Learned whole-sentence shortcuts run before instant matching and
             # before any model call (src/voxclick/shortcuts.py).
             lines = self.shortcuts.lines_for(text)
@@ -1832,7 +1881,7 @@ class Session:
         The splitter is a pre-router: every part re-enters start() and runs
         through the normal route, safety gate and approval prompt.
         """
-        if provider is not None or self.turn_busy():
+        if provider is not None or self.turn_busy() or self.private_capture:
             return None
         try:
             from ..brain import multi
@@ -1841,6 +1890,10 @@ class Session:
                 return None
             if scripted(self.cfg.provider) and not self.scripted_ok(mode or self.mode):
                 return None
+            if not self.cfg.provider.startswith("fake:"):
+                fast = multi.deterministic_split(text)
+                if fast is not None:
+                    return fast
             b = self.brain(model=NoModel())
             pieces: list[str] = []
             emitted = False
@@ -2192,6 +2245,30 @@ class Session:
                 lines.append(raw)
         return lines
 
+    def _walkthrough_app(self):
+        app = self.target_app
+        if not app:
+            front = self.state.get("frontmost_app")
+            app = front if isinstance(front, str) and front.strip() else None
+        return app
+
+    def _walkthrough_title(self):
+        title = self.state.get("frontmost_window_title")
+        return title if isinstance(title, str) and title.strip() else None
+
+    def learn_walkthrough(self, t, b, result, steps, replayed=False) -> None:
+        if not self.learn_skills_auto or replayed:
+            return
+        if result.status != "done" or not getattr(b.cfg, "guide", False) or getattr(b.cfg, "dry_run", False):
+            return
+        app = self._walkthrough_app()
+        if not app or not steps or has_sensitive_actions(t.title, [s.get("line", "") for s in steps]):
+            return
+        try:
+            self.walkthroughs.record(t.title, app, steps, title=self._walkthrough_title())
+        except Exception:
+            pass  # a walkthrough store failure must never fail the task
+
     def learn_shortcut(self, t, b, result) -> None:
         if not self.learn_skills_auto:
             return
@@ -2220,6 +2297,29 @@ class Session:
             msg = "I cannot remember a dry-run; run it live first."
         elif info.get("sensitive"):
             msg = "I will not save a run that includes password, key, or credential actions."
+        elif info.get("guide"):
+            guide_task = str(info.get("task") or "").strip()
+            app = info.get("walkthrough_app") or self._walkthrough_app()
+            title = info.get("walkthrough_title") or self._walkthrough_title()
+            steps = info.get("walkthrough") or []
+            if not app:
+                msg = "I could not tell which app this guide answer was for, so I did not save it."
+            elif not steps:
+                msg = "The last guide answer had no repeatable steps to save."
+            elif not guide_task:
+                msg = "The last guide answer had no request to save."
+            else:
+                try:
+                    saved = self.walkthroughs.record(guide_task, app, steps, title=title)
+                    if saved is None:
+                        msg = "Could not save the guide walkthrough: no repeatable steps."
+                    else:
+                        msg = (
+                            f'Saved how-to "{saved["task"]}" for {app} with {len(saved["steps"])} step(s). '
+                            f"In Guide mode, ask the same thing in {app} again and I show it without a model."
+                        )
+                except Exception as exc:
+                    msg = f"Could not save the guide walkthrough: {exc}"
         elif not info.get("lines"):
             msg = "The last run had no repeatable steps to save."
         else:
@@ -2236,36 +2336,104 @@ class Session:
         await self.publish_tasks()
         return self.describe(t)
 
-    def _start_planner(self, text, mode=None, provider=None, decider=None, key=None, routine=None, user=False):
+    @staticmethod
+    def _is_simple_single_action(text: str) -> bool:
+        words = (text or "").strip().split()
+        if not words or len(words) > 8:
+            return False
+        low = " ".join(words).lower()
+        if any(
+            k in low
+            for k in (
+                "explain", "summarize", "summarise", "compare", "analyze", "analyse",
+                "write an ", "write a ", "delete", "remove", "send", "email", "pay",
+                "transfer", "shell", "exec", "install", "uninstall",
+            )
+        ):
+            return False
+        from ..brain import multi
+
+        return not multi.looks_compound(text)
+
+    def _resolve_fast_provider(self, fast_spec: str) -> str:
+        spec = (fast_spec or "").strip()
+        if not spec:
+            return ""
+        if ":" in spec:
+            return spec
+        primary = (self.cfg.provider or "").strip()
+        if ":" in primary:
+            return f"{primary.split(':', 1)[0]}:{spec}"
+        return spec
+
+    def _start_planner(
+        self, text, mode=None, provider=None, decider=None, key=None, routine=None, user=False, walkthrough=None
+    ):
         """Start a planner task for `text` (the non-instant path of start())."""
-        self.require_key(provider or self.cfg.provider)
+        effective_provider = provider or self.cfg.provider
         # A scripted planner (fake:demo and friends) replays fixed clicks and
         # keys without looking at the screen: never let them reach a real app.
-        if scripted(provider or self.cfg.provider) and not self.scripted_ok(mode or self.mode):
+        if scripted(effective_provider) and not self.scripted_ok(mode or self.mode):
             raise DryRunOnly()
+        if (
+            provider is None
+            and routine is None
+            and walkthrough is None
+            and not scripted(self.cfg.provider)
+            and getattr(self.cfg, "fast_model", "")
+            and self._is_simple_single_action(text)
+        ):
+            resolved = self._resolve_fast_provider(self.cfg.fast_model)
+            if resolved:
+                effective_provider = resolved
+        # A fast tier that cannot be constructed (missing key, bad model) must
+        # never break the turn: fall back to the primary provider.
+        fast_fallback = effective_provider != (provider or self.cfg.provider)
         previous = self.mode
         self.mode = mode or self.mode
         try:
-            b = self.brain(provider, decider, planning=True, model=NoModel() if routine else None)
+            if walkthrough is None:
+                self.require_key(effective_provider)
+            provider = effective_provider if provider is None else provider
+            no_model = NoModel() if (routine is not None or walkthrough is not None) else None
+            try:
+                b = self.brain(provider, decider, planning=True, model=no_model)
+            except Exception:
+                if not fast_fallback:
+                    raise
+                self._log("fast_model_fallback", spec=effective_provider, to=self.cfg.provider)
+                provider = self.cfg.provider
+                self.require_key(provider)
+                b = self.brain(provider, decider, planning=True, model=no_model)
         except Exception:
             self.mode = previous
             raise
         t = self.tasks.activate(key) if key else self.tasks.add(text, activate=True)
         if self.telemetry:
             self.telemetry.event("task_start", task_id=t.id, mode=self.mode)
-        self.turn_begin(t, "planner" if routine is None else "routine")
+        route = "routine" if routine else ("walkthrough" if walkthrough else "planner")
+        self.turn_begin(t, route)
         if user:
             self.user_tasks.add(t.id)
         self.stopped.discard(t.id)
         self.current = t.id
-        if not routine and user and self.private_capture and "routines" in self.capabilities and not b.cfg.guide:
+        if not routine and not walkthrough and user and self.private_capture and "routines" in self.capabilities and not b.cfg.guide:
             b.recording = Recording(t.title, self.target_app)
-        self.job = asyncio.create_task(self.plan(b, t, routine))
+        self.job = asyncio.create_task(self.plan(b, t, routine, walkthrough=walkthrough))
         return self.describe(t)
 
     async def fresh(self):
         if self.fresh_after is not None:
-            if not await self.ring.wait_for(lambda f: f.t > self.fresh_after, 5):
+            # Reuse a frame already captured after the user's turn instead of
+            # blocking up to 5 s for another capture, and never fail the turn
+            # on a slow capture when the ring holds a usable recent frame.
+            frame = await pick_fresh_frame(
+                self.ring,
+                self.clock,
+                fresh_after=self.fresh_after,
+                policy=FreshnessPolicy(max_age_s=2.0, wait_s=1.2),
+            )
+            if frame is None or frame.t <= self.fresh_after:
                 raise ValueError("waiting for a fresh frame")
             self.fresh_after = None
 
@@ -2285,10 +2453,11 @@ class Session:
                 await self.label("Listening")
             await self.publish_tasks()
 
-    async def plan(self, b, t, routine=None, background=False):
+    async def plan(self, b, t, routine=None, background=False, walkthrough=None):
         candidate = None
         announce = False
         status, reply, error = "error", "", ""
+        replayed = False
         try:
             await self.publish_tasks()
             if not background:
@@ -2298,9 +2467,22 @@ class Session:
                 if not background:
                     self.planning = b
                 try:
-                    if routine is None:
+                    if routine is None and walkthrough is None:
                         self.attach_context_images(b)
                         result = await b.run(t.title)
+                    elif walkthrough is not None:
+                        result = await replay_walkthrough(b, walkthrough, self.walkthroughs)
+                        if result is None:
+                            if self.guard_tripped() or self.stopping:
+                                raise ValueError("capture stopped")
+                            hint = walkthrough_handoff(walkthrough)
+                            b = self.planning = self.brain(planning=True)
+                            b.hints.append(hint)
+                            b.private_hints.append(hint)
+                            self.attach_context_images(b)
+                            result = await b.run(t.title)
+                        else:
+                            replayed = True
                     else:
                         result = await routines.replay(b, routine)
                         if result is None:
@@ -2332,20 +2514,32 @@ class Session:
                         else f"not finished ({result.status})"
                     )
                 self.remember(t, outcome)
+            guide_run = bool(getattr(b.cfg, "guide", False))
+            walkthrough_steps = steps_from_brain(b) if guide_run else []
+            learnable = self._learnable_lines(b)
+            sensitive = has_sensitive_actions(
+                t.title, learnable + [str(s.get("line") or "") for s in walkthrough_steps]
+            )
             # "asked": the model put a question to the user (spoken as a say
             # line); the user answers with a new request. Not a failure.
             if result.status in ("done", "asked"):
                 self.last_run_info = {
                     "task": t.title,
-                    "lines": self._learnable_lines(b),
+                    "lines": learnable,
                     "ok": result.status == "done",
                     "dry_run": bool(getattr(b.cfg, "dry_run", False)),
-                    "sensitive": has_sensitive_actions(t.title, self._learnable_lines(b)),
+                    "sensitive": sensitive,
+                    "guide": guide_run,
+                    "walkthrough": walkthrough_steps,
+                    "walkthrough_app": self._walkthrough_app(),
+                    "walkthrough_title": self._walkthrough_title(),
+                    "replay": replayed,
                 }
                 self.tasks.note(result.summary or result.status, t.id)
                 if getattr(b, "recording", None) is not None:
                     candidate = b.recording.candidate(result.status)
                 self.learn_shortcut(t, b, result)
+                self.learn_walkthrough(t, b, result, walkthrough_steps, replayed)
                 announce = bool(background and not b.said)
             else:
                 self.last_run_info = {
@@ -2354,6 +2548,11 @@ class Session:
                     "ok": False,
                     "dry_run": bool(getattr(b.cfg, "dry_run", False)),
                     "sensitive": False,
+                    "guide": guide_run,
+                    "walkthrough": [],
+                    "walkthrough_app": self._walkthrough_app(),
+                    "walkthrough_title": self._walkthrough_title(),
+                    "replay": replayed,
                 }
                 message = failure_message(result)
                 self.tasks.note(failure_note(result, message), t.id)
@@ -3097,7 +3296,7 @@ class Session:
                     pass
                 if kind == "task":
                     with suppress(Exception):
-                        self.schedules.record_result(due.id, "missed", now)
+                        self.schedules.record_result(due.id, "missed", now, status="missed")
                 if self.telemetry:
                     self.telemetry.event("reminder_missed", id=due.id, kind=kind, repeat=due.repeat)
                 continue
@@ -3139,17 +3338,24 @@ class Session:
                 await asyncio.sleep(2.0)
                 waited += 2.0
             desc = await self.start(text, user=False)
-            job = self.job
             task_id = None
+            state = None
             if isinstance(desc, dict):
                 task_id = desc.get("task_id") or desc.get("id")
+                state = desc.get("state")
                 if task_id is not None:
                     run_id = f"task:{task_id}"
-                job = self.jobs.get(task_id) or job
+            # Do not fall back to an unrelated earlier planner job when this
+            # route did not create one.
+            job = self.jobs.get(task_id) if task_id is not None else None
             if job is not None and job is not asyncio.current_task():
                 with suppress(Exception):
                     await job
-            if task_id is not None and task_id in self.stopped:
+            if state in ("refused", "error", "stopped", "timeout", "cancelled"):
+                last_status = "failed"
+                notes = self.tasks.notes(task_id, 1) if task_id is not None else []
+                last_error = str(notes[-1])[:240] if notes else f"routine {state}"
+            elif task_id is not None and task_id in self.stopped:
                 last_status = "failed"
                 notes = self.tasks.notes(task_id, 1)
                 last_error = str(notes[-1])[:240] if notes else "stopped or failed"
@@ -3216,6 +3422,8 @@ class Session:
             if self.capture:
                 cleanup.callback(self.capture.stop)
             cleanup.push_async_callback(self.live_stop, notify=False)
+            if self.mcp_manager is not None:
+                cleanup.push_async_callback(self.mcp_manager.aclose)
             if self.warming and not self.warming.done():
                 self.warming.cancel()  # a half-started app-server is closed by shared_client
                 with suppress(asyncio.CancelledError):

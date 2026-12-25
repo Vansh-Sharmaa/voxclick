@@ -423,7 +423,12 @@ public sealed class OverlayManager : IDisposable
             BorderBrush = UiKit.Brush("AppAccentBrush"),
             BorderThickness = new Thickness(1),
             IsHitTestVisible = false,
-            Child = UiKit.Text($"{session.StepBanner}: {step.Instruction}", UiTextStyle.BodyStrong, wrap: true),
+            Child = UiKit.Text(
+                string.IsNullOrWhiteSpace(session.Notice)
+                    ? $"{session.StepBanner}: {step.Instruction}"
+                    : $"{session.StepBanner}: {step.Instruction}\n{session.Notice}",
+                UiTextStyle.BodyStrong,
+                wrap: true),
         };
         Canvas.SetLeft(banner, Math.Max(8, rect.X - vLeft));
         Canvas.SetTop(banner, Math.Max(8, rect.Y - vTop - 38));

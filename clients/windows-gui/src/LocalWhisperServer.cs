@@ -201,84 +201,98 @@ internal static class LocalWhisperServer
             var script = ScriptPath();
             if (script == null || !File.Exists(python)) return false;
 
-            Process process;
-            lock (Gate)
+            // Two attempts: right after a model switch the old sidecar may still
+            // be closing its socket, so the first spawn can lose the bind race
+            // and exit within a few hundred milliseconds.
+            for (var attempt = 0; attempt < 2; attempt++)
             {
-                if (_stopping) return false;
-                if (_process is { HasExited: false })
+                Process process;
+                lock (Gate)
                 {
-                    process = _process;
-                }
-                else
-                {
-                    var modelDir = ModelDirectoryFor(modelName);
-                    Directory.CreateDirectory(modelDir);
+                    if (_stopping) return false;
+                    if (_process is { HasExited: false })
+                    {
+                        process = _process;
+                    }
+                    else
+                    {
+                        var modelDir = ModelDirectoryFor(modelName);
+                        Directory.CreateDirectory(modelDir);
 
-                    var info = new ProcessStartInfo
-                    {
-                        FileName = python,
-                        WorkingDirectory = Path.GetDirectoryName(script) ?? AppContext.BaseDirectory,
-                        UseShellExecute = false,
-                        CreateNoWindow = true,
-                        RedirectStandardOutput = true,
-                        RedirectStandardError = true,
-                    };
-                    info.ArgumentList.Add("-u");
-                    info.ArgumentList.Add(script);
-                    info.ArgumentList.Add("--host");
-                    info.ArgumentList.Add("127.0.0.1");
-                    info.ArgumentList.Add("--port");
-                    info.ArgumentList.Add("8178");
-                    info.ArgumentList.Add("--model");
-                    info.ArgumentList.Add(modelName);
-                    info.ArgumentList.Add("--model-dir");
-                    info.ArgumentList.Add(modelDir);
-                    info.Environment["PYTHONUNBUFFERED"] = "1";
-                    info.Environment["PYTHONIOENCODING"] = "utf-8";
-                    info.Environment["HF_HUB_DISABLE_TELEMETRY"] = "1";
-                    info.Environment["HF_HUB_DISABLE_SYMLINKS_WARNING"] = "1";
-
-                    process = new Process { StartInfo = info, EnableRaisingEvents = true };
-                    process.OutputDataReceived += (_, e) =>
-                    {
-                        if (!string.IsNullOrWhiteSpace(e.Data)) StartupLog.Note("local whisper", e.Data);
-                    };
-                    process.ErrorDataReceived += (_, e) =>
-                    {
-                        if (!string.IsNullOrWhiteSpace(e.Data)) StartupLog.Note("local whisper", e.Data);
-                    };
-                    process.Exited += (_, _) =>
-                    {
-                        StartupLog.Note("local whisper", "process exited");
-                        lock (Gate)
+                        var info = new ProcessStartInfo
                         {
-                            if (ReferenceEquals(_process, process)) _process = null;
-                        }
-                    };
-                    StartupLog.Note("local whisper", $"starting model={modelName} dir='{modelDir}'");
-                    try
-                    {
-                        process.Start();
-                        process.BeginOutputReadLine();
-                        process.BeginErrorReadLine();
-                    }
-                    catch (Exception ex)
-                    {
-                        StartupLog.Write("local whisper start failed", ex);
-                        try { process.Dispose(); } catch { }
-                        return false;
-                    }
-                    _process = process;
-                }
-            }
+                            FileName = python,
+                            WorkingDirectory = Path.GetDirectoryName(script) ?? AppContext.BaseDirectory,
+                            UseShellExecute = false,
+                            CreateNoWindow = true,
+                            RedirectStandardOutput = true,
+                            RedirectStandardError = true,
+                        };
+                        info.ArgumentList.Add("-u");
+                        info.ArgumentList.Add(script);
+                        info.ArgumentList.Add("--host");
+                        info.ArgumentList.Add("127.0.0.1");
+                        info.ArgumentList.Add("--port");
+                        info.ArgumentList.Add("8178");
+                        info.ArgumentList.Add("--model");
+                        info.ArgumentList.Add(modelName);
+                        info.ArgumentList.Add("--model-dir");
+                        info.ArgumentList.Add(modelDir);
+                        info.Environment["PYTHONUNBUFFERED"] = "1";
+                        info.Environment["PYTHONIOENCODING"] = "utf-8";
+                        info.Environment["HF_HUB_DISABLE_TELEMETRY"] = "1";
+                        info.Environment["HF_HUB_DISABLE_SYMLINKS_WARNING"] = "1";
 
-            // Wait for model load (first run may also download it).
-            var deadline = Environment.TickCount64 + 120_000;
-            while (!token.IsCancellationRequested && Environment.TickCount64 < deadline)
-            {
-                if (await IsHealthyAsync(400, token).ConfigureAwait(false)) return true;
-                if (process.HasExited) return false;
-                await Task.Delay(300, token).ConfigureAwait(false);
+                        process = new Process { StartInfo = info, EnableRaisingEvents = true };
+                        process.OutputDataReceived += (_, e) =>
+                        {
+                            if (!string.IsNullOrWhiteSpace(e.Data)) StartupLog.Note("local whisper", e.Data);
+                        };
+                        process.ErrorDataReceived += (_, e) =>
+                        {
+                            if (!string.IsNullOrWhiteSpace(e.Data)) StartupLog.Note("local whisper", e.Data);
+                        };
+                        process.Exited += (_, _) =>
+                        {
+                            StartupLog.Note("local whisper", $"process exited code={SafeExitCode(process)}");
+                            lock (Gate)
+                            {
+                                if (ReferenceEquals(_process, process)) _process = null;
+                            }
+                        };
+                        StartupLog.Note("local whisper", $"starting model={modelName} dir='{modelDir}'");
+                        try
+                        {
+                            process.Start();
+                            process.BeginOutputReadLine();
+                            process.BeginErrorReadLine();
+                        }
+                        catch (Exception ex)
+                        {
+                            StartupLog.Write("local whisper start failed", ex);
+                            try { process.Dispose(); } catch { }
+                            return false;
+                        }
+                        _process = process;
+                    }
+                }
+
+                // Wait for model load (first run may also download it).
+                var deadline = Environment.TickCount64 + 120_000;
+                while (!token.IsCancellationRequested && Environment.TickCount64 < deadline)
+                {
+                    if (await IsHealthyAsync(400, token).ConfigureAwait(false)) return true;
+                    if (process.HasExited) break;
+                    await Task.Delay(300, token).ConfigureAwait(false);
+                }
+                if (token.IsCancellationRequested) return false;
+                if (!process.HasExited) return false;
+                if (attempt == 0)
+                {
+                    StartupLog.Note("local whisper",
+                        $"sidecar exited before becoming healthy code={SafeExitCode(process)}; retrying once");
+                    await Task.Delay(400, token).ConfigureAwait(false);
+                }
             }
             return false;
         }
@@ -357,6 +371,12 @@ internal static class LocalWhisperServer
             _startTask = null;
         }
         StopProcess();
+    }
+
+    private static int SafeExitCode(Process process)
+    {
+        try { return process.ExitCode; }
+        catch { return -1; }
     }
 
     private static void StopProcess()

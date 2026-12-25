@@ -21,12 +21,23 @@ class FakeDecider:
     async def decide(
         self, questions: list[Question], *, text: str = "", images: Sequence[Frame] = (), state: dict | None = None
     ) -> list[Answer]:
-        self.calls.append({"questions": [q.name for q in questions], "text": text, "images": len(images)})
+        self.calls.append(
+            {
+                "questions": [q.name for q in questions],
+                "instructions": [q.instructions for q in questions],
+                "text": text,
+                "images": len(images),
+            }
+        )
         if self.delay_s:
             await asyncio.sleep(self.delay_s)
         out = []
         for q in questions:
             v = self.answers.get(q.name)
+            # Batched risk questions are named risk, risk_1, risk_2, ... so a
+            # single "risk" answer applies to every action in the batch.
+            if v is None and q.name.startswith("risk_"):
+                v = self.answers.get("risk")
             a = Answer(q.name, q.kind, backend=self.name)
             if q.kind == "predicate":
                 a.probability = 0.5 if v is None else float(v)

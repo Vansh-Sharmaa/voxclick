@@ -930,6 +930,7 @@ async def _run_async(args, cfg: Config) -> int:
             frames_per_turn=cfg.frames_per_turn,
             app_response_timeout_s=cfg.app_response_timeout_s,
             verify_done=cfg.verify_done,
+            verify_done_async=cfg.verify_done_async,
             done_threshold=cfg.done_threshold,
             early_done_threshold=cfg.early_done_threshold or None,
             replan_check={"auto": None, "on": True, "off": False}.get(cfg.replan_check),
@@ -987,11 +988,8 @@ async def _run_async(args, cfg: Config) -> int:
                     f"speech-to-text failed: {exc}; check the speech-to-text service, its key and the network. Nothing to do"
                 )
                 return 3
-            except VoiceDecisionFailed:
-                out(
-                    "voice decision failed. Speech was transcribed, but the model could not tell "
-                    "whether you were addressing VoxClick. Check --decider and try again."
-                )
+            except VoiceDecisionFailed as exc:
+                out(f"{exc}; check --decider and its key, then try again")
                 return 3
             except Exception as exc:
                 out(f"voice input unavailable: {exc}")
@@ -1091,6 +1089,24 @@ async def _run_async(args, cfg: Config) -> int:
     return 0 if result.status in ok else 1
 
 
+def _offline_fallback_decider(cfg: Config, decider):
+    """The offline decider to use when the configured one cannot be reached.
+
+    A key that is missing is already handled before the run starts. This covers
+    the other failure: the endpoint is down, so every decision waits ~2.5 s and
+    then drops the utterance.
+    """
+    name = getattr(decider, "name", "") or ""
+    if split_spec(name)[0] in {"local", "heuristic", "none"}:
+        return None
+    try:
+        from .decide import get_decider
+
+        return get_decider("local", cfg)
+    except Exception:
+        return None
+
+
 async def _voice_start(args, cfg: Config, decider, brain, out):
     """Start the voice pipeline; return the first utterance addressed to us
     (possibly a partial, before the user finished speaking)."""
@@ -1113,6 +1129,15 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
             f"{KEY_ENV_FOR.get(vendor, 'an API key for ' + vendor)}, pick another --stt, or run voxclick doctor."
         )
     first: asyncio.Future = asyncio.get_running_loop().create_future()
+    from . import instant
+
+    def stage(line: str) -> None:
+        """Voice pipeline trace: every stage, stamped, on stderr.
+
+        The turn is unreadable otherwise: a dropped transcript and a quiet
+        room look the same when nothing is printed.
+        """
+        print(f"voice stage {line.strip()}", file=sys.stderr, flush=True)
 
     def on_intent(text: str) -> None:
         out(f"voice intent: {text!r}")
@@ -1143,6 +1168,9 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
         early=early_enabled(cfg),
         wake_word=getattr(cfg, "wake_word", ""),
         language_lock=LanguageLock.from_config(cfg),
+        trace=stage,
+        fallback_decider=_offline_fallback_decider(cfg, decider),
+        instant_ready=lambda text: instant.match_early_partial(text) is not None,
     )
     source = wav_chunks(args.voice_file, realtime=True) if args.voice_file else mic_chunks()
     out(f"voice: {'file ' + args.voice_file if args.voice_file else 'microphone'} -> VAD -> {stt.name}")
@@ -1159,9 +1187,10 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
                 out(f"speech-to-text failed ({pipe.stt_failures[-1]}). Check --stt. Still listening.")
                 warned_stt = True
             if not warned_decision and pipe.had_final_decision_failure:
+                why = ", ".join(dict.fromkeys(pipe.decision_errors)) or "no answer"
                 out(
-                    "voice decision failed. VoxClick could not tell if you were addressing it. "
-                    "Check --decider. Still listening."
+                    f"voice decision failed ({why}). VoxClick could not tell if you were addressing it. "
+                    "Check --decider and its key. Still listening."
                 )
                 warned_decision = True
 
@@ -1189,7 +1218,13 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
                         )
                     )
                 elif pipe.had_final_decision_failure:
-                    first.set_exception(VoiceDecisionFailed())
+                    why = ", ".join(dict.fromkeys(pipe.decision_errors)) or "no answer"
+                    first.set_exception(
+                        VoiceDecisionFailed(
+                            f"voice decision failed ({why}). Speech was transcribed, but the model "
+                            "could not tell whether you were addressing VoxClick"
+                        )
+                    )
                 else:
                     first.set_result(None)
 
@@ -1901,9 +1936,11 @@ def build_parser() -> argparse.ArgumentParser:
     act = sub.add_parser("activity", help="local activity log: list or clear")
     actsub = act.add_subparsers(dest="activity_cmd")
     actl = actsub.add_parser("list", help="list recent activity")
-    actl.add_argument("--kind", help="filter by kind (task, routine, approval, mcp, fallback)")
-    actl.add_argument("--failed", action="store_true", help="show only failed/denied/timed-out entries")
-    actl.add_argument("--limit", type=int, default=50, help="maximum entries to show")
+    # SUPPRESS keeps the parent parser's --kind/--failed/--limit values: plain
+    # argparse defaults would otherwise overwrite them with None/False/50.
+    actl.add_argument("--kind", default=argparse.SUPPRESS, help="filter by kind (task, routine, approval, mcp, fallback)")
+    actl.add_argument("--failed", action="store_true", default=argparse.SUPPRESS, help="show only failed/denied/timed-out entries")
+    actl.add_argument("--limit", type=int, default=argparse.SUPPRESS, help="maximum entries to show")
     actsub.add_parser("clear", help="clear activity log")
     for leaf in actsub.choices.values():
         leaf.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="machine-readable output")
@@ -2086,7 +2123,7 @@ def cmd_routines(args) -> int:
         if not ok:
             print(f"Routine {args.id} not found.", file=sys.stderr)
             return 1
-        updated = store.get(args.id)
+        updated = ScheduleStore(Path(cfg.data_dir) / "schedules.json").get(args.id)
         if as_json:
             print(json.dumps(dump(updated) if updated else {"id": args.id, "ran": True}, indent=2))
         else:
@@ -2164,12 +2201,17 @@ def cmd_skills(args) -> int:
         return 0
     if sub == "run":
         from .server.session import Session
+        from .workflows import WorkflowError
 
         if getattr(args, "dry_run", False):
             cfg.dry_run = True
         arg = getattr(args, "arg", "")
         installed = sk_store.get(args.name)
-        lines = installed.steps if installed is not None else wf_store.expand(args.name, arg)
+        try:
+            lines = installed.steps if installed is not None else wf_store.expand(args.name, arg)
+        except WorkflowError:
+            print(f"Skill or workflow {args.name!r} not found.", file=sys.stderr)
+            return 1
         session = Session(cfg)
         phrase = f"run workflow {args.name}" + (f" with {arg}" if arg else "")
 
@@ -3305,9 +3347,12 @@ def cmd_shortcuts(args) -> int:
 def cmd_dictate(args) -> int:
     """Dictation mode: transcribe audio (or text), apply vocabulary, store
     history, optionally clean up and paste at the cursor. No agent loop."""
-    from .dictation import Dictation, DictationError, DictationHistory, paste_text
+    from .dictation import Dictation, DictationError, DictationHistory, paste_text, TargetWindowLock
 
     cfg = _config_from_args(args)
+    # Capture the target window before any transcription/recording: typing into
+    # whatever window happens to be foreground seconds later is unsafe.
+    expected_lock = TargetWindowLock.capture_foreground() if args.paste else None
     history = DictationHistory(cfg.data_dir)
     if args.clear_history:
         history.clear()
@@ -3365,7 +3410,7 @@ def cmd_dictate(args) -> int:
     pasted = False
     if args.paste:
         try:
-            asyncio.run(paste_text(cfg, text, live=True))
+            asyncio.run(paste_text(cfg, text, live=True, expected_lock=expected_lock))
             pasted = True
         except Exception as exc:
             print(f"error: {exc}", file=sys.stderr)

@@ -253,6 +253,19 @@ public class SpeedAuditTests
         EndpointPolicy.SilenceMs(partial, noise).Should().Be(expected);
     }
 
+    [Theory]
+    [InlineData("scroll down", 0, 300)]
+    [InlineData("mute", 0, 300)]
+    [InlineData("scroll down and", 0, 650)]   // continuation still wins
+    [InlineData("scroll down,", 0, 650)]      // comma still wins
+    [InlineData("scroll down.", 0, 220)]      // punctuation still wins
+    [InlineData("scroll down", 0.20, 400)]    // noisy room
+    [InlineData("scroll down", 0.02, 250)]    // quiet room
+    public void EndpointPolicy_Shortens_Only_For_Complete_Commands(string partial, double noise, int expected)
+    {
+        EndpointPolicy.SilenceMs(partial, noise, completeCommand: true).Should().Be(expected);
+    }
+
     // ---- S3.4 streaming WAV reader ----
 
     [Fact]

@@ -130,6 +130,35 @@ public sealed class VoiceActivityDetector
 }
 
 /// <summary>
+/// The voice-activity settings the live push-to-talk session uses. They match
+/// the batch recorder (MinThreshold 0.07, NoiseMargin 0.06) because the old
+/// 0.15 floor missed quiet, soft and distant speakers: the level never passed
+/// the VAD, no partial ran, and the turn was discarded when the key came up.
+/// </summary>
+public static class StreamingVadPolicy
+{
+    public const double MinThreshold = 0.07;
+    public const double NoiseMargin = 0.06;
+    public const double MaxThreshold = 0.35;
+    public const double InitialNoiseFloor = 0.02;
+    public const int MinSpeechMs = 120;
+    public const int MaxDurationMs = 60000;
+
+    public static VoiceActivityDetector Create(int silenceStopMs, int startTimeoutMs = 5000) =>
+        new()
+        {
+            SilenceStopMs = silenceStopMs,
+            StartTimeoutMs = startTimeoutMs,
+            MaxDurationMs = MaxDurationMs,
+            MinSpeechMs = MinSpeechMs,
+            MinThreshold = MinThreshold,
+            NoiseMargin = NoiseMargin,
+            MaxThreshold = MaxThreshold,
+            InitialNoiseFloor = InitialNoiseFloor,
+        };
+}
+
+/// <summary>
 /// Decides whether a recorded batch clip should be sent to speech-to-text.
 /// A real microphone signal outweighs a conservative VAD "no-speech" verdict,
 /// so quiet speakers are not silently dropped before transcription.
@@ -158,6 +187,7 @@ public static class EndpointPolicy
 {
     public const int MinSilenceMs = 220;
     public const int DefaultSilenceMs = 450;
+    public const int CompleteCommandSilenceMs = 300;
     public const int MaxSilenceMs = 650;
 
     private static readonly System.Collections.Generic.HashSet<string> ContinuationWords = new(StringComparer.OrdinalIgnoreCase)
@@ -165,7 +195,7 @@ public static class EndpointPolicy
         "and", "or", "then", "but", "the", "a", "an", "to", "of", "in", "on", "at", "for", "with", "from", "my", "your", "that", "this", "is", "are",
     };
 
-    public static int SilenceMs(string? partial, double noiseFloor = 0)
+    public static int SilenceMs(string? partial, double noiseFloor = 0, bool completeCommand = false)
     {
         var text = (partial ?? string.Empty).Trim();
         var ms = DefaultSilenceMs;
@@ -175,6 +205,7 @@ public static class EndpointPolicy
             if (last is '.' or '?' or '!' or '。' or '？' or '！') ms = MinSilenceMs;
             else if (last == ',') ms = MaxSilenceMs;
             else if (EndsWithContinuation(text)) ms = MaxSilenceMs;
+            else if (completeCommand) ms = CompleteCommandSilenceMs;
         }
 
         if (noiseFloor > 0.12) ms += 100;

@@ -121,6 +121,7 @@ public sealed class AppState : INotifyPropertyChanged
     private bool _learnSkillsAuto = false;
     private string _fallbackProviders = "";
     private string _offlineProvider = "";
+    private string _fastModel = "";
     private string _voiceLanguage = "";
     private bool _voiceOn = false;
     private bool _handsFree = false;
@@ -445,8 +446,16 @@ public sealed class AppState : INotifyPropertyChanged
     {
         try { _wakeListener?.Pause(); } catch { }
         // Speculative context prep (Phase 3) & warm live session (Phase 5)
-        // in parallel while the user is still speaking.
-        _ = Task.Run(() =>
+        // in parallel while the user is still speaking. Capture the frame and
+        // the UIA tree together so the first vision step can reuse both (0 ms)
+        // when the foreground window and screen have not changed.
+        long generation;
+        lock (_speculativeContextLock)
+        {
+            generation = ++_voiceContextGeneration;
+            _speculativeContext = null;
+        }
+        _ = Task.Run(async () =>
         {
             try
             {
@@ -454,7 +463,21 @@ public sealed class AppState : INotifyPropertyChanged
                 var bounds = SelectedRegion
                     ?? Microsoft.UI.Windowing.DisplayArea.Primary?.OuterBounds
                     ?? new global::Windows.Graphics.RectInt32(0, 0, 1920, 1080);
-                CaptureJpeg(bounds, useCache: false);
+                var window = ActiveWindow.Describe();
+                var fp = ScreenFingerprint(bounds);
+                var frameTask = Task.Run(() => CaptureJpeg(bounds, useCache: false));
+                var uiaTask = CollectUiaAsync(CancellationToken.None);
+                var frame = await frameTask.ConfigureAwait(false);
+                var elements = await uiaTask.ConfigureAwait(false);
+                lock (_speculativeContextLock)
+                {
+                    // A newer turn started or the current one was cancelled
+                    // while capture/UIA were running: drop the stale snapshot.
+                    if (generation == _voiceContextGeneration)
+                    {
+                        _speculativeContext = (window, fp, Environment.TickCount64, frame, elements);
+                    }
+                }
             }
             catch { }
         });
@@ -711,6 +734,12 @@ public sealed class AppState : INotifyPropertyChanged
         set { if (SetProperty(ref _offlineProvider, value ?? "")) { _settingsManager.Set("offlineProvider", _offlineProvider); BrainSettingsChanged(); } }
     }
 
+    public string FastModel
+    {
+        get => _fastModel;
+        set { if (SetProperty(ref _fastModel, value ?? "")) { _settingsManager.Set("fastModel", _fastModel); BrainSettingsChanged(); } }
+    }
+
     public string VoiceLanguage
     {
         get => _voiceLanguage;
@@ -721,6 +750,16 @@ public sealed class AppState : INotifyPropertyChanged
     {
         get => _voiceOn;
         set { if (SetProperty(ref _voiceOn, value)) { _settingsManager.Set("voiceOn", value); SpeechChanged(); } }
+    }
+
+    private bool _cuesOn = true;
+    /// <summary>Instant pre-recorded feedback cues (listening/done/error/stopped).
+    /// Independent of <see cref="VoiceOn"/>, which only controls spoken replies,
+    /// so sub-20 ms feedback works even when the assistant is muted.</summary>
+    public bool CuesOn
+    {
+        get => _cuesOn;
+        set { if (SetProperty(ref _cuesOn, value)) _settingsManager.Set("cuesOn", value); }
     }
 
     public bool HandsFree
@@ -1564,13 +1603,43 @@ public sealed class AppState : INotifyPropertyChanged
     }
 
     /// <summary>
-    /// Instant barge-in: the talk key cancels the running vision loop and
-    /// silences speech at once so the new command is heard immediately.
+    /// Instant barge-in: the talk key cancels the running vision loop, queued
+    /// plans, speculative work and speech at once so the new command is heard
+    /// immediately.
     /// </summary>
     public void BargeIn()
     {
+        _speculativePlanner.Cancel();
+        _actionScheduler.CancelAll();
+        InvalidateSpeculativeContext();
         CancelDynamicAiAction();
         StopSpeaking();
+    }
+
+    /// <summary>
+    /// Spoken "stop"/"cancel"/"stop everything": immediately stops speculative
+    /// planning, queued/running plans, vision work and speech, and records the
+    /// stop locally. The voice window also aborts recognition without waiting
+    /// for a final transcript flush.
+    /// </summary>
+    public void CancelVoiceTurn(string? utteranceId = null, string? spokenText = null)
+    {
+        _speculativePlanner.Cancel(utteranceId);
+        _actionScheduler.CancelAll();
+        if (!string.IsNullOrEmpty(utteranceId))
+        {
+            _actionScheduler.CancelUtterance(PlanUtteranceKey(utteranceId), int.MaxValue);
+        }
+        InvalidateSpeculativeContext();
+        CancelDynamicAiAction();
+        StopSpeaking();
+        Label = BuddyState.Idle;
+        LabelText = "Stopped";
+        RecordLocalCommand(
+            string.IsNullOrWhiteSpace(spokenText) ? "stop" : spokenText!.Trim(),
+            "stop",
+            true,
+            "stopped");
     }
 
     /// <summary>
@@ -1756,6 +1825,8 @@ public sealed class AppState : INotifyPropertyChanged
         "When the user asks to play or select a visible item (for example 'play this song' or 'play the first song'), act directly on that visible target by clicking its element or play control; never open a search page for contextual wording. " +
         "Use open with a search URL only when the user names a new explicit query/site and no visible item matches. " +
         "When answering what is visible on screen, name the key visible items concisely and in order so follow-ups like 'the first song' are unambiguous, then use action.type='say'. " +
+        "If the previous action failed, the target was not found, or the screen did not change after your action, do not repeat it; " +
+        "choose a corrected element, coordinates, or action, or finish with action.type='done'. " +
         "Keep 'reply' short and natural; it is shown live in a floating pill.";
 
     /// <summary>
@@ -1781,7 +1852,7 @@ public sealed class AppState : INotifyPropertyChanged
 
         return Task.Run(async () =>
         {
-            var trace = LatencyTrace.Begin("vision");
+            var trace = LatencyTrace.BeginChild("vision");
             VoiceOverlayWindow? statusPill = null;
             // Per-run history only: a previous request's steps must never leak
             // into the next one. Cross-turn continuity lives in ConversationContext.
@@ -1873,6 +1944,9 @@ public sealed class AppState : INotifyPropertyChanged
             }
             string? lastSignature = null;
             string? lastImageHash = null;
+            var repairHint = string.Empty;
+            var repairsUsed = 0;
+            var stuckRepeats = 0;
             // UIA snapshot cache across the steps of this run.
             List<UiaElementInfo>? cachedElements = null;
             var cachedWindow = string.Empty;
@@ -1914,6 +1988,40 @@ public sealed class AppState : INotifyPropertyChanged
                     var fpNow = ScreenFingerprint(bounds);
                     var tickNow = Environment.TickCount64;
                     if (step == 0) trace.Mark("window+fp");
+
+                    // On the first step, adopt the frame + UIA tree that
+                    // OnVoiceTurnStarted collected while the user was speaking,
+                    // if the foreground window and screen are unchanged. This
+                    // turns the speculative prep into a 0 ms capture + 0 ms UIA
+                    // walk for the common case.
+                    if (step == 0)
+                    {
+                        lock (_speculativeContextLock)
+                        {
+                            var spec = _speculativeContext;
+                            if (spec != null &&
+                                SpeculativeContextPolicy.IsFresh(
+                                    tickNow,
+                                    spec.Value.Tick,
+                                    spec.Value.Window,
+                                    spec.Value.Fp,
+                                    activeWindow,
+                                    fpNow))
+                            {
+                                cachedElements = spec.Value.Elements;
+                                cachedWindow = spec.Value.Window;
+                                cachedFp = spec.Value.Fp;
+                                // Validated fresh just now via window + fingerprint,
+                                // so treat the adopted snapshot as current.
+                                cachedAtTick = tickNow;
+                                captured = spec.Value.Frame;
+                                lastCaptureFp = spec.Value.Fp;
+                                lastCaptureWindow = spec.Value.Window;
+                                lastCaptureAtTick = tickNow;
+                                _speculativeContext = null;
+                            }
+                        }
+                    }
 
                     // Reuse the previous JPEG and UIA tree outright when the
                     // screen and foreground window did not change since the
@@ -1973,6 +2081,10 @@ public sealed class AppState : INotifyPropertyChanged
                     var historyBlock = context.Count > 0
                         ? "Recent steps:\n" + string.Join("\n", context) + "\n\n"
                         : "";
+                    var repairBlock = repairHint.Length > 0
+                        ? "Repair instruction: " + repairHint + "\n\n"
+                        : "";
+                    repairHint = string.Empty;
                     var selectionHint = ConversationContext.IsContextDependent(goal)
                         ? ConversationContext.SelectionHint(conversationTurns)
                         : null;
@@ -1991,6 +2103,7 @@ public sealed class AppState : INotifyPropertyChanged
                         conversationPrefix +
                         currentTaskBlock + "\n" +
                         historyBlock +
+                        repairBlock +
                         requestLine + "\n" +
                         "If this request refers to earlier conversation or visible items, use that context and act on the matching visible target now.\n" +
                         elementsBlock +
@@ -2091,6 +2204,18 @@ public sealed class AppState : INotifyPropertyChanged
 
                     if (action == null)
                     {
+                        var repair = AgentRepairPolicy.UnreadableReply(repairsUsed);
+                        if (repair.ShouldRepair)
+                        {
+                            repairsUsed++;
+                            repairHint = repair.Hint;
+                            context.Add("- previous reply was not valid JSON");
+                            if (context.Count > 6) context.RemoveAt(0);
+                            trace.Mark("repair");
+                            _dispatcher.TryEnqueue(() => statusPill?.ShowThinking("Fixing reply..."));
+                            continue;
+                        }
+
                         _dispatcher.TryEnqueue(() => statusPill?.ShowError("The model returned an unreadable reply."));
                         break;
                     }
@@ -2134,8 +2259,24 @@ public sealed class AppState : INotifyPropertyChanged
 
                     // Stuck detection: the same action on an unchanged screen is a no-op.
                     var signature = DynamicAgent.ActionSignature(action);
-                    if (signature.Length > 0 && signature == lastSignature && imageHash == lastImageHash)
+                    var sameVisualAction = signature.Length > 0 &&
+                                           signature == lastSignature &&
+                                           imageHash == lastImageHash;
+                    if (sameVisualAction)
                     {
+                        stuckRepeats++;
+                        var stuckRepair = AgentRepairPolicy.StuckAction(type, stuckRepeats, repairsUsed);
+                        if (stuckRepair.ShouldRepair)
+                        {
+                            repairsUsed++;
+                            repairHint = stuckRepair.Hint;
+                            context.Add("- repeated the same action with no screen change; choose a different action");
+                            if (context.Count > 6) context.RemoveAt(0);
+                            trace.Mark("repair");
+                            _dispatcher.TryEnqueue(() => statusPill?.ShowThinking("Trying another way..."));
+                            continue;
+                        }
+
                         _dispatcher.TryEnqueue(() =>
                         {
                             LabelText = "Stuck: repeating the same action";
@@ -2143,8 +2284,12 @@ public sealed class AppState : INotifyPropertyChanged
                         });
                         break;
                     }
+                    stuckRepeats = 0;
                     lastSignature = signature;
                     lastImageHash = imageHash;
+
+                    LatencyTrace.MarkCurrentFirstAction();
+                    trace.Mark("action");
 
                     // Snapshot before acting so the settle wait can stop as soon
                     // as the screen or foreground window actually changes.
@@ -2220,8 +2365,26 @@ public sealed class AppState : INotifyPropertyChanged
                         if (!resolved)
                         {
                             context.Add("- click: no matching element or coordinates");
-                            await Task.Delay(600, token);
-                            continue;
+                            if (context.Count > 6) context.RemoveAt(0);
+                            var clickRepair = AgentRepairPolicy.UnresolvedClick(
+                                action.ElementName ?? action.Target,
+                                repairsUsed);
+                            if (clickRepair.ShouldRepair)
+                            {
+                                repairsUsed++;
+                                repairHint = clickRepair.Hint;
+                                trace.Mark("repair");
+                                _dispatcher.TryEnqueue(() => statusPill?.ShowThinking("Finding the target..."));
+                                await Task.Delay(120, token);
+                                continue;
+                            }
+
+                            _dispatcher.TryEnqueue(() =>
+                            {
+                                LabelText = "Could not locate the click target";
+                                statusPill?.ShowError("Could not locate the click target. Stopped.");
+                            });
+                            break;
                         }
 
                         if (!CanActNow())
@@ -2389,13 +2552,16 @@ public sealed class AppState : INotifyPropertyChanged
                             if (openResult.Kind == DestinationKind.Url)
                             {
                                 output = openResult.Opened ? $"opened {target}" : "browser navigation failed";
-                                actionLine = $"OPEN {target}";
-                                break;
+                                actionLine = openResult.Opened ? $"OPEN {target}" : "OPEN URL FAILED";
+                                if (openResult.Opened) break;
                             }
-                            output = openResult.Opened
-                                ? (openResult.FocusedExisting ? $"focused {openResult.LaunchedName}" : $"opened {openResult.LaunchedName}")
-                                : $"no installed app matched '{target}'";
-                            actionLine = $"OPEN {target}";
+                            else
+                            {
+                                output = openResult.Opened
+                                    ? (openResult.FocusedExisting ? $"focused {openResult.LaunchedName}" : $"opened {openResult.LaunchedName}")
+                                    : $"no installed app matched '{target}'";
+                                actionLine = $"OPEN {target}";
+                            }
                         }
                     }
                     else if (type == "focus")
@@ -2472,17 +2638,30 @@ public sealed class AppState : INotifyPropertyChanged
                         : actionLine;
                     runActions.Add(stepSummary);
                     var shortStep = stepSummary.Length > 220 ? stepSummary[..220] : stepSummary;
+                    var failedStep = IsFailedOutcome(actionLine, output);
                     lock (_conversationGate)
                     {
                         runTask.StepsDone.Add(shortStep);
-                        if (IsFailedOutcome(actionLine, output)) runTask.FailedSteps.Add(shortStep);
+                        if (failedStep) runTask.FailedSteps.Add(shortStep);
                         runTask.UpdatedAt = DateTimeOffset.UtcNow;
+                    }
+                    if (failedStep)
+                    {
+                        var stepRepair = AgentRepairPolicy.FailedAction(type, output ?? actionLine, repairsUsed);
+                        if (stepRepair.ShouldRepair)
+                        {
+                            repairsUsed++;
+                            repairHint = stepRepair.Hint;
+                            trace.Mark("repair");
+                            _dispatcher.TryEnqueue(() => statusPill?.ShowThinking("Trying a fix..."));
+                        }
                     }
                     PersistStory();
 
                     // Adaptive settle: continue as soon as the screen or the
                     // foreground window changes instead of a fixed 900/1500 ms.
-                    await WaitForScreenChangeAsync(bounds, beforeFp, beforeWindow, type == "open" ? 1200 : 650, token);
+                    var settleMs = failedStep ? 80 : (type == "open" ? 1200 : 650);
+                    await WaitForScreenChangeAsync(bounds, beforeFp, beforeWindow, settleMs, token);
                     trace.Mark("settle");
                 }
             }
@@ -2549,10 +2728,34 @@ public sealed class AppState : INotifyPropertyChanged
     private static readonly object _frameCacheLock = new();
     private static (string Base64, byte[] Raw, int Width, int Height, global::Windows.Graphics.RectInt32 Bounds, long Tick) _frameCache;
 
+    /// <summary>How long a speculative frame + UIA snapshot stays valid while a turn runs.</summary>
+    private readonly object _speculativeContextLock = new();
+    private long _voiceContextGeneration;
+    private (string Window, long Fp, long Tick,
+                    (string Base64, byte[] Raw, int Width, int Height) Frame,
+                    List<UiaElementInfo> Elements)? _speculativeContext;
+
+    private void InvalidateSpeculativeContext()
+    {
+        lock (_speculativeContextLock)
+        {
+            _voiceContextGeneration++;
+            _speculativeContext = null;
+        }
+    }
+
     /// <summary>
     /// Fast adaptive wait: polls a sampled hash of the screen every 80ms and
     /// returns as soon as pixels change, capped at maxWaitMs.
     /// </summary>
+    private static int SampleFrameHash(byte[] raw)
+    {
+        var h = raw.Length;
+        var step = Math.Max(1, raw.Length / 64);
+        for (int i = 0; i < raw.Length; i += step) h = unchecked(h * 31 + raw[i]);
+        return h;
+    }
+
     private static async Task<bool> WaitForScreenChangeAsync(
         global::Windows.Graphics.RectInt32 bounds,
         int baselineHash,
@@ -2564,10 +2767,7 @@ public sealed class AppState : INotifyPropertyChanged
         {
             await Task.Delay(80, ct).ConfigureAwait(false);
             var next = CaptureJpeg(bounds, useCache: false).Raw;
-            var h = next.Length;
-            var step = Math.Max(1, next.Length / 64);
-            for (int i = 0; i < next.Length; i += step) h = unchecked(h * 31 + next[i]);
-            if (h != baselineHash) return true;
+            if (SampleFrameHash(next) != baselineHash) return true;
         }
         return false;
     }
@@ -2780,17 +2980,7 @@ public sealed class AppState : INotifyPropertyChanged
             string.Equals(s.Action, "task", StringComparison.OrdinalIgnoreCase));
 
     private static bool IsFailedOutcome(string actionLine, string? output)
-    {
-        if (!string.IsNullOrEmpty(actionLine) && actionLine.Contains("FAILED", StringComparison.OrdinalIgnoreCase))
-        {
-            return true;
-        }
-        if (string.IsNullOrEmpty(output)) return false;
-        var o = output.TrimStart().ToLowerInvariant();
-        return o.StartsWith("could not") || o.StartsWith("failed") || o.StartsWith("no ") ||
-               o.StartsWith("unknown ") || o.Contains("no installed app") ||
-               o.StartsWith("browser navigation failed");
-    }
+        => AgentRepairPolicy.IsFailureOutput(actionLine, output);
 
     /// <summary>
     /// Records one local or typed command in the story: user words, action,
@@ -3249,6 +3439,12 @@ public sealed class AppState : INotifyPropertyChanged
             || goal.Contains(candidate, StringComparison.OrdinalIgnoreCase);
     }
 
+    public void PlayCue(string cueName)
+    {
+        if (!CuesOn) return;
+        CueBank.TryPlayCue(cueName);
+    }
+
     private void CompleteBrainTask(string? assistantText, bool failed, string? status = null)
     {
         if (!_brainAwaitingReply) return;
@@ -3264,6 +3460,18 @@ public sealed class AppState : INotifyPropertyChanged
                 : "Done";
         OnPropertyChanged(nameof(SendingText));
         HideEnginePill();
+        if (failed)
+        {
+            PlayCue("error");
+        }
+        else if (finalStatus == "stopped")
+        {
+            PlayCue("stopped");
+        }
+        else if (finalStatus == "done" && answer.Length == 0)
+        {
+            PlayCue("done");
+        }
 
         if (_storyMemoryEnabled)
         {
@@ -3408,6 +3616,19 @@ public sealed class AppState : INotifyPropertyChanged
                 TrackLocal(trimmed, "read screen", () => ReadScreenTextAsync());
                 return;
 
+            case "app_open":
+            case "app_close":
+            case "app_page":
+            case "app_theme":
+            case "app_mode":
+            case "app_approval":
+            case "app_control":
+                TrackLocalOutcome(
+                    trimmed,
+                    $"{decision.Intent} {decision.Target}".Trim(),
+                    () => RunAppCommandAsync(decision, null, CancellationToken.None));
+                return;
+
             case "personal":
                 if (_personalCommands.TryMatch(trimmed, out var personal))
                 {
@@ -3476,7 +3697,10 @@ public sealed class AppState : INotifyPropertyChanged
         {
             LatencyTrace.MarkCurrent("dispatch");
             await _actionScheduler.SubmitAsync(plan, token).ConfigureAwait(false);
-            RecordLocalCommand(trimmed, DescribePlan(plan), true);
+            if (!token.IsCancellationRequested)
+            {
+                RecordLocalCommand(trimmed, DescribePlan(plan), true);
+            }
         }
     }
 
@@ -3485,6 +3709,13 @@ public sealed class AppState : INotifyPropertyChanged
     /// planner, final tasks are planned (with streaming) and executed, and local
     /// command signals are compiled and submitted immediately.
     /// </summary>
+    /// <summary>Shared scheduler namespace for speculative and final model plans of one utterance.</summary>
+    internal static string PlanUtteranceKey(string? utteranceId)
+    {
+        var id = utteranceId ?? string.Empty;
+        return id.EndsWith("#plan", StringComparison.Ordinal) ? id : id + "#plan";
+    }
+
     public Task SubmitVoiceSignalAsync(VoicePlanSignal signal, CancellationToken token = default)
     {
         if (signal == null) return Task.CompletedTask;
@@ -3493,17 +3724,32 @@ public sealed class AppState : INotifyPropertyChanged
             var spoken = CleanDictationText((signal.Text ?? string.Empty).Trim());
             if (TryHandleDestinationCorrection(spoken))
             {
+                var key = PlanUtteranceKey(signal.UtteranceId);
+                _speculativePlanner.Cancel(signal.UtteranceId);
+                _actionScheduler.CancelAll();
+                _actionScheduler.CancelUtterance(key, int.MaxValue);
+                InvalidateSpeculativeContext();
                 return Task.CompletedTask;
             }
         }
         switch (signal.Kind)
         {
             case VoiceSignalKind.Speculative:
-                if (_speedFlags.SpeculativePlanner) _speculativePlanner.OnUpdate(signal);
+            {
+                if (!_speedFlags.SpeculativePlanner) return Task.CompletedTask;
+                var key = PlanUtteranceKey(signal.UtteranceId);
+                var cancelThrough = string.IsNullOrWhiteSpace(signal.Text)
+                    ? signal.Revision
+                    : (signal.Revision <= int.MinValue ? int.MinValue : signal.Revision - 1);
+                _actionScheduler.CancelUtterance(key, cancelThrough);
+                _speculativePlanner.OnUpdate(signal);
                 return Task.CompletedTask;
+            }
             case VoiceSignalKind.FinalTask:
             {
                 _speculativePlanner.OnFinal(signal);
+                var cancelThrough = signal.Revision <= int.MinValue ? int.MinValue : signal.Revision - 1;
+                _actionScheduler.CancelUtterance(PlanUtteranceKey(signal.UtteranceId), cancelThrough);
                 return SubmitFinalTaskAsync(signal, token);
             }
             default:
@@ -3545,8 +3791,12 @@ public sealed class AppState : INotifyPropertyChanged
             try { await before.ConfigureAwait(false); } catch { }
             try
             {
+                if (token.IsCancellationRequested) return;
                 await _actionScheduler.SubmitAsync(plan, token).ConfigureAwait(false);
-                if (!string.IsNullOrWhiteSpace(userText)) RecordLocalCommand(userText!, DescribePlan(plan), true);
+                if (!token.IsCancellationRequested && !string.IsNullOrWhiteSpace(userText))
+                {
+                    RecordLocalCommand(userText!, DescribePlan(plan), true);
+                }
             }
             catch
             {
@@ -3599,7 +3849,7 @@ public sealed class AppState : INotifyPropertyChanged
         if (safe.Count == 0) return;
         var filtered = new ActionPlan
         {
-            UtteranceId = plan.UtteranceId,
+            UtteranceId = PlanUtteranceKey(plan.UtteranceId),
             Revision = plan.Revision,
             Steps = safe,
             Speculative = true,
@@ -3612,7 +3862,7 @@ public sealed class AppState : INotifyPropertyChanged
     {
         var text = CleanDictationText((signal.Text ?? string.Empty).Trim());
         if (text.Length == 0) return;
-        var key = signal.UtteranceId + "#m";
+        var key = PlanUtteranceKey(signal.UtteranceId);
         var submittedAny = false;
         ActionPlan? finalPlan = null;
         try
@@ -3641,7 +3891,10 @@ public sealed class AppState : INotifyPropertyChanged
         {
             LatencyTrace.MarkCurrent("dispatch");
             await _actionScheduler.SubmitAsync(finalPlan, token).ConfigureAwait(false);
-            if (!HasTaskStep(finalPlan)) RecordLocalCommand(text, DescribePlan(finalPlan), true);
+            if (!token.IsCancellationRequested && !HasTaskStep(finalPlan))
+            {
+                RecordLocalCommand(text, DescribePlan(finalPlan), true);
+            }
             return;
         }
         if (!submittedAny)
@@ -3651,7 +3904,10 @@ public sealed class AppState : INotifyPropertyChanged
             {
                 LatencyTrace.MarkCurrent("dispatch");
                 await _actionScheduler.SubmitAsync(fallback, token).ConfigureAwait(false);
-                if (!HasTaskStep(fallback)) RecordLocalCommand(text, DescribePlan(fallback), true);
+                if (!token.IsCancellationRequested && !HasTaskStep(fallback))
+                {
+                    RecordLocalCommand(text, DescribePlan(fallback), true);
+                }
             }
         }
     }
@@ -3763,12 +4019,14 @@ public sealed class AppState : INotifyPropertyChanged
 
         var accumulated = new List<PlanStep>();
         var emittedObjects = 0;
-        var trace = LatencyTrace.Begin("plan");
+        var trace = LatencyTrace.BeginChild("plan");
         var raw = await ModelClient.CallJsonAsync(endpoint, payload, partialText =>
         {
             if (token.IsCancellationRequested) return;
-            if (!DynamicAgent.TryParseCompletedPlanSteps(partialText, emittedObjects, out var batch)) return;
-            emittedObjects += batch.Count;
+            var hasBatch = DynamicAgent.TryParseCompletedPlanSteps(
+                partialText, emittedObjects, out var batch, out var consumedObjects);
+            emittedObjects = consumedObjects;
+            if (!hasBatch) return;
             accumulated.AddRange(batch);
             if (onPartial == null) return;
             var partialPlan = new ActionPlan
@@ -3799,6 +4057,7 @@ public sealed class AppState : INotifyPropertyChanged
     private async Task ExecutePlanStepAsync(PlanStep step, CancellationToken token)
     {
         if (step == null || _shutdown) return;
+        LatencyTrace.MarkCurrentFirstAction();
         LatencyTrace.MarkCurrent("step_start");
         try
         {
@@ -3923,9 +4182,7 @@ public sealed class AppState : INotifyPropertyChanged
         var outcome = await RunLocalStreamingDecisionAsync(decision, token).ConfigureAwait(false);
         if (outcome == LocalOutcome.Failed && step.AllowModelFallback)
         {
-            var original = !string.IsNullOrWhiteSpace(step.FallbackText)
-                ? step.FallbackText
-                : (!string.IsNullOrWhiteSpace(step.Text) ? step.Text : step.Target);
+            var original = AgentRepairPolicy.GoalForFailedStep(step);
             if (!string.IsNullOrWhiteSpace(original))
             {
                 await RunModelFallbackAsync(original, token).ConfigureAwait(false);
@@ -3939,6 +4196,9 @@ public sealed class AppState : INotifyPropertyChanged
         switch (decision.Intent)
         {
             case "stop":
+                _speculativePlanner.Cancel();
+                _actionScheduler.CancelAll();
+                InvalidateSpeculativeContext();
                 CancelDynamicAiAction();
                 StopSpeaking();
                 Label = BuddyState.Idle;
@@ -3962,6 +4222,11 @@ public sealed class AppState : INotifyPropertyChanged
             case "read_screen":
                 _ = ReadScreenTextAsync();
                 return LocalOutcome.Done;
+        }
+
+        if (IsAppCommandIntent(decision.Intent))
+        {
+            return await RunAppCommandAsync(decision, null, token).ConfigureAwait(false);
         }
 
         if (!CanActNow())
@@ -4353,7 +4618,7 @@ public sealed class AppState : INotifyPropertyChanged
         // Simple chains of local commands run in sequence without a model step.
         if (CommandRouter.TrySplitLocal(goal, hasGeminiKey: true, t => _personalCommands.TryMatch(t, out _), out var parts))
         {
-            if (!canAct)
+            if (!canAct && !parts.All(p => IsAppCommandIntent(p.Intent)))
             {
                 ReportNoAct(pill, mode, string.Join(", ", parts.Select(p => p.Intent)));
                 return true;
@@ -4368,6 +4633,12 @@ public sealed class AppState : INotifyPropertyChanged
 
         var decision = CommandRouter.Route(goal, hasGeminiKey: true);
         if (decision.Kind != RouteKind.Local) return false;
+
+        if (IsAppCommandIntent(decision.Intent))
+        {
+            await RunAppCommandAsync(decision, pill, token).ConfigureAwait(false);
+            return true;
+        }
 
         if (!canAct)
         {
@@ -4451,6 +4722,11 @@ public sealed class AppState : INotifyPropertyChanged
     /// <summary>Executes one local route (open/focus/scroll/press/type/click/personal) with no model call.</summary>
     private async Task<LocalOutcome> RunLocalDecisionAsync(RouteDecision decision, VoiceOverlayWindow? pill, CancellationToken token)
     {
+        if (IsAppCommandIntent(decision.Intent))
+        {
+            return await RunAppCommandAsync(decision, pill, token).ConfigureAwait(false);
+        }
+
         var mode = Mode;
         if (!CanActNow())
         {
@@ -4634,6 +4910,292 @@ public sealed class AppState : INotifyPropertyChanged
         return LocalOutcome.Failed;
     }
 
+    private static bool IsAppCommandIntent(string? intent) =>
+        !string.IsNullOrEmpty(intent) && intent.StartsWith("app_", StringComparison.Ordinal);
+
+    /// <summary>
+    /// Runs a VoxClick app command (open/close window, settings page, theme,
+    /// mode, approval, voice control). These commands do not inject input into
+    /// other apps, so they work in every input mode; destructive local data
+    /// controls still go through the approval gate.
+    /// </summary>
+    private async Task<LocalOutcome> RunAppCommandAsync(RouteDecision decision, VoiceOverlayWindow? pill, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var intent = (decision.Intent ?? string.Empty).Trim().ToLowerInvariant();
+        var target = (decision.Target ?? string.Empty).Trim();
+        switch (intent)
+        {
+            case "app_open":
+                return await OnUiAsync(() => OpenVoxWindow(target)).ConfigureAwait(false);
+            case "app_close":
+                return await OnUiAsync(() => CloseVoxWindow(target)).ConfigureAwait(false);
+            case "app_page":
+                return await OnUiAsync(() => OpenVoxSettingsPage(target)).ConfigureAwait(false);
+            case "app_theme":
+                return await OnUiAsync(() => ApplyVoiceTheme(target)).ConfigureAwait(false);
+            case "app_mode":
+                return await OnUiAsync(() => ApplyVoiceMode(target)).ConfigureAwait(false);
+            case "app_approval":
+                return await OnUiAsync(() => ApplyVoiceApproval(target)).ConfigureAwait(false);
+            case "app_control":
+                return await RunAppControlAsync(target, pill, token).ConfigureAwait(false);
+            default:
+                return LocalOutcome.Failed;
+        }
+    }
+
+    private void SetVoiceStatus(string labelText, string? pillText = null, bool error = false)
+    {
+        _dispatcher.TryEnqueue(() =>
+        {
+            Label = error ? BuddyState.Error : BuddyState.Done;
+            LabelText = labelText;
+            OnPropertyChanged(nameof(SendingText));
+            if (!string.IsNullOrEmpty(pillText) && _statusPill != null && !_statusPill.IsClosed)
+            {
+                if (error) _statusPill.ShowError(pillText);
+                else _statusPill.ShowDone(pillText);
+            }
+        });
+    }
+
+    private LocalOutcome OpenVoxWindow(string target)
+    {
+        var app = Microsoft.UI.Xaml.Application.Current as App;
+        if (app == null) return LocalOutcome.Failed;
+        switch (target)
+        {
+            case "settings":
+                app.ParkWindow("commandBox");
+                app.GetOrCreateWindow("settings", () => new VoxClick.Windows.UI.SettingsWindow(this));
+                break;
+            case "history":
+                app.GetOrCreateWindow("runHistory", () => new VoxClick.Windows.UI.RunHistoryWindow(this));
+                break;
+            case "today":
+                app.GetOrCreateWindow("today", () => new VoxClick.Windows.UI.TodayWindow(this));
+                break;
+            case "apps":
+                app.GetOrCreateWindow("apps", () => new VoxClick.Windows.UI.AppCatalogWindow());
+                break;
+            case "commandbox":
+                app.RestoreWindow("commandBox");
+                app.GetOrCreateWindow("commandBox", () => new VoxClick.Windows.UI.CommandBoxWindow(this));
+                break;
+            default:
+                return LocalOutcome.Failed;
+        }
+        SetVoiceStatus($"Opened {target}");
+        return LocalOutcome.Done;
+    }
+
+    private LocalOutcome CloseVoxWindow(string target)
+    {
+        var app = Microsoft.UI.Xaml.Application.Current as App;
+        if (app == null) return LocalOutcome.Failed;
+        switch (target)
+        {
+            case "settings":
+                app.CloseWindow("settings");
+                break;
+            case "history":
+                app.CloseWindow("runHistory");
+                break;
+            case "today":
+                app.CloseWindow("today");
+                break;
+            case "apps":
+                app.CloseWindow("apps");
+                break;
+            case "commandbox":
+                app.ParkWindow("commandBox");
+                break;
+            default:
+                return LocalOutcome.Failed;
+        }
+        SetVoiceStatus($"Closed {target}");
+        return LocalOutcome.Done;
+    }
+
+    private LocalOutcome OpenVoxSettingsPage(string tag)
+    {
+        var app = Microsoft.UI.Xaml.Application.Current as App;
+        if (app == null) return LocalOutcome.Failed;
+        app.ParkWindow("commandBox");
+        var window = app.GetOrCreateWindow("settings", () => new VoxClick.Windows.UI.SettingsWindow(this))
+            as VoxClick.Windows.UI.SettingsWindow;
+        window?.NavigateTo(tag);
+        SetVoiceStatus("Opened settings");
+        return LocalOutcome.Done;
+    }
+
+    private LocalOutcome ApplyVoiceTheme(string target)
+    {
+        var mode = (target ?? string.Empty).Trim().ToLowerInvariant() switch
+        {
+            "dark" => VoxClick.Windows.UI.ThemeMode.Dark,
+            "light" => VoxClick.Windows.UI.ThemeMode.Light,
+            "system" => VoxClick.Windows.UI.ThemeMode.System,
+            "toggle" => VoxClick.Windows.UI.ThemeManager.CurrentMode == VoxClick.Windows.UI.ThemeMode.Dark
+                ? VoxClick.Windows.UI.ThemeMode.Light
+                : VoxClick.Windows.UI.ThemeMode.Dark,
+            _ => (VoxClick.Windows.UI.ThemeMode?)null,
+        };
+        if (mode == null) return LocalOutcome.Failed;
+        VoxClick.Windows.UI.ThemeManager.SetMode(mode.Value, _settingsManager);
+        var name = mode.Value == VoxClick.Windows.UI.ThemeMode.System ? "System" : mode.Value.ToString();
+        SetVoiceStatus($"{name} theme");
+        return LocalOutcome.Done;
+    }
+
+    private LocalOutcome ApplyVoiceMode(string target)
+    {
+        var mode = (target ?? string.Empty).Trim().ToLowerInvariant() switch
+        {
+            "background" => InputMode.Background,
+            "drive" => InputMode.Drive,
+            "guide" => InputMode.Guide,
+            "dryrun" or "dry-run" or "dry_run" => InputMode.DryRun,
+            "next" => Mode switch
+            {
+                InputMode.Background => InputMode.Drive,
+                InputMode.Drive => InputMode.Guide,
+                InputMode.Guide => InputMode.DryRun,
+                _ => InputMode.Background,
+            },
+            _ => (InputMode?)null,
+        };
+        if (mode == null) return LocalOutcome.Failed;
+        SelectMode(mode.Value);
+        var name = mode.Value == InputMode.DryRun ? "Dry run" : mode.Value.ToString();
+        SetVoiceStatus($"{name} mode");
+        return LocalOutcome.Done;
+    }
+
+    private LocalOutcome ApplyVoiceApproval(string target)
+    {
+        var mode = (target ?? string.Empty).Trim().ToLowerInvariant() switch
+        {
+            "smart" => "smart",
+            "every" => "every",
+            "never" => "never",
+            "next" => ApprovalMode switch
+            {
+                "smart" => "every",
+                "every" => "never",
+                _ => "smart",
+            },
+            _ => null,
+        };
+        if (mode == null) return LocalOutcome.Failed;
+        ApprovalMode = mode;
+        var name = mode switch
+        {
+            "every" => "Ask every time",
+            "never" => "Never ask",
+            _ => "Smart",
+        };
+        SetVoiceStatus($"Approval: {name}");
+        return LocalOutcome.Done;
+    }
+
+    private async Task<LocalOutcome> RunAppControlAsync(string target, VoiceOverlayWindow? pill, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        switch (target)
+        {
+            case "stop_speaking":
+                StopSpeaking();
+                SetVoiceStatus("Stopped speaking");
+                return LocalOutcome.Done;
+            case "mute_voice":
+                await OnUiAsync(() => { VoiceOn = false; return true; }).ConfigureAwait(false);
+                SetVoiceStatus("Voice muted");
+                return LocalOutcome.Done;
+            case "unmute_voice":
+                await OnUiAsync(() => { VoiceOn = true; return true; }).ConfigureAwait(false);
+                SetVoiceStatus("Voice on");
+                return LocalOutcome.Done;
+            case "toggle_voice":
+            {
+                var on = await OnUiAsync(() => { VoiceOn = !VoiceOn; return VoiceOn; }).ConfigureAwait(false);
+                SetVoiceStatus(on ? "Voice on" : "Voice muted");
+                return LocalOutcome.Done;
+            }
+            case "hands_free_on":
+                await OnUiAsync(() => { HandsFree = true; return true; }).ConfigureAwait(false);
+                SetVoiceStatus("Hands-free on");
+                return LocalOutcome.Done;
+            case "hands_free_off":
+                await OnUiAsync(() => { HandsFree = false; return true; }).ConfigureAwait(false);
+                SetVoiceStatus("Hands-free off");
+                return LocalOutcome.Done;
+            case "hot_mic_on":
+                await OnUiAsync(() => { HotMic = true; return true; }).ConfigureAwait(false);
+                SetVoiceStatus("Hot mic on");
+                return LocalOutcome.Done;
+            case "hot_mic_off":
+                await OnUiAsync(() => { HotMic = false; return true; }).ConfigureAwait(false);
+                SetVoiceStatus("Hot mic off");
+                return LocalOutcome.Done;
+            case "circle_select":
+                StartCircleWhileTalking();
+                SetVoiceStatus("Circle the area to select");
+                return LocalOutcome.Done;
+            case "guide_next":
+            {
+                var advanced = await OnUiAsync(() =>
+                {
+                    if (ActiveGuide == null) return false;
+                    NextGuideStep();
+                    return true;
+                }).ConfigureAwait(false);
+                SetVoiceStatus(advanced ? "Next guide step" : "No guide is active", error: !advanced);
+                return LocalOutcome.Done;
+            }
+            case "guide_skip":
+            {
+                var skipped = await OnUiAsync(() =>
+                {
+                    if (ActiveGuide == null) return false;
+                    SkipGuideStep();
+                    return true;
+                }).ConfigureAwait(false);
+                SetVoiceStatus(skipped ? "Guide step skipped" : "No guide is active", error: !skipped);
+                return LocalOutcome.Done;
+            }
+            case "guide_exit":
+            {
+                var exited = await OnUiAsync(() =>
+                {
+                    if (ActiveGuide == null) return false;
+                    ExitGuideWalkthrough();
+                    return true;
+                }).ConfigureAwait(false);
+                SetVoiceStatus(exited ? "Guide closed" : "No guide is active", error: !exited);
+                return LocalOutcome.Done;
+            }
+            case "clear_memory":
+                if (!await ConfirmActionAsync("clear saved memory", ActionRisk.Risky, pill, token).ConfigureAwait(false))
+                {
+                    return LocalOutcome.Cancelled;
+                }
+                await OnUiAsync(() => { ClearSavedMemory(); return true; }).ConfigureAwait(false);
+                SetVoiceStatus("Memory cleared");
+                return LocalOutcome.Done;
+            case "clear_history":
+                if (!await ConfirmActionAsync("clear run history", ActionRisk.Risky, pill, token).ConfigureAwait(false))
+                {
+                    return LocalOutcome.Cancelled;
+                }
+                await OnUiAsync(() => { ClearRunHistory(); return true; }).ConfigureAwait(false);
+                SetVoiceStatus("History cleared");
+                return LocalOutcome.Done;
+        }
+        return LocalOutcome.Failed;
+    }
+
     /// <summary>
     /// Waits briefly until the foreground window matches the focused title
     /// (or changes to another window), so a chained type/click lands in the
@@ -4753,7 +5315,7 @@ public sealed class AppState : INotifyPropertyChanged
     private async Task RunLocalSequenceAsync(List<RouteDecision> parts)
     {
         if (parts.Count == 0) return;
-        if (!CanActNow())
+        if (!CanActNow() && !parts.All(p => IsAppCommandIntent(p.Intent)))
         {
             ReportLocalNoAct(string.Join(", ", parts.Select(p => p.Intent)));
             return;
@@ -4863,6 +5425,7 @@ public sealed class AppState : INotifyPropertyChanged
     private readonly Dictionary<int, (int X, int Y, string Text)> _numberedTargets = new();
     private readonly AreaCropController _areaCrop = new();
     private readonly List<GuideStep> _pendingGuideSteps = new();
+    private readonly Dictionary<int, int> _guideBaselines = new();
     public GuideWalkthroughSession? ActiveGuide { get; private set; }
     private CancellationTokenSource? _guideClickWatchCts;
 
@@ -4875,6 +5438,7 @@ public sealed class AppState : INotifyPropertyChanged
         if (steps.Count == 0) return;
         var session = new GuideWalkthroughSession(steps);
         ActiveGuide = session;
+        _guideBaselines.Clear();
         session.StateChanged += () =>
         {
             _dispatcher.TryEnqueue(() =>
@@ -4882,6 +5446,7 @@ public sealed class AppState : INotifyPropertyChanged
                 if (session.IsActive)
                 {
                     _overlay?.ShowGuideStep(session);
+                    CaptureGuideBaseline(session, session.CurrentIndex);
                 }
                 else
                 {
@@ -4893,6 +5458,7 @@ public sealed class AppState : INotifyPropertyChanged
         };
         _overlay?.ShowGuideStep(session);
         OnPropertyChanged(nameof(ActiveGuide));
+        CaptureGuideBaseline(session, 0);
         _guideClickWatchCts = new CancellationTokenSource();
         var ct = _guideClickWatchCts.Token;
         _ = Task.Run(async () =>
@@ -4904,11 +5470,71 @@ public sealed class AppState : INotifyPropertyChanged
                 bool down = (GetAsyncKeyState(0x01) & 0x8000) != 0;
                 if (down && !wasDown && GetCursorPos(out var pt))
                 {
-                    _dispatcher.TryEnqueue(() => session.HandlePointerClick(pt.X, pt.Y));
+                    _dispatcher.TryEnqueue(() => HandleGuideClick(session, pt.X, pt.Y, ct));
                 }
                 wasDown = down;
             }
         }, ct);
+    }
+
+    private void HandleGuideClick(GuideWalkthroughSession session, int screenX, int screenY, CancellationToken ct)
+    {
+        if (!ReferenceEquals(ActiveGuide, session) || !session.IsActive) return;
+        var stepIndex = session.CurrentIndex;
+        if (!session.HandlePointerClickDeferred(screenX, screenY)) return;
+        if (!_guideBaselines.TryGetValue(stepIndex, out var baseline))
+        {
+            // No baseline yet (a click racing the first capture): advance as before.
+            session.ResolveClick(true);
+            return;
+        }
+
+        var bounds = CurrentCaptureBounds();
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                var changed = await WaitForScreenChangeAsync(bounds, baseline, 450, ct).ConfigureAwait(false);
+                if (ct.IsCancellationRequested) return;
+                _dispatcher.TryEnqueue(() =>
+                {
+                    if (!ReferenceEquals(ActiveGuide, session)) return;
+                    session.ResolveClick(changed);
+                });
+            }
+            catch (OperationCanceledException)
+            {
+            }
+        }, ct);
+    }
+
+    private global::Windows.Graphics.RectInt32 CurrentCaptureBounds() =>
+        SelectedRegion
+        ?? Microsoft.UI.Windowing.DisplayArea.Primary?.OuterBounds
+        ?? new global::Windows.Graphics.RectInt32(0, 0, 1920, 1080);
+
+    private void CaptureGuideBaseline(GuideWalkthroughSession session, int stepIndex)
+    {
+        if (!ReferenceEquals(ActiveGuide, session)) return;
+        var bounds = CurrentCaptureBounds();
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                var raw = CaptureJpeg(bounds, useCache: false).Raw;
+                var hash = SampleFrameHash(raw);
+                _dispatcher.TryEnqueue(() =>
+                {
+                    if (ReferenceEquals(ActiveGuide, session))
+                    {
+                        _guideBaselines[stepIndex] = hash;
+                    }
+                });
+            }
+            catch
+            {
+            }
+        });
     }
 
     public void NextGuideStep() => ActiveGuide?.Next();
@@ -4917,9 +5543,11 @@ public sealed class AppState : INotifyPropertyChanged
     {
         _guideClickWatchCts?.Cancel();
         _guideClickWatchCts = null;
+        _guideBaselines.Clear();
         ActiveGuide?.Exit();
         ActiveGuide = null;
-        _pendingGuideSteps.Clear();
+        // Keep _pendingGuideSteps: StartGuideWalkthrough calls this before the
+        // session starts, and draw "step" shapes accumulate into it.
         _overlay?.ClearGuideStep();
         OnPropertyChanged(nameof(ActiveGuide));
     }
@@ -5570,6 +6198,9 @@ public sealed class AppState : INotifyPropertyChanged
 
     public void StopSession()
     {
+        _speculativePlanner.Cancel();
+        _actionScheduler.CancelAll();
+        InvalidateSpeculativeContext();
         CancelDynamicAiAction();
         _engine.SendSessionStop();
     }
@@ -5593,9 +6224,8 @@ public sealed class AppState : INotifyPropertyChanged
     /// <summary>Push to talk: the user holds the talk key. In Live the mic is already open.</summary>
     public async void StartListening()
     {
-        // Instant barge-in: a new push-to-talk cancels any running vision loop.
-        CancelDynamicAiAction();
-        StopSpeaking();
+        // Instant barge-in: a new push-to-talk cancels any running work.
+        BargeIn();
         if (Listening || Live)
         {
             return;
@@ -5719,10 +6349,18 @@ public sealed class AppState : INotifyPropertyChanged
         }
 
         _speech ??= new SystemSpeech { Voice = FindVoice(VoiceName), Rate = VoiceRate };
-        // Kokoro cleans inside SplitSentences; the Windows voice must not
-        // read markdown, links or bullets aloud. This also covers Kokoro's
-        // offline fallback, which routes through here with the raw line.
-        _speech.Speak(SpeechText.Clean(text));
+        LatencyTrace.MarkCurrent("first-audio");
+        // Stream Windows Speech sentence-by-sentence so the first sentence speaks immediately.
+        var sentences = SpeechText.SplitSentences(SpeechText.Clean(text));
+        if (sentences.Count == 0)
+        {
+            _speech.Speak(SpeechText.Clean(text));
+            return;
+        }
+        foreach (var sentence in sentences)
+        {
+            if (!string.IsNullOrWhiteSpace(sentence)) _speech.Speak(sentence);
+        }
     }
 
     private async Task<bool> EnsureVoiceAsync()
@@ -6263,7 +6901,7 @@ public sealed class AppState : INotifyPropertyChanged
         }
 
         _lastState = snapshot;
-        _engine.SendState(snapshot.Held, snapshot.FrontmostApp, new[] { snapshot.X, snapshot.Y }, snapshot.AxFocus, snapshot.DriveConsent);
+        _engine.SendState(snapshot.Held, snapshot.FrontmostApp, new[] { snapshot.X, snapshot.Y }, snapshot.AxFocus, snapshot.DriveConsent, snapshot.FrontmostWindowTitle);
     }
 
     private void ApplyStep(JsonElement data)
@@ -6603,12 +7241,25 @@ public sealed class AppState : INotifyPropertyChanged
                 if (Mode == InputMode.Guide
                     && parameters.ValueKind == JsonValueKind.Object
                     && parameters.TryGetProperty("x", out var gx)
-                    && parameters.TryGetProperty("y", out var gy)
-                    && parameters.TryGetProperty("w", out var gw)
-                    && parameters.TryGetProperty("h", out var gh))
+                    && parameters.TryGetProperty("y", out var gy))
                 {
                     var instr = JsonString(parameters, "label") ?? JsonString(parameters, "text") ?? "Click here";
-                    var rect = new global::Windows.Graphics.RectInt32(gx.GetInt32(), gy.GetInt32(), gw.GetInt32(), gh.GetInt32());
+                    // The brain emits `step K X Y` without w/h; give it a
+                    // default target box around the point. `highlight` carries
+                    // its own w/h.
+                    // Both are default until read: a short-circuited `&&`
+                    // otherwise leaves ghp unassigned and the app does not build.
+                    var gwp = default(global::System.Text.Json.JsonElement);
+                    var ghp = gwp;
+                    var hasSize = parameters.TryGetProperty("w", out gwp)
+                                  && parameters.TryGetProperty("h", out ghp);
+                    var gw = hasSize ? gwp.GetInt32() : 48;
+                    var gh = hasSize ? ghp.GetInt32() : 48;
+                    var pointStep = shape == "step" && !hasSize;
+                    var rect = new global::Windows.Graphics.RectInt32(
+                        gx.GetInt32() - (pointStep ? gw / 2 : 0),
+                        gy.GetInt32() - (pointStep ? gh / 2 : 0),
+                        gw, gh);
                     _pendingGuideSteps.Add(new GuideStep(instr, rect));
                     StartGuideWalkthrough(_pendingGuideSteps.ToArray());
                 }
@@ -6926,8 +7577,10 @@ public sealed class AppState : INotifyPropertyChanged
         LearnSkillsAuto = _settingsManager.GetBool("learnSkillsAuto", false);
         _fallbackProviders = _settingsManager.Get("fallbackProviders", "");
         _offlineProvider = _settingsManager.Get("offlineProvider", "");
+        _fastModel = _settingsManager.Get("fastModel", "");
         VoiceLanguage = _settingsManager.Get("voiceLanguage", "");
         VoiceOn = _settingsManager.GetBool("voiceOn", false);
+        CuesOn = _settingsManager.GetBool("cuesOn", true);
         _handsFree = _settingsManager.GetBool("handsfree", false);
         _hotMic = _settingsManager.GetBool("hotMic", true);
         VoiceEngine = _settingsManager.Get("voiceEngine", "system");

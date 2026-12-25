@@ -20,12 +20,11 @@ means the service detects it.
 from __future__ import annotations
 
 import base64
-import io
 import ipaddress
 import math
 import re
+import struct
 import time
-import wave
 from typing import Protocol
 
 import httpx
@@ -106,13 +105,23 @@ class STT(Protocol):
 
 
 def pcm_to_wav(pcm: bytes, rate: int) -> bytes:
-    buf = io.BytesIO()
-    with wave.open(buf, "wb") as w:
-        w.setnchannels(1)
-        w.setsampwidth(2)
-        w.setframerate(rate)
-        w.writeframes(pcm)
-    return buf.getvalue()
+    header = struct.pack(
+        "<4sI4s4sIHHIIHH4sI",
+        b"RIFF",
+        36 + len(pcm),
+        b"WAVE",
+        b"fmt ",
+        16,
+        1,
+        1,
+        rate,
+        rate * 2,
+        2,
+        16,
+        b"data",
+        len(pcm),
+    )
+    return header + pcm
 
 
 # Local OpenAI-compatible servers (LiteLLM, vLLM, faster-whisper-server, ...)
@@ -266,26 +275,36 @@ class LocalWhisper(OpenAITranscription):
         return False  # a Whisper server on this Mac takes no key
 
     def _client(self) -> httpx.AsyncClient:
-        return httpx.AsyncClient(
-            trust_env=False, follow_redirects=False, timeout=httpx.Timeout(self.timeout_s, connect=2.0)
-        )
+        return client(self.base_url)
 
     async def transcribe(self, pcm: bytes, rate: int) -> str:
-        from .sources import resample
-
         t0 = time.perf_counter()
         data = self.form()
         self.last_request = data
-        wav = pcm_to_wav(resample(pcm, rate, LOCAL_RATE), LOCAL_RATE)
+        if rate != LOCAL_RATE:
+            from .sources import resample
+
+            pcm = resample(pcm, rate, LOCAL_RATE)
+        wav = pcm_to_wav(pcm, LOCAL_RATE)
         url = f"{self.base_url}/audio/transcriptions"
+        pooled = client(self.base_url)
+        c = self._client()
         try:
-            async with self._client() as c:
-                resp = await c.post(url, data=data, files={"file": ("audio.wav", wav, "audio/wav")})
+            resp = await c.post(
+                url,
+                data=data,
+                files={"file": ("audio.wav", wav, "audio/wav")},
+                follow_redirects=False,
+                timeout=httpx.Timeout(self.timeout_s, connect=2.0),
+            )
         except httpx.TransportError as exc:
             raise RuntimeError(
                 f"no local speech-to-text server answers at {self.base_url} ({type(exc).__name__}). "
                 "Start it as in the README section Voice that stays on your Mac, or run: voxclick doctor"
             ) from exc
+        finally:
+            if c is not pooled:
+                await c.aclose()
         self.last_ms = (time.perf_counter() - t0) * 1000
         if resp.is_redirect or 300 <= resp.status_code < 400:
             raise RuntimeError(f"local speech-to-text answered with a redirect (HTTP {resp.status_code}); refused")

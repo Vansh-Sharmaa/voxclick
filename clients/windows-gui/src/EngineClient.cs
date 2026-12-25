@@ -178,12 +178,14 @@ public sealed class EngineClient : IDisposable
 
     public bool SendLiveStop() => Send(new { type = "live.stop" });
 
-    public bool SendState(string[] held, string? frontmostApp, int[] pointer, string? axFocus, bool driveConsent)
+    public bool SendState(string[] held, string? frontmostApp, int[] pointer, string? axFocus, bool driveConsent,
+        string? frontmostWindowTitle = null)
         => Send(new
         {
             type = "state",
             held,
             frontmost_app = frontmostApp,
+            frontmost_window_title = string.IsNullOrEmpty(frontmostWindowTitle) ? null : frontmostWindowTitle,
             pointer,
             // The brain's ax_focus is an element object; an empty string would
             // fail its schema, so "nothing known" is left out entirely.

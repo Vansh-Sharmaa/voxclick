@@ -294,6 +294,9 @@ pub struct ClientState {
     pub held: Vec<String>,
     /// The target's name when it is frontmost, else null: never another app's name.
     pub frontmost_app: Option<String>,
+    /// The target window's title when it is frontmost, else null: never another app's title.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frontmost_window_title: Option<String>,
     pub pointer: Point,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub drive_consent: Option<bool>,

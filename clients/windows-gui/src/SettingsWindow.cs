@@ -378,6 +378,13 @@ public sealed partial class SettingsWindow : Window
         ThemeManager.ApplyToWindow(this);
     }
 
+    /// <summary>Switches the visible page (used by voice commands like "open privacy settings").</summary>
+    public void NavigateTo(string? tag)
+    {
+        if (string.IsNullOrWhiteSpace(tag) || !_navEntries.ContainsKey(tag)) return;
+        SelectTag(tag);
+    }
+
     private void SelectTag(string tag)
     {
         if (!_navEntries.ContainsKey(tag))
@@ -3540,11 +3547,20 @@ public sealed partial class ModelsSettingsPage : Page, ISettingsPageWithSave
             Mode = Microsoft.UI.Xaml.Data.BindingMode.TwoWay
         });
 
+        var fastModelBox = UiKit.TextInput("e.g. gemini:gemini-2.5-flash-lite or claude-haiku-4-5");
+        fastModelBox.SetBinding(TextBox.TextProperty, new Microsoft.UI.Xaml.Data.Binding
+        {
+            Source = App.Current.GetService<AppState>(),
+            Path = new PropertyPath(nameof(AppState.FastModel)),
+            Mode = Microsoft.UI.Xaml.Data.BindingMode.TwoWay
+        });
+
         var fallbackSection = SettingsUi.Card(
             "Provider Fallback & Offline Degrade",
-            "Cloud fallback providers may receive the screen on transient errors. Offline fallback (local only) runs in Lite mode with no screen/app control.",
+            "Cloud fallback providers may receive the screen on transient errors. Offline fallback (local only) runs in Lite mode with no screen/app control. Fast model (optional) handles short simple actions on a cheaper tier; risky or multi-step requests stay on the primary model.",
             UiKit.Field(Loc.Get("models.fallbackProviders"), fallbackBox),
-            UiKit.Field(Loc.Get("models.offlineProvider"), offlineBox));
+            UiKit.Field(Loc.Get("models.offlineProvider"), offlineBox),
+            UiKit.Field("Fast model for simple actions (optional)", fastModelBox));
 
         Content = SettingsUi.Page(
             Loc.Get("settings.pageModels"),
@@ -3653,36 +3669,35 @@ public sealed partial class ModelsSettingsPage : Page, ISettingsPageWithSave
 
     private void ProviderCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (_providerCombo.SelectedItem is string provider)
+        if (_providerCombo.SelectedItem is not string provider) return;
+        var models = GetModelsForProvider(provider);
+        _modelCombo.ItemsSource = models;
+
+        var presetBaseUrl = IsPresetOrEmptyBaseUrl(_baseUrlBox?.Text);
+        var nextBaseUrl = presetBaseUrl
+            ? BrainLaunch.BaseUrlForProvider(provider)
+            : ModelEndpoints.NormalizeBaseUrl(_baseUrlBox!.Text);
+        if (_baseUrlBox != null && presetBaseUrl) _baseUrlBox.Text = nextBaseUrl;
+
+        var nextModel = BrainLaunch.DefaultModelForProvider(provider);
+        var state = App.Current.GetService<AppState>();
+        if (state != null)
         {
-            var models = GetModelsForProvider(provider);
-            _modelCombo.ItemsSource = models;
-
-            if (_baseUrlBox != null && IsPresetOrEmptyBaseUrl(_baseUrlBox.Text))
+            // Always apply the provider and model: with a custom base URL the
+            // old code left the brain on the previous provider with a new model.
+            state.ApplyConnectionSettings(provider, nextModel, reconnect: true, baseUrl: nextBaseUrl);
+            UpdateKeyStatus();
+            if (_apiStatusText != null)
             {
-                var nextBaseUrl = BrainLaunch.BaseUrlForProvider(provider);
-                _baseUrlBox.Text = nextBaseUrl;
-                var state = App.Current.GetService<AppState>();
-                if (state != null)
-                {
-                    state.ApplyConnectionSettings(provider, BrainLaunch.DefaultModelForProvider(provider), reconnect: true, baseUrl: nextBaseUrl);
-                }
-                else
-                {
-                    App.Current.GetService<SettingsManager>()?.Set("baseUrl", ModelEndpoints.NormalizeBaseUrl(nextBaseUrl));
-                }
+                SetModelStatus(_apiStatusText, "Provider changed. Click Test API to verify the selected model answers.");
             }
-
-            var currentState = App.Current.GetService<AppState>();
-            if (currentState != null)
-            {
-                currentState.Model = BrainLaunch.DefaultModelForProvider(provider);
-                UpdateKeyStatus();
-                if (_apiStatusText != null)
-                {
-                    SetModelStatus(_apiStatusText, "Provider changed. Click Test API to verify the selected model answers.");
-                }
-            }
+        }
+        else
+        {
+            var settings = App.Current.GetService<SettingsManager>();
+            settings?.Set("provider", provider);
+            settings?.Set("model", nextModel);
+            settings?.Set("baseUrl", ModelEndpoints.NormalizeBaseUrl(nextBaseUrl));
         }
     }
 
@@ -4173,6 +4188,7 @@ public sealed partial class VoiceSettingsPage : Page
             "Spoken Replies",
             "Spoken replies, the test button and Live all use the same voice. Kokoro runs on this PC and needs no API key. Azure uses a local key and picks a neural voice from the reply's script so a Telugu reply is never read with a Hindi voice.",
             CreateToggleSetting("Speak replies aloud", "VoiceOn"),
+            CreateToggleSetting("Instant feedback sounds", "CuesOn", "Short listening/done/error cues played in under 20 ms."),
             CreateToggleSetting("Conversation voice (short, plain spoken replies)", "VoiceProfile"),
             UiKit.Field("Speech engine", ttsEngineCombo),
             UiKit.Field("Voice", voiceCombo),
@@ -4342,7 +4358,7 @@ public sealed partial class VoiceSettingsPage : Page
         }
     }
 
-    private UIElement CreateToggleSetting(string label, string propertyName)
+    private UIElement CreateToggleSetting(string label, string propertyName, string? description = null)
     {
         var toggle = new ToggleSwitch
         {
@@ -4356,7 +4372,7 @@ public sealed partial class VoiceSettingsPage : Page
             Path = new PropertyPath(propertyName),
             Mode = Microsoft.UI.Xaml.Data.BindingMode.TwoWay
         });
-        return SettingsUi.Row(label, null, toggle);
+        return SettingsUi.Row(label, description, toggle);
     }
 
     private UIElement CreateComboSetting(string label, string propertyName, string[] items)
@@ -4496,7 +4512,7 @@ public sealed partial class SafetySettingsPage : Page
             sections.ToArray());
     }
 
-    private UIElement CreateToggleSetting(string label, string propertyName)
+    private UIElement CreateToggleSetting(string label, string propertyName, string? description = null)
     {
         var toggle = new ToggleSwitch
         {
@@ -4510,7 +4526,7 @@ public sealed partial class SafetySettingsPage : Page
             Path = new PropertyPath(propertyName),
             Mode = Microsoft.UI.Xaml.Data.BindingMode.TwoWay
         });
-        return SettingsUi.Row(label, null, toggle);
+        return SettingsUi.Row(label, description, toggle);
     }
 
     private UIElement CreateComboSetting(string label, string propertyName, string[] items)
@@ -4687,7 +4703,7 @@ public sealed partial class PrivacySettingsPage : Page
         }
     }
 
-    private UIElement CreateToggleSetting(string label, string propertyName)
+    private UIElement CreateToggleSetting(string label, string propertyName, string? description = null)
     {
         var toggle = new ToggleSwitch
         {
@@ -4701,7 +4717,7 @@ public sealed partial class PrivacySettingsPage : Page
             Path = new PropertyPath(propertyName),
             Mode = Microsoft.UI.Xaml.Data.BindingMode.TwoWay
         });
-        return SettingsUi.Row(label, null, toggle);
+        return SettingsUi.Row(label, description, toggle);
     }
 }
 

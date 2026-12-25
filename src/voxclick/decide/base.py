@@ -29,7 +29,30 @@ __all__ = [
     "risk",
     "needs_replan",
     "MalformedDecision",
+    "is_unreachable",
 ]
+
+
+# Exception class names that mean "the decider could not be reached": there is
+# no answer at all, as opposed to a slow answer or a malformed one. Checked by
+# name so this module imports no HTTP client. httpx timeouts subclass its
+# TransportError and Python's TimeoutError subclasses OSError, so neither name
+# belongs here: a timeout stays a slow answer.
+UNREACHABLE_ERRORS = frozenset(
+    {
+        "ConnectError",
+        "ConnectTimeout",
+        "ConnectionError",
+        "ConnectionRefusedError",
+        "ConnectionResetError",
+        "APIConnectionError",
+    }
+)
+
+
+def is_unreachable(exc: BaseException) -> bool:
+    """True when the decider answered nothing because it could not be reached."""
+    return bool({cls.__name__ for cls in type(exc).__mro__} & UNREACHABLE_ERRORS)
 
 
 class MalformedDecision(ValueError):
