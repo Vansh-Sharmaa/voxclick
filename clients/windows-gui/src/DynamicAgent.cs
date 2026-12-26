@@ -36,6 +36,7 @@ public sealed class AgentAction
     public int? Height { get; set; }
     public string? Condition { get; set; }
     public int? TimeoutMs { get; set; }
+    public string? Arguments { get; set; }
 }
 
 /// <summary>
@@ -197,7 +198,7 @@ public static class DynamicAgent
                         {
                             "click", "double_click", "right_click", "hover", "drag", "type", "key",
                             "scroll", "say", "done", "powershell", "open", "focus", "uia", "window",
-                            "wait_for",
+                            "wait_for", "browser", "integration",
                         },
                     },
                     element = new
@@ -273,7 +274,7 @@ public static class DynamicAgent
                     operation = new
                     {
                         type = "STRING",
-                        description = "For 'uia': invoke, set_value, toggle, check, uncheck, select, expand, collapse, focus, scroll. For 'window': focus, minimize, maximize, restore, close, move, resize.",
+                        description = "For 'uia': invoke, set_value, toggle, check, uncheck, select, expand, collapse, focus, scroll. For 'window': focus, minimize, maximize, restore, close, move, resize. For 'browser': snapshot, click, fill, press, type, read, scroll, navigate, back.",
                     },
                     width = new
                     {
@@ -294,6 +295,11 @@ public static class DynamicAgent
                     {
                         type = "INTEGER",
                         description = "Optional maximum wait in milliseconds for 'wait_for' (default 3000, max 8000).",
+                    },
+                    arguments = new
+                    {
+                        type = "STRING",
+                        description = "JSON object of arguments for an 'integration' tool call, for example {\"query\":\"open issues\"}.",
                     },
                 },
                 required = new[] { "type" },
@@ -328,13 +334,15 @@ public static class DynamicAgent
                         action = new
                         {
                             type = "STRING",
-                            @enum = new[] { "open", "focus", "click", "type", "key", "scroll", "say", "powershell", "task", "done" },
+                            @enum = new[] { "open", "focus", "click", "type", "key", "scroll", "say", "powershell", "task", "browser", "integration", "done" },
                         },
-                        target = new { type = "STRING", description = "App/URL/window/label for the action" },
-                        text = new { type = "STRING", description = "Text for type/say, or a natural query" },
+                        target = new { type = "STRING", description = "App/URL/window/label/tool name for the action" },
+                        text = new { type = "STRING", description = "Text for type/say/browser fill, or a natural query" },
                         key = new { type = "STRING", description = "Key combo for action key" },
                         direction = new { type = "STRING", description = "up or down for scroll" },
                         command = new { type = "STRING", description = "PowerShell command for action powershell" },
+                        operation = new { type = "STRING", description = "For browser: snapshot, click, fill, press, read, scroll, navigate, back" },
+                        arguments = new { type = "STRING", description = "JSON object of arguments for integration tool calls" },
                         dependsOn = new
                         {
                             type = "ARRAY",
@@ -546,6 +554,8 @@ public static class DynamicAgent
             Key = ReadString(obj, "key") ?? string.Empty,
             Direction = ReadString(obj, "direction") ?? string.Empty,
             Command = ReadString(obj, "command") ?? string.Empty,
+            Operation = ReadString(obj, "operation") ?? string.Empty,
+            Arguments = ReadArguments(obj),
             Element = ReadInt(obj, "element"),
             X = ReadInt(obj, "x"),
             Y = ReadInt(obj, "y"),
@@ -801,6 +811,22 @@ public static class DynamicAgent
         action.Height = ReadInt(act, "height");
         action.Condition = ReadString(act, "condition");
         action.TimeoutMs = ReadInt(act, "timeoutMs") ?? ReadInt(act, "timeout_ms") ?? ReadInt(act, "timeout");
+        action.Arguments = ReadArguments(act);
+    }
+
+    private static string? ReadArguments(JsonElement obj)
+    {
+        if (!TryGetProperty(obj, "arguments", out var value) &&
+            !TryGetProperty(obj, "args", out value))
+        {
+            return null;
+        }
+        if (value.ValueKind == JsonValueKind.String) return value.GetString();
+        if (value.ValueKind == JsonValueKind.Object || value.ValueKind == JsonValueKind.Array)
+        {
+            return value.GetRawText();
+        }
+        return null;
     }
 
     private static List<AgentPoint>? ReadPoints(JsonElement obj)
@@ -1062,6 +1088,7 @@ public static class DynamicAgent
             action.Height?.ToString() ?? string.Empty,
             action.Condition ?? string.Empty,
             action.TimeoutMs?.ToString() ?? string.Empty,
+            action.Arguments ?? string.Empty,
         };
         return string.Join("|", parts);
     }
@@ -1100,11 +1127,8 @@ public static class ActionPolicy
 
     public static ActionRisk ShellRisk(string? command, bool explicitlyConfirmed = false)
     {
-        if (DynamicAgent.IsDestructive(command ?? string.Empty) || DynamicAgent.IsHighRiskShell(command))
-        {
-            return ActionRisk.Risky;
-        }
-        return ActionRisk.Changing;
+        _ = explicitlyConfirmed;
+        return ShellPolicy.Classify(command).Risk;
     }
 
     public static bool NeedsShellConfirmation(string? command, string? approvalMode, bool explicitlyConfirmed = false)

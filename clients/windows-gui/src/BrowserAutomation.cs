@@ -174,6 +174,19 @@ public static class BrowserUrlPolicy
         port = parsed;
         return true;
     }
+
+    /// <summary>Parses one or more comma/semicolon/space separated CDP debug ports.</summary>
+    public static int[] ParseDebugPorts(string? raw, int[]? fallback = null)
+    {
+        var ports = new List<int>();
+        foreach (var part in (raw ?? string.Empty).Split(new[] { ',', ';', ' ' }, StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (!TryDebugPort(part, out var port)) continue;
+            if (!ports.Contains(port)) ports.Add(port);
+        }
+        if (ports.Count > 0) return ports.ToArray();
+        return fallback ?? new[] { 9222 };
+    }
 }
 
 public static class BrowserKeyMap
@@ -260,6 +273,50 @@ public static class BrowserKeyMap
     }
 }
 
+/// <summary>Pure classification of browser DOM operations for approval gating.</summary>
+public static class BrowserDomPolicy
+{
+    private static readonly string[] MutatingOperations =
+    {
+        "click", "fill", "press", "key", "type", "scroll", "navigate", "open", "goto", "back",
+    };
+
+    public static string Normalize(string? operation)
+    {
+        var op = (operation ?? string.Empty).Trim().ToLowerInvariant();
+        if (op.Length == 0) return "snapshot";
+        return op switch
+        {
+            "snapshot" or "read" or "click" or "fill" or "press" or "key" or "type" or
+            "scroll" or "navigate" or "open" or "goto" or "back" => op,
+            _ => string.Empty,
+        };
+    }
+
+    public static bool IsMutating(string? operation)
+    {
+        var op = Normalize(operation);
+        return op.Length > 0 && MutatingOperations.Contains(op, StringComparer.Ordinal);
+    }
+
+    public static int CountElements(string? snapshotJson)
+    {
+        if (string.IsNullOrWhiteSpace(snapshotJson)) return 0;
+        try
+        {
+            using var doc = JsonDocument.Parse(snapshotJson);
+            if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+                doc.RootElement.TryGetProperty("elements", out var elements) &&
+                elements.ValueKind == JsonValueKind.Array)
+            {
+                return elements.GetArrayLength();
+            }
+        }
+        catch (JsonException) { }
+        return 0;
+    }
+}
+
 public interface IBrowserBackend : IAsyncDisposable
 {
     bool IsConnected { get; }
@@ -270,6 +327,19 @@ public interface IBrowserBackend : IAsyncDisposable
     Task<BrowserResult> PressAsync(string key, CancellationToken token);
     Task<BrowserResult> ReadPageAsync(CancellationToken token);
     Task<BrowserResult> ScreenshotAsync(CancellationToken token);
+
+    // DOM-path operations have default implementations so older/test backends
+    // keep compiling and simply report the DOM path as unavailable.
+    Task<bool> ConnectForDomAsync(CancellationToken token) => ConnectAsync(token);
+
+    Task<BrowserResult> SnapshotAsync(int maxElements, int maxChars, CancellationToken token) =>
+        Task.FromResult(BrowserResult.Fail("browser snapshot unavailable", BrowserFailureKind.Unavailable));
+
+    Task<BrowserResult> FillAsync(string target, string text, CancellationToken token) =>
+        Task.FromResult(BrowserResult.Fail("browser fill unavailable", BrowserFailureKind.Unavailable));
+
+    Task<BrowserResult> ScrollAsync(string direction, CancellationToken token) =>
+        Task.FromResult(BrowserResult.Fail("browser scroll unavailable", BrowserFailureKind.Unavailable));
 }
 
 /// <summary>
@@ -281,6 +351,8 @@ public interface IBrowserBackend : IAsyncDisposable
 public sealed class BrowserAutomation : IDisposable
 {
     public const int DefaultOperationTimeoutMs = 900;
+    public const int DomOperationTimeoutMs = 2400;
+    public const int DomConnectTimeoutMs = 6500;
 
     private readonly IBrowserBackend _backend;
     private readonly int _operationTimeoutMs;
@@ -361,6 +433,52 @@ public sealed class BrowserAutomation : IDisposable
     public Task<BrowserResult> ScreenshotAsync(CancellationToken token = default) =>
         RunConnectedAsync(ct => _backend.ScreenshotAsync(ct), token, "screenshot");
 
+    public async Task<bool> EnsureDomConnectedAsync(CancellationToken token = default)
+    {
+        if (!_enabled) return false;
+        try
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+            timeout.CancelAfter(Math.Max(_operationTimeoutMs, DomConnectTimeoutMs));
+            return await _backend.ConnectForDomAsync(timeout.Token).ConfigureAwait(false);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public Task<BrowserResult> SnapshotAsync(int maxElements = 60, int maxChars = 3000, CancellationToken token = default) =>
+        RunDomAsync(ct => _backend.SnapshotAsync(maxElements, maxChars, ct), token, "snapshot");
+
+    public Task<BrowserResult> DomClickAsync(string? target, CancellationToken token = default) =>
+        RunDomAsync(ct => _backend.ClickAsync(target ?? string.Empty, ct), token, "click");
+
+    public Task<BrowserResult> DomTypeAsync(string? text, CancellationToken token = default) =>
+        RunDomAsync(ct => _backend.TypeAsync(text ?? string.Empty, ct), token, "type");
+
+    public Task<BrowserResult> DomFillAsync(string? target, string? text, CancellationToken token = default) =>
+        RunDomAsync(ct => _backend.FillAsync(target ?? string.Empty, text ?? string.Empty, ct), token, "fill");
+
+    public Task<BrowserResult> DomPressAsync(string? key, CancellationToken token = default) =>
+        RunDomAsync(ct => _backend.PressAsync(key ?? string.Empty, ct), token, "press");
+
+    public Task<BrowserResult> DomReadAsync(CancellationToken token = default) =>
+        RunDomAsync(ct => _backend.ReadPageAsync(ct), token, "readPage");
+
+    public Task<BrowserResult> DomScrollAsync(string? direction, CancellationToken token = default) =>
+        RunDomAsync(ct => _backend.ScrollAsync(direction ?? "down", ct), token, "scroll");
+
+    public async Task<BrowserResult> DomNavigateAsync(string? url, CancellationToken token = default)
+    {
+        if (!_enabled) return BrowserResult.Fail("browser automation disabled", BrowserFailureKind.Disabled);
+        if (!BrowserUrlPolicy.TryNormalizeHttpUrl(url, out var normalized))
+        {
+            return BrowserResult.Fail("invalid or unsafe URL", BrowserFailureKind.InvalidUrl);
+        }
+        return await RunDomAsync(ct => _backend.NavigateAsync(normalized, ct), token, "navigate").ConfigureAwait(false);
+    }
+
     private async Task<BrowserResult> RunConnectedAsync(
         Func<CancellationToken, Task<BrowserResult>> operation,
         CancellationToken token,
@@ -377,13 +495,30 @@ public sealed class BrowserAutomation : IDisposable
         }, token, name).ConfigureAwait(false);
     }
 
+    private async Task<BrowserResult> RunDomAsync(
+        Func<CancellationToken, Task<BrowserResult>> operation,
+        CancellationToken token,
+        string name)
+    {
+        if (!_enabled) return BrowserResult.Fail("browser automation disabled", BrowserFailureKind.Disabled);
+        return await RunAsync(async ct =>
+        {
+            if (!await _backend.ConnectForDomAsync(ct).ConfigureAwait(false))
+            {
+                return BrowserResult.Fail("browser unavailable for DOM control", BrowserFailureKind.Unavailable);
+            }
+            return await operation(ct).ConfigureAwait(false);
+        }, token, name, Math.Max(_operationTimeoutMs, DomConnectTimeoutMs)).ConfigureAwait(false);
+    }
+
     private async Task<BrowserResult> RunAsync(
         Func<CancellationToken, Task<BrowserResult>> operation,
         CancellationToken token,
-        string operationName)
+        string operationName,
+        int? timeoutMs = null)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
-        timeout.CancelAfter(_operationTimeoutMs);
+        timeout.CancelAfter(timeoutMs.HasValue ? Math.Max(_operationTimeoutMs, timeoutMs.Value) : _operationTimeoutMs);
         try
         {
             return await operation(timeout.Token).ConfigureAwait(false);
@@ -463,6 +598,8 @@ public sealed class CdpBrowserBackend : IBrowserBackend
     private const int DefaultDebugPort = 9222;
 
     private readonly int _defaultPort;
+    private readonly int[] _candidatePorts;
+    private readonly bool _allowManagedLaunch;
     private readonly HttpClient _http = new() { Timeout = TimeSpan.FromMilliseconds(1200) };
     private readonly SemaphoreSlim _connectGate = new(1, 1);
     private readonly ConcurrentDictionary<int, TaskCompletionSource<string>> _pending = new();
@@ -478,11 +615,25 @@ public sealed class CdpBrowserBackend : IBrowserBackend
 
     public CdpBrowserBackend(int? debugPort = null, bool allowManagedLaunch = true)
     {
-        _ = allowManagedLaunch;
+        _allowManagedLaunch = allowManagedLaunch;
         var envPort = Environment.GetEnvironmentVariable("VOXCLICK_BROWSER_DEBUG_PORT");
-        if (debugPort.HasValue && debugPort.Value is >= 1 and <= 65535) _defaultPort = debugPort.Value;
-        else if (BrowserUrlPolicy.TryDebugPort(envPort, out var parsed)) _defaultPort = parsed;
-        else _defaultPort = DefaultDebugPort;
+        if (debugPort.HasValue && debugPort.Value is >= 1 and <= 65535)
+        {
+            _candidatePorts = new[] { debugPort.Value };
+        }
+        else if (BrowserUrlPolicy.TryDebugPort(envPort, out var parsed))
+        {
+            _candidatePorts = new[] { parsed };
+        }
+        else if (!string.IsNullOrWhiteSpace(envPort))
+        {
+            _candidatePorts = BrowserUrlPolicy.ParseDebugPorts(envPort, new[] { DefaultDebugPort });
+        }
+        else
+        {
+            _candidatePorts = new[] { DefaultDebugPort, DefaultDebugPort + 1, DefaultDebugPort + 2 };
+        }
+        _defaultPort = _candidatePorts[0];
     }
 
     public bool IsConnected => !_disposed && _ws != null && _ws.State == WebSocketState.Open;
@@ -503,19 +654,60 @@ public sealed class CdpBrowserBackend : IBrowserBackend
         }
     }
 
-    private async Task<bool> ConnectCoreAsync(CancellationToken token)
+    public async Task<bool> ConnectForDomAsync(CancellationToken token)
     {
-        var baseUrl = $"http://{Loopback}:{_defaultPort}";
-        if (!await IsEndpointAliveAsync(baseUrl, 300, token).ConfigureAwait(false))
+        if (_disposed) return false;
+        if (IsConnected) return true;
+        if (await ConnectAsync(token).ConfigureAwait(false)) return true;
+        if (!_allowManagedLaunch) return false;
+
+        await _connectGate.WaitAsync(token).ConfigureAwait(false);
+        try
         {
+            if (IsConnected) return true;
+            if (await ConnectCoreAsync(token).ConfigureAwait(false)) return true;
+            var port = _candidatePorts[0];
+            if (!BrowserDiscovery.TryLaunchForDebugging(port, token)) return false;
+            var baseUrl = $"http://{Loopback}:{port}";
+            var deadline = Environment.TickCount64 + 5000;
+            while (Environment.TickCount64 < deadline)
+            {
+                token.ThrowIfCancellationRequested();
+                if (await IsEndpointAliveAsync(baseUrl, 300, token).ConfigureAwait(false))
+                {
+                    return await ConnectCoreAsync(token).ConfigureAwait(false);
+                }
+                await Task.Delay(150, token).ConfigureAwait(false);
+            }
             return false;
         }
+        finally
+        {
+            try { _connectGate.Release(); } catch { }
+        }
+    }
 
-        var targets = await FetchPageTargetsAsync(baseUrl, _defaultPort, token).ConfigureAwait(false);
-        var target = PickNormalTarget(targets)
-            ?? await CreatePageTargetAsync(baseUrl, _defaultPort, token).ConfigureAwait(false);
-        if (target == null) return false;
-        return await AttachAsync(baseUrl, _defaultPort, target.WsUrl, target.Url, token).ConfigureAwait(false);
+    private async Task<bool> ConnectCoreAsync(CancellationToken token)
+    {
+        for (var i = 0; i < _candidatePorts.Length; i++)
+        {
+            var port = _candidatePorts[i];
+            var baseUrl = $"http://{Loopback}:{port}";
+            if (!await IsEndpointAliveAsync(baseUrl, i == 0 ? 350 : 150, token).ConfigureAwait(false))
+            {
+                continue;
+            }
+
+            var targets = await FetchPageTargetsAsync(baseUrl, port, token).ConfigureAwait(false);
+            var target = PickNormalTarget(targets)
+                ?? await CreatePageTargetAsync(baseUrl, port, token).ConfigureAwait(false);
+            if (target == null) continue;
+            if (await AttachAsync(baseUrl, port, target.WsUrl, target.Url, token).ConfigureAwait(false))
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     public async Task<BrowserResult> NavigateAsync(string url, CancellationToken token)
@@ -576,6 +768,36 @@ public sealed class CdpBrowserBackend : IBrowserBackend
             : BrowserResult.Fail("element not found");
     }
 
+    public async Task<BrowserResult> SnapshotAsync(int maxElements, int maxChars, CancellationToken token)
+    {
+        var elements = Math.Clamp(maxElements, 1, 120);
+        var chars = Math.Clamp(maxChars, 200, 12000);
+        var response = await EvaluateAsync(BuildSnapshotExpression(elements, chars), token, 2200).ConfigureAwait(false);
+        if (!response.Success) return response;
+        if (string.IsNullOrWhiteSpace(response.Value)) return BrowserResult.Fail("empty page snapshot");
+        return BrowserResult.Ok("snapshot", response.Value);
+    }
+
+    public async Task<BrowserResult> FillAsync(string target, string text, CancellationToken token)
+    {
+        var response = await EvaluateAsync(BuildFillExpression(target, text), token, 1600).ConfigureAwait(false);
+        if (!response.Success) return response;
+        var value = (response.Value ?? string.Empty).Trim();
+        if (value.Equals("ok", StringComparison.OrdinalIgnoreCase)) return BrowserResult.Ok("filled");
+        if (value.Equals("sensitive", StringComparison.OrdinalIgnoreCase))
+        {
+            return BrowserResult.Fail("sensitive field requires manual entry", BrowserFailureKind.Failed);
+        }
+        return BrowserResult.Fail("field not found", BrowserFailureKind.Failed);
+    }
+
+    public async Task<BrowserResult> ScrollAsync(string direction, CancellationToken token)
+    {
+        var response = await EvaluateAsync(BuildScrollExpression(direction), token, 1000).ConfigureAwait(false);
+        if (!response.Success) return response;
+        return BrowserResult.Ok("scrolled");
+    }
+
     public async Task<BrowserResult> TypeAsync(string text, CancellationToken token)
     {
         var response = await SendCommandAsync("Input.insertText", new Dictionary<string, object?> { ["text"] = text ?? string.Empty }, 700, token)
@@ -631,14 +853,14 @@ public sealed class CdpBrowserBackend : IBrowserBackend
         return BrowserResult.Fail("no screenshot data");
     }
 
-    private async Task<BrowserResult> EvaluateAsync(string expression, CancellationToken token)
+    private async Task<BrowserResult> EvaluateAsync(string expression, CancellationToken token, int timeoutMs = 800)
     {
         var response = await SendCommandAsync("Runtime.evaluate", new Dictionary<string, object?>
         {
             ["expression"] = expression,
             ["returnByValue"] = true,
             ["awaitPromise"] = true,
-        }, 800, token).ConfigureAwait(false);
+        }, timeoutMs, token).ConfigureAwait(false);
         if (!response.Success) return BrowserResult.Fail(response.Error);
         try
         {
@@ -667,11 +889,65 @@ public sealed class CdpBrowserBackend : IBrowserBackend
     {
         var json = JsonSerializer.Serialize(target ?? string.Empty);
         return "(function(){var t=" + json + ";if(!t)return false;var el=null;" +
-               "try{el=document.querySelector(t)}catch(e){}" +
+               "var m=/^@?(\\d+)$/.exec(t);if(m){el=document.querySelector('[data-voxclick-idx=\"'+m[1]+'\"]');}" +
+               "if(!el){try{el=document.querySelector(t)}catch(e){}}" +
                "if(!el){var q=t.toLowerCase();var cand=Array.from(document.querySelectorAll('a,button,[role=button],input[type=submit],input[type=button],label,[aria-label]'));" +
                "for(var i=0;i<cand.length;i++){var c=cand[i];var n=(c.innerText||c.value||c.getAttribute('aria-label')||c.title||'').trim().toLowerCase();if(n===q){el=c;break;}}" +
                "if(!el){for(var i=0;i<cand.length;i++){var c=cand[i];var n=(c.innerText||c.value||c.getAttribute('aria-label')||c.title||'').trim().toLowerCase();if(n&&n.indexOf(q)>=0){el=c;break;}}}}" +
                "if(!el)return false;try{el.scrollIntoView({block:'center'})}catch(e){}el.click();return true;})()";
+    }
+
+    internal static string BuildFillExpression(string? target, string? text)
+    {
+        var targetJson = JsonSerializer.Serialize(target ?? string.Empty);
+        var textJson = JsonSerializer.Serialize(text ?? string.Empty);
+        return "(function(){var t=" + targetJson + ",v=" + textJson + ";var el=null;" +
+               "function find(q){if(!q)return null;var m=/^@?(\\d+)$/.exec(q);if(m){var e=document.querySelector('[data-voxclick-idx=\"'+m[1]+'\"]');if(e)return e;}" +
+               "try{var e=document.querySelector(q);if(e)return e;}catch(e){}" +
+               "var low=q.toLowerCase();var cand=Array.from(document.querySelectorAll('input,textarea,select,[contenteditable=true],[role=textbox],[role=searchbox],[role=combobox]'));" +
+               "function name(c){return (c.getAttribute('aria-label')||c.getAttribute('placeholder')||c.getAttribute('name')||c.id||c.innerText||'').trim().toLowerCase();}" +
+               "for(var i=0;i<cand.length;i++){if(name(cand[i])===low)return cand[i];}" +
+               "for(var i=0;i<cand.length;i++){var n=name(cand[i]);if(n&&n.indexOf(low)>=0)return cand[i];}return null;}" +
+               "el=find(t);if(!el)return 'missing';" +
+               "var type=(el.getAttribute('type')||'').toLowerCase();var ac=(el.getAttribute('autocomplete')||'').toLowerCase();" +
+               "if(type==='password'||ac.indexOf('cc-')===0||ac==='one-time-code')return 'sensitive';" +
+               "try{el.focus();if(el.isContentEditable){el.innerText=v;}else{var proto=el.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:el.tagName==='SELECT'?HTMLSelectElement.prototype:HTMLInputElement.prototype;" +
+               "var setter=Object.getOwnPropertyDescriptor(proto,'value');if(setter&&setter.set)setter.set.call(el,v);else el.value=v;}" +
+               "try{el.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText',data:v}));}catch(e){el.dispatchEvent(new Event('input',{bubbles:true}));}" +
+               "el.dispatchEvent(new Event('change',{bubbles:true}));return 'ok';}catch(e){return 'error';}})()";
+    }
+
+    internal static string BuildScrollExpression(string? direction)
+    {
+        var dir = (direction ?? "down").Trim().ToLowerInvariant();
+        var json = JsonSerializer.Serialize(dir);
+        return "(function(){var d=" + json + ";var h=Math.max(300,Math.round(window.innerHeight*0.85));" +
+               "if(d==='top')window.scrollTo(0,0);else if(d==='bottom')window.scrollTo(0,Math.max(document.body.scrollHeight,document.documentElement.scrollHeight));" +
+               "else if(d==='up')window.scrollBy(0,-h);else if(d==='left')window.scrollBy(-h,0);else if(d==='right')window.scrollBy(h,0);" +
+               "else window.scrollBy(0,h);return true;})()";
+    }
+
+    internal static string BuildSnapshotExpression(int maxElements, int maxChars)
+    {
+        var maxEl = Math.Clamp(maxElements, 1, 120);
+        var maxText = Math.Clamp(maxChars, 200, 12000);
+        var take =
+            "var old=document.querySelectorAll('[data-voxclick-idx]');for(var r=0;r<old.length;r++)old[r].removeAttribute('data-voxclick-idx');" +
+            "function visible(el){var b=el.getBoundingClientRect();var s=window.getComputedStyle(el);return b.width>1&&b.height>1&&s.visibility!=='hidden'&&s.display!=='none'&&b.bottom>=0&&b.top<=window.innerHeight&&b.right>=0&&b.left<=window.innerWidth;}" +
+            "function label(el){var tag=(el.tagName||'').toLowerCase();var type=(el.getAttribute('type')||'').toLowerCase();" +
+            "if(tag==='input'||tag==='textarea'||tag==='select'){if(type==='password')return '[password field]';return (el.getAttribute('aria-label')||el.getAttribute('placeholder')||el.getAttribute('name')||el.id||'').replace(/\\s+/g,' ').trim().slice(0,80);}" +
+            "return (el.getAttribute('aria-label')||el.innerText||el.title||el.getAttribute('name')||'').replace(/\\s+/g,' ').trim().slice(0,90);}" +
+            "var nodes=document.querySelectorAll('a,button,input,select,textarea,[role=button],[role=link],[role=textbox],[role=searchbox],[role=combobox],[role=checkbox],[role=radio],[role=tab],[role=menuitem],[contenteditable=true],[onclick]');" +
+            "var els=[];var idx=0;for(var i=0;i<nodes.length&&els.length<" + maxEl + ";i++){var el=nodes[i];" +
+            "if((el.tagName||'').toLowerCase()==='input'&&(el.getAttribute('type')||'').toLowerCase()==='hidden')continue;" +
+            "if(!visible(el))continue;idx++;el.setAttribute('data-voxclick-idx',String(idx));" +
+            "els.push({i:idx,tag:(el.tagName||'').toLowerCase(),type:(el.getAttribute('type')||'').toLowerCase(),label:label(el),href:el.tagName==='A'?(el.getAttribute('href')||'').slice(0,120):''});}" +
+            "var text=(document.body?document.body.innerText:'').replace(/\\n{3,}/g,'\\n\\n').trim().slice(0," + maxText + ");" +
+            "res(JSON.stringify({title:document.title||'',url:location.href||'',elements:els,text:text}));";
+        return "(function(){return new Promise(function(res){var done=false;function take(){" + take + "}" +
+               "if(document.readyState==='complete'){take();return;}" +
+               "var fired=false;function go(){if(fired)return;fired=true;take();}" +
+               "window.addEventListener('load',go,{once:true});setTimeout(go,900);});})()";
     }
 
     private async Task<bool> IsEndpointAliveAsync(string baseUrl, int timeoutMs, CancellationToken token)

@@ -158,6 +158,15 @@ public sealed class AppHintStore
                 line = cleanTarget.Length > 0 ? $"wait_for {cond} {cleanTarget}" : $"wait_for {cond}";
                 break;
             }
+            case "browser":
+            {
+                var op = cleanOperation.Length > 0 ? cleanOperation : "snapshot";
+                line = cleanTarget.Length > 0 ? $"browser {op} {cleanTarget}" : $"browser {op}";
+                break;
+            }
+            case "integration":
+                line = cleanTarget.Length > 0 ? $"integration {cleanTarget}" : "integration";
+                break;
             default:
                 return string.Empty;
         }

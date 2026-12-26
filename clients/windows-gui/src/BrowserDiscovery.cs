@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Text.RegularExpressions;
 using System.Threading;
 using Microsoft.Win32;
 
@@ -204,6 +205,123 @@ public static class BrowserDiscovery
         {
             StartupLog.Write("browser open", ex);
             return BrowserResult.Fail("could not open browser", BrowserFailureKind.Failed);
+        }
+    }
+
+    private static readonly string[] CdpEngineExecutables =
+    {
+        "chrome.exe", "msedge.exe", "brave.exe", "vivaldi.exe", "opera.exe",
+        "chromium.exe", "thorium.exe", "yandex.exe", "iron.exe",
+    };
+
+    /// <summary>
+    /// True when the executable is a Chromium-family browser that understands
+    /// --remote-debugging-port. Capability check only; no per-product paths.
+    /// </summary>
+    public static bool SupportsCdp(string? executablePath)
+    {
+        if (string.IsNullOrWhiteSpace(executablePath)) return false;
+        try
+        {
+            var name = Path.GetFileName(executablePath.Trim().Trim('"'));
+            return CdpEngineExecutables.Any(n => string.Equals(n, name, StringComparison.OrdinalIgnoreCase));
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static readonly Regex ProcessSuffix = new(
+        @"\(([A-Za-z0-9_.\- ]+)\)\s*$", RegexOptions.Compiled);
+
+    /// <summary>True when a window title ("Page - Browser (msedge)") belongs to a browser process.</summary>
+    public static bool IsBrowserWindow(string? windowTitle)
+    {
+        var title = (windowTitle ?? string.Empty).Trim();
+        if (title.Length == 0) return false;
+        var m = ProcessSuffix.Match(title);
+        if (!m.Success) return false;
+        return IsBrowserProcessName(m.Groups[1].Value);
+    }
+
+    public static bool IsBrowserProcessName(string? processName)
+    {
+        var name = (processName ?? string.Empty).Trim().ToLowerInvariant();
+        if (name.Length == 0) return false;
+        if (!name.EndsWith(".exe", StringComparison.Ordinal)) name += ".exe";
+        if (SupportsCdp(name)) return true;
+        if (name is "firefox.exe" or "iexplore.exe" or "opera.exe") return true;
+        try
+        {
+            return GetRegisteredBrowserExecutables().Any(exe =>
+                string.Equals(Path.GetFileName(exe), name, StringComparison.OrdinalIgnoreCase));
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public static string DebugProfileDirectory()
+    {
+        var env = Environment.GetEnvironmentVariable("VOXCLICK_BROWSER_PROFILE_DIR");
+        if (!string.IsNullOrWhiteSpace(env)) return env.Trim();
+        return Path.Combine(AppPaths.DataDirectory, "browser-profile");
+    }
+
+    /// <summary>
+    /// Launches a CDP-capable browser with a dedicated profile and the given
+    /// loopback debug port. Returns false when no Chromium-family browser is
+    /// resolvable so callers can fall back to the universal GUI path.
+    /// </summary>
+    public static bool TryLaunchForDebugging(int port, CancellationToken token = default)
+    {
+        if (port is < 1 or > 65535) return false;
+        token.ThrowIfCancellationRequested();
+        string? exe = null;
+        try
+        {
+            var target = ResolveTarget();
+            if (target != null && SupportsCdp(target.ExecutablePath) && File.Exists(target.ExecutablePath))
+            {
+                exe = target.ExecutablePath;
+            }
+            if (exe == null)
+            {
+                exe = GetRegisteredBrowserExecutables()
+                    .FirstOrDefault(e => SupportsCdp(e) && File.Exists(e));
+            }
+        }
+        catch
+        {
+            return false;
+        }
+        if (string.IsNullOrWhiteSpace(exe) || !File.Exists(exe)) return false;
+
+        try
+        {
+            var profile = DebugProfileDirectory();
+            Directory.CreateDirectory(profile);
+            var psi = new ProcessStartInfo(exe)
+            {
+                UseShellExecute = false,
+            };
+            var dir = Path.GetDirectoryName(exe);
+            if (!string.IsNullOrWhiteSpace(dir)) psi.WorkingDirectory = dir;
+            psi.ArgumentList.Add($"--remote-debugging-port={port}");
+            psi.ArgumentList.Add($"--user-data-dir={profile}");
+            psi.ArgumentList.Add("--no-first-run");
+            psi.ArgumentList.Add("--no-default-browser-check");
+            Process.Start(psi);
+            RememberOpenedExecutable(exe);
+            StartupLog.Note("browser", $"launched for DOM debugging port={port} browser={Path.GetFileName(exe)}");
+            return true;
+        }
+        catch (Exception ex)
+        {
+            try { StartupLog.Note("browser", $"debug launch failed: {ex.GetType().Name}"); } catch { }
+            return false;
         }
     }
 

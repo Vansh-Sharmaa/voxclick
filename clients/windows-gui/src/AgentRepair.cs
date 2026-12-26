@@ -88,6 +88,38 @@ public static class AgentRepairPolicy
             "repeat the same action unchanged.");
     }
 
+    public static AgentRepairDecision BrowserFallback(
+        string? operation,
+        string? detail,
+        int repairsUsed,
+        int maxRepairs = MaxRepairs)
+    {
+        if (repairsUsed >= maxRepairs) return AgentRepairDecision.None;
+        var op = string.IsNullOrWhiteSpace(operation) ? "browser" : operation.Trim().ToLowerInvariant();
+        var why = string.IsNullOrWhiteSpace(detail) ? "DOM path unavailable" : detail.Trim();
+        if (why.Length > 120) why = why[..120] + "…";
+        return new AgentRepairDecision(
+            true,
+            $"The browser DOM {op} action failed ({why}). Fall back to normal GUI actions (click, type, scroll, " +
+            "key) on the visible browser window, or use browser operation='snapshot' again after the page changes.");
+    }
+
+    public static AgentRepairDecision IntegrationFallback(
+        string? tool,
+        string? detail,
+        int repairsUsed,
+        int maxRepairs = MaxRepairs)
+    {
+        if (repairsUsed >= maxRepairs) return AgentRepairDecision.None;
+        var name = string.IsNullOrWhiteSpace(tool) ? "integration" : tool.Trim();
+        var why = string.IsNullOrWhiteSpace(detail) ? "tool failed" : detail.Trim();
+        if (why.Length > 120) why = why[..120] + "…";
+        return new AgentRepairDecision(
+            true,
+            $"The integration tool '{name}' failed ({why}). Do not repeat the same call; fix the arguments, " +
+            "choose another configured tool, or fall back to GUI actions on the visible app/browser.");
+    }
+
     public static bool IsFailureOutput(string? actionLine, string? output)
     {
         if (!string.IsNullOrEmpty(actionLine) &&

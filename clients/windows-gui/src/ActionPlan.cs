@@ -14,6 +14,8 @@ public sealed class PlanStep
     public string Key { get; init; } = "";
     public string Direction { get; init; } = "";
     public string Command { get; init; } = "";
+    public string Operation { get; init; } = "";
+    public string Arguments { get; init; } = "";
     public int? Element { get; init; }
     public int? X { get; init; }
     public int? Y { get; init; }
@@ -35,7 +37,9 @@ public sealed class PlanStep
             var key = Normalize(Key);
             var direction = Normalize(Direction);
             var command = Normalize(Command);
-            return $"{action}|{target}|{text}|{key}|{direction}|{command}|{Element}|{X}|{Y}|{Destination}";
+            var operation = Normalize(Operation);
+            var arguments = Normalize(Arguments);
+            return $"{action}|{target}|{text}|{key}|{direction}|{command}|{operation}|{arguments}|{Element}|{X}|{Y}|{Destination}";
         }
     }
 
