@@ -2158,9 +2158,12 @@ public sealed class AppState : INotifyPropertyChanged
                     // walk for the common case.
                     if (step == 0)
                     {
+                        var specPresent = false;
+                        var specHit = false;
                         lock (_speculativeContextLock)
                         {
                             var spec = _speculativeContext;
+                            specPresent = spec != null;
                             if (spec != null &&
                                 SpeculativeContextPolicy.IsFresh(
                                     tickNow,
@@ -2170,6 +2173,7 @@ public sealed class AppState : INotifyPropertyChanged
                                     activeWindow,
                                     fpNow))
                             {
+                                specHit = true;
                                 cachedPerception = spec.Value.Elements;
                                 cachedWindow = spec.Value.Window;
                                 cachedFp = spec.Value.Fp;
@@ -2186,6 +2190,7 @@ public sealed class AppState : INotifyPropertyChanged
                                 _speculativeContext = null;
                             }
                         }
+                        trace.Mark(specHit ? "spec-hit" : specPresent ? "spec-miss" : "spec-none");
                     }
 
                     // Repair/uncertainty escalates to the full 1280x720 frame;
@@ -2223,6 +2228,7 @@ public sealed class AppState : INotifyPropertyChanged
                     if (reuseCapture)
                     {
                         shot = captured;
+                        if (step == 0) trace.Mark("frame-reuse");
                     }
                     else
                     {
@@ -2258,7 +2264,7 @@ public sealed class AppState : INotifyPropertyChanged
                         cachedFp = fpNow;
                         cachedAtTick = Environment.TickCount64;
                     }
-                    if (step == 0) trace.Mark("uia");
+                    if (step == 0) trace.Mark(reusable ? "uia-reuse" : "uia");
                     lastWindow = activeWindow;
                     lastVisible = SummarizeVisibleElements(elements);
                     agentState.SetVisible(lastWindow, lastVisible);
@@ -2273,6 +2279,7 @@ public sealed class AppState : INotifyPropertyChanged
                             {
                                 domContext = domSnap.Value;
                                 domContextFresh = true;
+                                if (step == 0) trace.Mark("dom");
                             }
                         }
                         catch (OperationCanceledException) { throw; }

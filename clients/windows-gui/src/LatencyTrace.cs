@@ -1,10 +1,14 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Linq;
 using System.Text;
 using System.Threading;
 
 namespace VoxClick.Windows;
+
+/// <summary>One stage mark on a latency trace, in milliseconds since the previous mark.</summary>
+public readonly record struct LatencyStage(string Stage, double Ms);
 
 /// <summary>
 /// Lightweight per-request latency trace. <see cref="Mark"/> records the time
@@ -84,6 +88,32 @@ public sealed class LatencyTrace
     }
 
     public double TotalMs => _clock.Elapsed.TotalMilliseconds;
+
+    /// <summary>Snapshot of stage marks in order, for benchmarks and tests.</summary>
+    public IReadOnlyList<LatencyStage> Stages
+    {
+        get
+        {
+            lock (_marks)
+            {
+                return _marks.Select(m => new LatencyStage(m.Stage, m.Ms)).ToArray();
+            }
+        }
+    }
+
+    /// <summary>Sum of stage durations recorded so far.</summary>
+    public double MarkedMs
+    {
+        get
+        {
+            lock (_marks)
+            {
+                double total = 0;
+                foreach (var mark in _marks) total += mark.Ms;
+                return total;
+            }
+        }
+    }
 
     /// <summary>Time from this trace's start to the first plan step, if seen.</summary>
     public double? FirstActionMs

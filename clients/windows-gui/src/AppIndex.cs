@@ -97,6 +97,11 @@ internal static class AppIndex
         var raw = (query ?? string.Empty).Trim().Trim('"', '\'').Trim();
         if (raw.Length == 0) return false;
 
+        if (KnownFolders.TryResolve(raw, out var knownTarget, out var knownName))
+        {
+            return OpenShell(knownTarget, knownName, out launchedName);
+        }
+
         // URLs and existing files/folders open directly.
         if (raw.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
             raw.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
@@ -166,6 +171,11 @@ internal static class AppIndex
         focusedExisting = false;
         var raw = (query ?? string.Empty).Trim().Trim('"', '\'').Trim();
         if (raw.Length == 0) return false;
+
+        if (KnownFolders.TryResolve(raw, out var knownTarget, out var knownName))
+        {
+            return OpenShell(knownTarget, knownName, out displayName);
+        }
 
         if (raw.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
             raw.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
@@ -547,6 +557,11 @@ internal static class AppIndex
         matchedName = string.Empty;
         var raw = (query ?? string.Empty).Trim().Trim('"', '\'').Trim();
         if (raw.Length == 0) return false;
+        if (KnownFolders.TryResolve(raw, out _, out var knownName))
+        {
+            matchedName = knownName;
+            return true;
+        }
         if (raw.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
             raw.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
         {
