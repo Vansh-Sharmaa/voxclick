@@ -48,6 +48,15 @@ internal static class WindowFocus
     public static bool HasMatch(string label, out string matchedTitle) =>
         FindBest(label, excludeOwnProcess: true, out matchedTitle) != IntPtr.Zero;
 
+    /// <summary>Resolves a label to a live top-level window handle without focusing it.</summary>
+    public static bool TryFind(string label, out IntPtr hwnd, out string matchedTitle, bool excludeOwnProcess = true)
+    {
+        hwnd = FindBest(label ?? string.Empty, excludeOwnProcess, out matchedTitle);
+        return hwnd != IntPtr.Zero;
+    }
+
+    public static IntPtr ForegroundWindow => GetForegroundWindow();
+
     /// <summary>One open top-level window, for the app catalog.</summary>
     public sealed record OpenWindow(IntPtr Hwnd, string Title, string Process, bool Minimized);
 

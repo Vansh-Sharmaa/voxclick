@@ -68,11 +68,32 @@ internal static class ModelClient
     {
         var url = ModelEndpoints.NormalizeBaseUrl(endpoint.BaseUrl) + "/chat/completions";
         var bearer = string.IsNullOrWhiteSpace(endpoint.ApiKey) ? null : endpoint.ApiKey.Trim();
-        var raw = await PostJsonAsync(url, BuildTestChatPayload(endpoint.Model, useMaxCompletionTokens: false), bearer, token).ConfigureAwait(false);
+        var suppressReasoning = ModelEndpoints.SupportsReasoningEffort(endpoint) &&
+            !ModelHealth.IsReasoningEffortUnsupported(endpoint);
+        var raw = await PostJsonAsync(url,
+            BuildTestChatPayload(endpoint.Model, useMaxCompletionTokens: false, suppressReasoning),
+            bearer, token).ConfigureAwait(false);
         if (raw.StatusCode == 400 && raw.Detail.Contains("max_tokens", StringComparison.OrdinalIgnoreCase))
         {
             // Newer OpenAI reasoning models reject max_tokens in favour of max_completion_tokens.
-            raw = await PostJsonAsync(url, BuildTestChatPayload(endpoint.Model, useMaxCompletionTokens: true), bearer, token).ConfigureAwait(false);
+            raw = await PostJsonAsync(url,
+                BuildTestChatPayload(endpoint.Model, useMaxCompletionTokens: true, suppressReasoning),
+                bearer, token).ConfigureAwait(false);
+        }
+        if (raw.StatusCode == 400 && suppressReasoning &&
+            (raw.Detail.Contains("reasoning_effort", StringComparison.OrdinalIgnoreCase) ||
+             raw.Detail.Contains("reasoning effort", StringComparison.OrdinalIgnoreCase)))
+        {
+            ModelHealth.MarkReasoningEffortUnsupported(endpoint);
+            raw = await PostJsonAsync(url,
+                BuildTestChatPayload(endpoint.Model, useMaxCompletionTokens: false, suppressReasoning: false),
+                bearer, token).ConfigureAwait(false);
+            if (raw.StatusCode == 400 && raw.Detail.Contains("max_tokens", StringComparison.OrdinalIgnoreCase))
+            {
+                raw = await PostJsonAsync(url,
+                    BuildTestChatPayload(endpoint.Model, useMaxCompletionTokens: true, suppressReasoning: false),
+                    bearer, token).ConfigureAwait(false);
+            }
         }
         if (raw.TimedOut || raw.StatusCode == 0 || raw.StatusCode < 200 || raw.StatusCode >= 300)
         {
@@ -194,7 +215,7 @@ internal static class ModelClient
         }
     }
 
-    private static string BuildTestChatPayload(string model, bool useMaxCompletionTokens)
+    private static string BuildTestChatPayload(string model, bool useMaxCompletionTokens, bool suppressReasoning = false)
     {
         var payload = new JsonObject
         {
@@ -207,6 +228,7 @@ internal static class ModelClient
             ["temperature"] = 0,
         };
         payload[useMaxCompletionTokens ? "max_completion_tokens" : "max_tokens"] = 16;
+        if (suppressReasoning) payload["reasoning_effort"] = "none";
         return payload.ToJsonString();
     }
 
@@ -1067,7 +1089,8 @@ internal static class ModelClient
     private static async Task<string> CallOpenAICompatibleAsync(
         ModelEndpoint endpoint, string geminiPayloadJson, Action<string>? onText, CancellationToken token)
     {
-        var chatPayload = ModelEndpoints.ToOpenAIChatPayload(endpoint, geminiPayloadJson);
+        var suppressReasoning = !ModelHealth.IsReasoningEffortUnsupported(endpoint);
+        var chatPayload = ModelEndpoints.ToOpenAIChatPayload(endpoint, geminiPayloadJson, suppressReasoning);
         try
         {
             return await StreamChatAsync(endpoint, chatPayload, stream: true, onText, token).ConfigureAwait(false);
@@ -1077,6 +1100,10 @@ internal static class ModelClient
             // Only schema/stream incompatibilities (400) get one plain retry;
             // 429/quota/auth/server/timeout failures fail fast so the caller
             // can move to a fallback without duplicating the request.
+            if (ModelFailoverPolicy.IsReasoningEffortRejection(ex))
+            {
+                ModelHealth.MarkReasoningEffortUnsupported(endpoint);
+            }
             var retryPayload = ModelFailoverPolicy.BuildPlainRetryPayload(chatPayload, $"{ex.Detail} {ex.Message}");
             var plain = await StreamChatAsync(endpoint, retryPayload, stream: false, onText, token).ConfigureAwait(false);
             return ModelEndpoints.StripCodeFence(plain);
@@ -1165,12 +1192,17 @@ internal static class ModelClient
                 LatencyTrace.MarkCurrentOnce("first-byte");
                 var parsed = ParseChatCompletion(body, endpoint);
                 if (parsed.Reasoning.Length > 0) LatencyTrace.MarkCurrentOnce("first-reasoning");
-                if (parsed.Content.Length > 0)
+                var completion = parsed.Content;
+                if (string.IsNullOrWhiteSpace(completion))
+                {
+                    completion = ModelEndpoints.SalvageStandaloneJson(parsed.Reasoning);
+                }
+                if (completion.Length > 0)
                 {
                     LatencyTrace.MarkCurrentOnce("first-content");
-                    onText?.Invoke(parsed.Content);
+                    onText?.Invoke(completion);
                 }
-                return parsed.Content;
+                return completion;
             }
 
             Stream streamBody;
@@ -1191,6 +1223,7 @@ internal static class ModelClient
             using (var reader = new StreamReader(streamBody, Encoding.UTF8))
             {
                 var full = new StringBuilder();
+                var reasoningFull = new StringBuilder();
                 while (true)
                 {
                     token.ThrowIfCancellationRequested();
@@ -1213,11 +1246,25 @@ internal static class ModelClient
                     var data = line.Substring(5).Trim();
                     if (data.Length == 0 || data == "[DONE]") continue;
                     var parsed = ParseChatDelta(data, endpoint);
-                    if (parsed.Reasoning.Length > 0) LatencyTrace.MarkCurrentOnce("first-reasoning");
+                    if (parsed.Reasoning.Length > 0)
+                    {
+                        reasoningFull.Append(parsed.Reasoning);
+                        LatencyTrace.MarkCurrentOnce("first-reasoning");
+                    }
                     if (parsed.Content.Length == 0) continue;
                     full.Append(parsed.Content);
                     LatencyTrace.MarkCurrentOnce("first-content");
                     onText?.Invoke(ModelEndpoints.StripCodeFence(full.ToString()));
+                }
+                if (full.Length == 0 && reasoningFull.Length > 0)
+                {
+                    var salvaged = ModelEndpoints.SalvageStandaloneJson(reasoningFull.ToString());
+                    if (salvaged.Length > 0)
+                    {
+                        LatencyTrace.MarkCurrentOnce("first-content");
+                        onText?.Invoke(salvaged);
+                        return salvaged;
+                    }
                 }
                 return ModelEndpoints.StripCodeFence(full.ToString());
             }

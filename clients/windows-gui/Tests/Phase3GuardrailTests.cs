@@ -402,6 +402,7 @@ public class NativeInputTests
     {
         NativeInput.SetCursorPosOverride = null;
         NativeInput.SendInputOverride = null;
+        NativeInput.MouseFlagsObserver = null;
     }
 
     [Fact]
@@ -511,6 +512,174 @@ public class NativeInputTests
             NativeInput.SendKey("enter").Should().BeFalse();
             NativeInput.SendKey("definitely-not-a-key").Should().BeFalse();
             NativeInput.SendText("").Should().BeTrue();
+        }
+        finally { ResetSeams(); }
+    }
+
+    [Fact]
+    public void RightAndMiddleClick_SendTheirOwnButtonFlags()
+    {
+        var flags = new List<uint>();
+        try
+        {
+            NativeInput.SetCursorPosOverride = (_, _) => true;
+            NativeInput.SendInputOverride = (count, _) => count;
+            NativeInput.MouseFlagsObserver = flags.Add;
+
+            NativeInput.RightClick(10, 20).Should().BeTrue();
+            flags.Should().Equal(0x0008u, 0x0010u);
+            flags.Clear();
+
+            NativeInput.MiddleClick(10, 20).Should().BeTrue();
+            flags.Should().Equal(0x0020u, 0x0040u);
+        }
+        finally { ResetSeams(); }
+    }
+
+    [Fact]
+    public void DoubleClick_SendsTwoPressReleasePairsWithPause()
+    {
+        var flags = new List<uint>();
+        var sendCounts = new List<int>();
+        try
+        {
+            NativeInput.SetCursorPosOverride = (_, _) => true;
+            NativeInput.SendInputOverride = (count, _) =>
+            {
+                sendCounts.Add(count);
+                return count;
+            };
+            NativeInput.MouseFlagsObserver = flags.Add;
+
+            NativeInput.DoubleClick(7, 8, intervalMs: 0).Should().BeTrue();
+            flags.Should().Equal(0x0002u, 0x0004u, 0x0002u, 0x0004u);
+            sendCounts.Should().Equal(2, 2);
+        }
+        finally { ResetSeams(); }
+    }
+
+    [Fact]
+    public void Hover_MovesPointerWithoutSendingButtonEvents()
+    {
+        (int X, int Y) cursor = (0, 0);
+        var events = 0;
+        try
+        {
+            NativeInput.SetCursorPosOverride = (x, y) =>
+            {
+                cursor = (x, y);
+                return true;
+            };
+            NativeInput.SendInputOverride = (count, _) =>
+            {
+                events += count;
+                return count;
+            };
+
+            NativeInput.Hover(321, 654, settleMs: 0).Should().BeTrue();
+            cursor.Should().Be((321, 654));
+            events.Should().Be(0);
+        }
+        finally { ResetSeams(); }
+    }
+
+    [Fact]
+    public void MoveTo_MovesPointerAndFailsWithCursorSeam()
+    {
+        (int X, int Y) cursor = (0, 0);
+        try
+        {
+            NativeInput.SetCursorPosOverride = (x, y) =>
+            {
+                cursor = (x, y);
+                return true;
+            };
+            NativeInput.MoveTo(55, 66).Should().BeTrue();
+            cursor.Should().Be((55, 66));
+
+            NativeInput.SetCursorPosOverride = (_, _) => false;
+            NativeInput.MoveTo(1, 1).Should().BeFalse();
+        }
+        finally { ResetSeams(); }
+    }
+
+    [Fact]
+    public void Drag_InterpolatesMovesWhileButtonHeldAndReleasesAtEnd()
+    {
+        var flags = new List<uint>();
+        var cursor = (X: 0, Y: 0);
+        var sendCalls = 0;
+        try
+        {
+            NativeInput.SetCursorPosOverride = (x, y) =>
+            {
+                cursor = (x, y);
+                return true;
+            };
+            NativeInput.SendInputOverride = (count, _) =>
+            {
+                sendCalls++;
+                return count;
+            };
+            NativeInput.MouseFlagsObserver = flags.Add;
+
+            NativeInput.Drag(0, 0, 0, 30, durationMs: 0).Should().BeTrue();
+            cursor.Should().Be((0, 30));
+            // 30px / 10px per step = 3 interpolated points: down, 3 moves, up.
+            flags.Should().Equal(0x0002u, 0x0001u, 0x0001u, 0x0001u, 0x0004u);
+            sendCalls.Should().Be(5);
+        }
+        finally { ResetSeams(); }
+    }
+
+    [Fact]
+    public void Stroke_ReleasesButtonWhenAMoveSendFailsMidway()
+    {
+        var flags = new List<uint>();
+        var calls = 0;
+        try
+        {
+            NativeInput.SetCursorPosOverride = (_, _) => true;
+            NativeInput.SendInputOverride = (count, _) =>
+            {
+                calls++;
+                // Accept the button-down, reject the first move, accept the release.
+                return calls == 2 ? 0 : count;
+            };
+            NativeInput.MouseFlagsObserver = flags.Add;
+
+            NativeInput.Stroke(new[] { (0, 0), (0, 40) }, durationMs: 0).Should().BeFalse();
+            flags.Last().Should().Be(0x0004u);
+            flags.Count(f => f == 0x0004u).Should().Be(1);
+        }
+        finally { ResetSeams(); }
+    }
+
+    [Fact]
+    public void Stroke_RejectsEmptyOrMissingPoints()
+    {
+        try
+        {
+            NativeInput.Stroke(Array.Empty<(int, int)>()).Should().BeFalse();
+        }
+        finally { ResetSeams(); }
+    }
+
+    [Fact]
+    public void HorizontalScroll_UsesHorizontalWheelFlag()
+    {
+        var flags = new List<uint>();
+        try
+        {
+            NativeInput.SendInputOverride = (count, _) => count;
+            NativeInput.MouseFlagsObserver = flags.Add;
+
+            NativeInput.Scroll(120, horizontal: true).Should().BeTrue();
+            flags.Should().Equal(0x1000u);
+            flags.Clear();
+
+            NativeInput.Scroll(-120).Should().BeTrue();
+            flags.Should().Equal(0x0800u);
         }
         finally { ResetSeams(); }
     }

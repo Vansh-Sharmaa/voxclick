@@ -8,6 +8,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Win32;
 
 namespace VoxClick.Windows;
 
@@ -25,6 +26,7 @@ internal static class AppIndex
         public string Normalized { get; set; } = "";
         public string LaunchTarget { get; init; } = "";
         public bool IsAppId { get; init; }
+        public bool IsExecutable { get; init; }
 
         // Resolved lazily (or in the background warm task) from a .lnk.
         public bool ResolveTried;
@@ -60,6 +62,7 @@ internal static class AppIndex
         // Start Menu shortcuts are quick to enumerate; run them right away so
         // the first "open ..." already has most apps available.
         try { ScanShortcuts(); } catch { }
+        try { ScanAppPaths(); } catch { }
         StartWatchers();
 
         _warmTask = Task.Run(() =>
@@ -132,7 +135,8 @@ internal static class AppIndex
                 launchedName = raw;
                 return true;
             }
-            return false;
+            best = DiscoverExecutableEntry(cleaned, normalizedQuery, out bestScore);
+            if (best == null || bestScore <= 0) return false;
         }
 
         try
@@ -195,7 +199,8 @@ internal static class AppIndex
                 displayName = raw;
                 return true;
             }
-            return false;
+            best = DiscoverExecutableEntry(cleaned, normalizedQuery, out bestScore);
+            if (best == null || bestScore <= 0) return false;
         }
 
         try
@@ -374,6 +379,26 @@ internal static class AppIndex
             return TryActivateUwp(entry.LaunchTarget);
         }
 
+        if (entry.IsExecutable && File.Exists(entry.TargetExe))
+        {
+            try
+            {
+                var workDir = Directory.Exists(entry.WorkingDirectory)
+                    ? entry.WorkingDirectory
+                    : Path.GetDirectoryName(entry.TargetExe) ?? "";
+                Process.Start(new ProcessStartInfo(entry.TargetExe)
+                {
+                    UseShellExecute = true,
+                    WorkingDirectory = workDir,
+                });
+                return true;
+            }
+            catch
+            {
+                // Fall through to shell launch by path.
+            }
+        }
+
         bool resolved;
         lock (entry)
         {
@@ -546,6 +571,7 @@ internal static class AppIndex
         // Get-StartApps, which is spawned in the background with single-flight
         // throttling so a miss never stalls the first open.
         try { ScanShortcuts(); } catch { }
+        try { ScanAppPaths(); } catch { }
         var now = Environment.TickCount64;
         var last = Interlocked.Read(ref _lastStartAppsTick);
         if (now - last <= 15000) return;
@@ -619,6 +645,152 @@ internal static class AppIndex
                 Interlocked.Exchange(ref _refreshScheduled, 0);
             }
         });
+    }
+
+    private static AppEntry? DiscoverExecutableEntry(string cleaned, string normalizedQuery, out int score)
+    {
+        score = 0;
+        try { ScanAppPaths(); } catch { }
+        try { RegisterPathExecutable(cleaned); } catch { }
+        return FindBest(normalizedQuery, out score);
+    }
+
+    /// <summary>
+    /// Scans the standard App Paths registry keys so apps that register an
+    /// executable (browsers, Office, installers) are launchable even without a
+    /// Start Menu shortcut.
+    /// </summary>
+    private static void ScanAppPaths()
+    {
+        foreach (var hive in new[] { RegistryHive.CurrentUser, RegistryHive.LocalMachine })
+        {
+            foreach (var view in new[] { RegistryView.Registry64, RegistryView.Registry32 })
+            {
+                try
+                {
+                    using var baseKey = RegistryKey.OpenBaseKey(hive, view);
+                    using var paths = baseKey.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths");
+                    if (paths == null) continue;
+
+                    foreach (var subName in paths.GetSubKeyNames())
+                    {
+                        try
+                        {
+                            using var sub = paths.OpenSubKey(subName);
+                            if (sub == null) continue;
+                            var raw = (sub.GetValue(string.Empty) as string ?? sub.GetValue(null) as string) ?? "";
+                            var exe = CleanExecutablePath(raw);
+                            if (exe.Length == 0 || !File.Exists(exe)) continue;
+
+                            var friendly = (sub.GetValue("FriendlyAppName") as string ?? "").Trim();
+                            var exeName = Path.GetFileNameWithoutExtension(subName);
+                            var display = friendly.Length > 0 ? friendly : exeName;
+                            if (display.Length == 0) continue;
+
+                            AddExecutableEntry(display, exe, sub.GetValue("Path") as string);
+                            if (exeName.Length > 0 &&
+                                !string.Equals(exeName, display, StringComparison.OrdinalIgnoreCase))
+                            {
+                                AddExecutableEntry(exeName, exe, sub.GetValue("Path") as string);
+                            }
+                        }
+                        catch { }
+                    }
+                }
+                catch { }
+            }
+        }
+    }
+
+    private static void AddExecutableEntry(string name, string exePath, string? registeredWorkDir)
+    {
+        var workDir = !string.IsNullOrWhiteSpace(registeredWorkDir) && Directory.Exists(registeredWorkDir)
+            ? registeredWorkDir!
+            : Path.GetDirectoryName(exePath) ?? "";
+        AddEntry(new AppEntry
+        {
+            Name = name.Trim(),
+            LaunchTarget = exePath,
+            IsExecutable = true,
+            TargetExe = exePath,
+            WorkingDirectory = workDir,
+            ResolveTried = true,
+        });
+    }
+
+    private static void RegisterPathExecutable(string query)
+    {
+        var dirs = (Environment.GetEnvironmentVariable("PATH") ?? string.Empty)
+            .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries)
+            .Select(d => d.Trim().Trim('"'))
+            .Where(d => d.Length > 0 && Directory.Exists(d))
+            .Distinct(StringComparer.OrdinalIgnoreCase);
+        if (!ResolveExecutableInDirs(dirs, query, out var exePath, out var displayName)) return;
+        AddExecutableEntry(displayName, exePath, null);
+    }
+
+    /// <summary>Pure helper: strips quotes/arguments from an App Paths value.</summary>
+    internal static string CleanExecutablePath(string? value)
+    {
+        var text = (value ?? string.Empty).Trim();
+        if (text.Length == 0) return string.Empty;
+        if (text[0] == '"')
+        {
+            var end = text.IndexOf('"', 1);
+            return end > 1 ? text.Substring(1, end - 1).Trim() : text.Trim('"').Trim();
+        }
+        var exeIndex = text.IndexOf(".exe", StringComparison.OrdinalIgnoreCase);
+        return exeIndex > 0 ? text.Substring(0, exeIndex + 4).Trim() : text;
+    }
+
+    /// <summary>
+    /// Finds an executable on PATH: exact basename match first, then a strong
+    /// name match. Testable against any directory list.
+    /// </summary>
+    internal static bool ResolveExecutableInDirs(
+        IEnumerable<string> dirs,
+        string query,
+        out string exePath,
+        out string displayName)
+    {
+        exePath = string.Empty;
+        displayName = string.Empty;
+        var raw = (query ?? string.Empty).Trim().Trim('"', '\'').Trim();
+        var normalized = Normalize(raw);
+        if (normalized.Length == 0) return false;
+
+        var bestScore = 0;
+        foreach (var dir in dirs)
+        {
+            IEnumerable<string> files;
+            try { files = Directory.EnumerateFiles(dir, "*.exe"); }
+            catch { continue; }
+
+            try
+            {
+                foreach (var file in files)
+                {
+                    var baseName = Path.GetFileNameWithoutExtension(file);
+                    var candidate = Normalize(baseName);
+                    if (candidate.Length == 0) continue;
+                    if (candidate == normalized || candidate == normalized + " exe")
+                    {
+                        exePath = file;
+                        displayName = baseName;
+                        return true;
+                    }
+                    var score = MatchScoreNormalized(candidate, normalized);
+                    if (score >= 60 && score > bestScore)
+                    {
+                        bestScore = score;
+                        exePath = file;
+                        displayName = baseName;
+                    }
+                }
+            }
+            catch { }
+        }
+        return bestScore >= 60 && exePath.Length > 0;
     }
 
     private static void ScanShortcuts()

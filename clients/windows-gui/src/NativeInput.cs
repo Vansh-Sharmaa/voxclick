@@ -4,6 +4,13 @@ using System.Runtime.InteropServices;
 
 namespace VoxClick.Windows;
 
+internal enum MouseButton
+{
+    Left,
+    Right,
+    Middle,
+}
+
 /// <summary>
 /// Direct Win32 SendInput for typing, key presses and scrolling. Replaces the
 /// PowerShell / SendKeys / clipboard round trips (~400 ms per action) with
@@ -19,9 +26,15 @@ internal static class NativeInput
     private const uint KeyEventFUnicode = 0x0004;
     private const uint KeyEventFScanCode = 0x0008;
 
+    private const uint MouseEventFMove = 0x0001;
     private const uint MouseEventFLeftDown = 0x0002;
     private const uint MouseEventFLeftUp = 0x0004;
+    private const uint MouseEventFRightDown = 0x0008;
+    private const uint MouseEventFRightUp = 0x0010;
+    private const uint MouseEventFMiddleDown = 0x0020;
+    private const uint MouseEventFMiddleUp = 0x0040;
     private const uint MouseEventFWheel = 0x0800;
+    private const uint MouseEventFHWheel = 0x1000;
 
     private const ushort VkShift = 0x10;
     private const ushort VkControl = 0x11;
@@ -75,23 +88,140 @@ internal static class NativeInput
     /// <summary>Test seams: replace the Win32 calls so failure/partial-send paths can be verified.</summary>
     internal static Func<int, int, bool>? SetCursorPosOverride;
     internal static Func<int, int, int>? SendInputOverride;
+    internal static Action<uint>? MouseFlagsObserver;
 
     /// <summary>Clicks at physical screen coordinates with the left mouse button.</summary>
-    public static bool Click(int x, int y)
+    public static bool Click(int x, int y) => Click(x, y, MouseButton.Left);
+
+    public static bool Click(int x, int y, MouseButton button)
     {
         if (!MoveCursor(x, y)) return false;
         var inputs = new[]
         {
-            MouseInput(MouseEventFLeftDown, 0),
-            MouseInput(MouseEventFLeftUp, 0),
+            MouseInput(ButtonDownFlag(button), 0),
+            MouseInput(ButtonUpFlag(button), 0),
         };
         return SendAll(inputs);
     }
 
-    /// <summary>Positive delta scrolls up, negative scrolls down (120 = one notch).</summary>
-    public static bool Scroll(int delta)
+    public static bool RightClick(int x, int y) => Click(x, y, MouseButton.Right);
+
+    public static bool MiddleClick(int x, int y) => Click(x, y, MouseButton.Middle);
+
+    /// <summary>Moves the pointer to a point without clicking (for hover menus and tooltips).</summary>
+    public static bool MoveTo(int x, int y) => MoveCursor(x, y);
+
+    public static bool Hover(int x, int y, int settleMs = 80)
     {
-        return SendAll(new[] { MouseInput(MouseEventFWheel, unchecked((uint)delta)) });
+        if (!MoveCursor(x, y)) return false;
+        if (settleMs > 0) System.Threading.Thread.Sleep(settleMs);
+        return true;
+    }
+
+    /// <summary>Two clicks at the same point; both press/release pairs are sent in one batch.</summary>
+    public static bool DoubleClick(int x, int y, int intervalMs = 40)
+    {
+        if (!MoveCursor(x, y)) return false;
+        var first = SendAll(new[]
+        {
+            MouseInput(MouseEventFLeftDown, 0),
+            MouseInput(MouseEventFLeftUp, 0),
+        });
+        if (!first) return false;
+        if (intervalMs > 0) System.Threading.Thread.Sleep(intervalMs);
+        return SendAll(new[]
+        {
+            MouseInput(MouseEventFLeftDown, 0),
+            MouseInput(MouseEventFLeftUp, 0),
+        });
+    }
+
+    /// <summary>Drags with the left button held, interpolating pointer moves so apps that track strokes receive them.</summary>
+    public static bool Drag(int fromX, int fromY, int toX, int toY, int durationMs = 280) =>
+        Stroke(new[] { (fromX, fromY), (toX, toY) }, durationMs);
+
+    /// <summary>
+    /// Draws a freehand/polyline stroke with the left button held. The button
+    /// is always released, even when a pointer move or send fails partway.
+    /// </summary>
+    public static bool Stroke(IReadOnlyList<(int X, int Y)> points, int durationMs = 300)
+    {
+        if (points == null || points.Count == 0) return false;
+        if (!MoveCursor(points[0].X, points[0].Y)) return false;
+
+        var path = BuildStrokePath(points);
+        var perStepDelay = path.Count > 1 ? Math.Max(0, durationMs) / (path.Count - 1) : 0;
+
+        if (!SendAll(new[] { MouseInput(MouseEventFLeftDown, 0) }))
+        {
+            SendAll(new[] { MouseInput(MouseEventFLeftUp, 0) });
+            return false;
+        }
+
+        var moved = true;
+        try
+        {
+            for (var i = 0; i < path.Count; i++)
+            {
+                if (!MoveCursor(path[i].X, path[i].Y))
+                {
+                    moved = false;
+                    break;
+                }
+                if (!SendAll(new[] { MouseInput(MouseEventFMove, 0) }))
+                {
+                    moved = false;
+                    break;
+                }
+                if (perStepDelay >= 3) System.Threading.Thread.Sleep(perStepDelay);
+                else if (perStepDelay > 0) System.Threading.Thread.Yield();
+            }
+        }
+        finally
+        {
+            moved &= SendAll(new[] { MouseInput(MouseEventFLeftUp, 0) });
+        }
+        return moved;
+    }
+
+    private static uint ButtonDownFlag(MouseButton button) => button switch
+    {
+        MouseButton.Right => MouseEventFRightDown,
+        MouseButton.Middle => MouseEventFMiddleDown,
+        _ => MouseEventFLeftDown,
+    };
+
+    private static uint ButtonUpFlag(MouseButton button) => button switch
+    {
+        MouseButton.Right => MouseEventFRightUp,
+        MouseButton.Middle => MouseEventFMiddleUp,
+        _ => MouseEventFLeftUp,
+    };
+
+    private static List<(int X, int Y)> BuildStrokePath(IReadOnlyList<(int X, int Y)> points)
+    {
+        var path = new List<(int X, int Y)>();
+        for (var i = 1; i < points.Count; i++)
+        {
+            var (x0, y0) = points[i - 1];
+            var (x1, y1) = points[i];
+            var dx = x1 - x0;
+            var dy = y1 - y0;
+            var distance = Math.Sqrt(dx * (double)dx + dy * (double)dy);
+            var steps = Math.Clamp((int)Math.Ceiling(distance / 10.0), 2, 120);
+            for (var s = 1; s <= steps; s++)
+            {
+                var t = s / (double)steps;
+                path.Add(((int)Math.Round(x0 + dx * t), (int)Math.Round(y0 + dy * t)));
+            }
+        }
+        return path;
+    }
+
+    /// <summary>Positive delta scrolls up/right, negative scrolls down/left (120 = one notch).</summary>
+    public static bool Scroll(int delta, bool horizontal = false)
+    {
+        return SendAll(new[] { MouseInput(horizontal ? MouseEventFHWheel : MouseEventFWheel, unchecked((uint)delta)) });
     }
 
     /// <summary>Types text as Unicode key events (no clipboard, no PowerShell).</summary>
@@ -196,22 +326,26 @@ internal static class NativeInput
         }
     };
 
-    private static INPUT MouseInput(uint flags, uint mouseData) => new()
+    private static INPUT MouseInput(uint flags, uint mouseData)
     {
-        type = InputMouse,
-        U = new InputUnion
+        MouseFlagsObserver?.Invoke(flags);
+        return new INPUT
         {
-            mi = new MOUSEINPUT
+            type = InputMouse,
+            U = new InputUnion
             {
-                dx = 0,
-                dy = 0,
-                mouseData = mouseData,
-                dwFlags = flags,
-                time = 0,
-                dwExtraInfo = IntPtr.Zero,
+                mi = new MOUSEINPUT
+                {
+                    dx = 0,
+                    dy = 0,
+                    mouseData = mouseData,
+                    dwFlags = flags,
+                    time = 0,
+                    dwExtraInfo = IntPtr.Zero,
+                }
             }
-        }
-    };
+        };
+    }
 
     private static bool MoveCursor(int x, int y)
     {

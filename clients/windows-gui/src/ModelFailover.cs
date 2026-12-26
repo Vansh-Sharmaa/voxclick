@@ -66,6 +66,13 @@ internal readonly record struct ModelCooldown(
 internal static class ModelHealth
 {
     private static readonly ConcurrentDictionary<string, ModelCooldown> Cooling = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly ConcurrentDictionary<string, byte> NoReasoningEffort = new(StringComparer.OrdinalIgnoreCase);
+
+    public static bool IsReasoningEffortUnsupported(ModelEndpoint endpoint) =>
+        NoReasoningEffort.ContainsKey(ModelFailoverPolicy.EndpointKey(endpoint));
+
+    public static void MarkReasoningEffortUnsupported(ModelEndpoint endpoint) =>
+        NoReasoningEffort[ModelFailoverPolicy.EndpointKey(endpoint)] = 0;
 
     public static void ReportSuccess(ModelEndpoint endpoint) =>
         Cooling.TryRemove(ModelFailoverPolicy.EndpointKey(endpoint), out _);
@@ -101,7 +108,11 @@ internal static class ModelHealth
         return new ModelCallException(cooldown.StatusCode, cooldown.Kind, message);
     }
 
-    public static void Reset() => Cooling.Clear();
+    public static void Reset()
+    {
+        Cooling.Clear();
+        NoReasoningEffort.Clear();
+    }
 }
 
 internal sealed record ModelTargetSpec(string Provider, string Model);
@@ -161,6 +172,13 @@ internal static class ModelFailoverPolicy
         return duration > cap ? cap : duration;
     }
 
+    public static bool IsReasoningEffortRejection(ModelCallException error)
+    {
+        if (error.StatusCode != 400 && error.Kind != ModelFailureKind.BadRequest) return false;
+        var lower = $"{error.Detail} {error.Message}".ToLowerInvariant();
+        return lower.Contains("reasoning_effort") || lower.Contains("reasoning effort");
+    }
+
     public static bool ShouldRetryPlain(ModelCallException error)
     {
         if (error.StatusCode != 400 && error.Kind != ModelFailureKind.BadRequest) return false;
@@ -169,6 +187,8 @@ internal static class ModelFailoverPolicy
             lower.Contains("json_object") ||
             lower.Contains("json_schema") ||
             lower.Contains("stream_options") ||
+            lower.Contains("reasoning_effort") ||
+            lower.Contains("reasoning effort") ||
             lower.Contains("max_completion_tokens") ||
             (lower.Contains("max_tokens") && (lower.Contains("unsupported") || lower.Contains("not supported"))) ||
             (lower.Contains("stream") && (lower.Contains("unsupported") || lower.Contains("not supported"))) ||
@@ -197,6 +217,10 @@ internal static class ModelFailoverPolicy
             if (lower.Contains("temperature") && (lower.Contains("unsupported") || lower.Contains("not supported")))
             {
                 obj.Remove("temperature");
+            }
+            if (lower.Contains("reasoning_effort") || lower.Contains("reasoning effort"))
+            {
+                obj.Remove("reasoning_effort");
             }
             return obj.ToJsonString();
         }

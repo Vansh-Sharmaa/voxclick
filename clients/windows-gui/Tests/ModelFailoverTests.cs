@@ -85,6 +85,10 @@ public class ModelFailoverTests
             400, ModelFailureKind.BadRequest, "bad", detail: "max_tokens is unsupported")).Should().BeTrue();
         ModelFailoverPolicy.ShouldRetryPlain(new ModelCallException(
             400, ModelFailureKind.BadRequest, "bad", detail: "temperature is not supported")).Should().BeTrue();
+        ModelFailoverPolicy.ShouldRetryPlain(new ModelCallException(
+            400, ModelFailureKind.BadRequest, "bad", detail: "reasoning_effort is not supported")).Should().BeTrue();
+        ModelFailoverPolicy.ShouldRetryPlain(new ModelCallException(
+            400, ModelFailureKind.BadRequest, "bad", detail: "reasoning effort unsupported")).Should().BeTrue();
     }
 
     [Fact]
@@ -107,6 +111,125 @@ public class ModelFailoverTests
         root.TryGetProperty("temperature", out _).Should().BeFalse();
         root.GetProperty("max_completion_tokens").GetInt32().Should().Be(160);
         root.GetProperty("model").GetString().Should().Be("m");
+
+        const string withReasoning = """
+            {"model":"m","messages":[],"response_format":{"type":"json_object"},"reasoning_effort":"none"}
+            """;
+        var withoutReasoning = ModelFailoverPolicy.BuildPlainRetryPayload(
+            withReasoning, "reasoning_effort unsupported");
+        using var strippedDoc = JsonDocument.Parse(withoutReasoning);
+        strippedDoc.RootElement.TryGetProperty("reasoning_effort", out _).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task ReasoningEffort400_RetriesWithoutIt_ThenCachesCapability()
+    {
+        ModelHealth.Reset();
+        using var server = new LoopbackServer(request =>
+        {
+            if (request.Body.Contains("reasoning_effort", StringComparison.Ordinal))
+            {
+                return new Response(400, """{"error":{"message":"reasoning_effort is not supported by this model"}}""");
+            }
+            return request.Body.Contains("\"stream\":true", StringComparison.Ordinal)
+                ? new Response(200, StreamText("""{"ok":true}"""), "text/event-stream")
+                : new Response(200, """{"choices":[{"message":{"content":"{\"ok\":true}"}}]}""");
+        });
+        try
+        {
+            var endpoint = Endpoint(server.BaseUrl, "m");
+            var first = await ModelClient.CallJsonAsync(endpoint, GeminiPayload, null, CancellationToken.None);
+            first.Should().Be("""{"ok":true}""");
+            server.RequestCount.Should().Be(2);
+            server.Requests.First().Body.Should().Contain("reasoning_effort");
+            server.Requests.Last().Body.Should().NotContain("reasoning_effort");
+            ModelHealth.IsReasoningEffortUnsupported(endpoint).Should().BeTrue();
+
+            var second = await ModelClient.CallJsonAsync(endpoint, GeminiPayload, null, CancellationToken.None);
+            second.Should().Be("""{"ok":true}""");
+            server.RequestCount.Should().Be(3);
+            server.Requests.Last().Body.Should().NotContain("reasoning_effort");
+        }
+        finally
+        {
+            ModelHealth.Reset();
+        }
+    }
+
+    [Fact]
+    public async Task ReasoningOnlyJson_IsSalvagedInStreamingAndNonStreamingReplies()
+    {
+        ModelHealth.Reset();
+        using var streamServer = new LoopbackServer(_ => new Response(
+            200, StreamText("", reasoning: """{"ok":true}"""), "text/event-stream"));
+        using var plainServer = new LoopbackServer(request =>
+            request.Body.Contains("\"stream\":true", StringComparison.Ordinal)
+                ? new Response(400, """{"error":{"message":"response_format is not supported"}}""")
+                : new Response(200, """{"choices":[{"message":{"content":"","reasoning_content":"```json\n{\"ok\":true}\n```"}}]}"""));
+        try
+        {
+            var partials = new ConcurrentQueue<string>();
+            var streaming = await ModelClient.CallJsonAsync(
+                Endpoint(streamServer.BaseUrl, "m"), GeminiPayload, text => partials.Enqueue(text), CancellationToken.None);
+            streaming.Should().Be("""{"ok":true}""");
+            partials.Should().Equal("""{"ok":true}""");
+
+            var plain = await ModelClient.CallJsonAsync(
+                Endpoint(plainServer.BaseUrl, "m"), GeminiPayload, null, CancellationToken.None);
+            plain.Should().Be("""{"ok":true}""");
+        }
+        finally
+        {
+            ModelHealth.Reset();
+        }
+    }
+
+    [Fact]
+    public async Task ReasoningOnlyProse_IsNeverExposedOrSalvaged()
+    {
+        ModelHealth.Reset();
+        using var server = new LoopbackServer(_ => new Response(
+            200, StreamText("", reasoning: "private chain of thought"), "text/event-stream"));
+        var partials = new ConcurrentQueue<string>();
+        try
+        {
+            var endpoint = Endpoint(server.BaseUrl, "m");
+            var error = await FluentActions.Awaiting(() =>
+                    ModelClient.CallJsonWithFallbackAsync(
+                        endpoint, null, GeminiPayload, text => partials.Enqueue(text), CancellationToken.None))
+                .Should().ThrowAsync<ModelCallException>();
+            error.Which.Kind.Should().Be(ModelFailureKind.Format);
+            partials.Should().BeEmpty();
+        }
+        finally
+        {
+            ModelHealth.Reset();
+        }
+    }
+
+    [Fact]
+    public async Task ConnectionTest_HandlesReasoningEffortRejectionAndCachesIt()
+    {
+        ModelHealth.Reset();
+        using var server = new LoopbackServer(request =>
+            request.Body.Contains("reasoning_effort", StringComparison.Ordinal)
+                ? new Response(400, """{"error":{"message":"reasoning_effort is not supported"}}""")
+                : new Response(200, """{"choices":[{"message":{"content":"OK"}}]}"""));
+        try
+        {
+            var endpoint = Endpoint(server.BaseUrl, "m");
+            var result = await ModelClient.TestConnectionAsync(endpoint, CancellationToken.None);
+            result.Ok.Should().BeTrue();
+            result.Message.Should().Contain("OK");
+            server.RequestCount.Should().Be(2);
+            server.Requests.First().Body.Should().Contain("reasoning_effort");
+            server.Requests.Last().Body.Should().NotContain("reasoning_effort");
+            ModelHealth.IsReasoningEffortUnsupported(endpoint).Should().BeTrue();
+        }
+        finally
+        {
+            ModelHealth.Reset();
+        }
     }
 
     [Fact]

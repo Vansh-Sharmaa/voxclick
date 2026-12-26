@@ -97,6 +97,7 @@ public class ModelEndpointTests
         root.GetProperty("model").GetString().Should().Be("oc-gpt");
         root.GetProperty("max_tokens").GetInt32().Should().Be(260);
         root.GetProperty("response_format").GetProperty("type").GetString().Should().Be("json_object");
+        root.GetProperty("reasoning_effort").GetString().Should().Be("none");
         var messages = root.GetProperty("messages");
         messages[0].GetProperty("role").GetString().Should().Be("system");
         messages[0].GetProperty("content").GetString().Should().Be("SYS");
@@ -116,6 +117,37 @@ public class ModelEndpointTests
         var json = ModelEndpoints.ToOpenAIChatPayload(ep,
             """{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"generationConfig":{"responseMimeType":"application/json"}}""");
         json.Should().NotContain("response_format");
+        json.Should().NotContain("reasoning_effort");
+    }
+
+    [Fact]
+    public void ToOpenAIChatPayload_ReasoningControl_RequiresStructuredCallAndCapability()
+    {
+        var ep = Resolve("9Router (OpenAI-compatible)", "oc-gpt", "");
+        var jsonRequest = """{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"generationConfig":{"responseMimeType":"application/json"}}""";
+        var plainRequest = """{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}""";
+
+        ModelEndpoints.ToOpenAIChatPayload(ep, jsonRequest).Should().Contain("\"reasoning_effort\":\"none\"");
+        ModelEndpoints.ToOpenAIChatPayload(ep, jsonRequest, suppressReasoning: false)
+            .Should().NotContain("reasoning_effort");
+        ModelEndpoints.ToOpenAIChatPayload(ep, plainRequest).Should().NotContain("reasoning_effort");
+
+        ModelEndpoints.SupportsReasoningEffort(ep).Should().BeTrue();
+        var nonReasoningOpenAi = new ModelEndpoint(
+            ModelProtocol.OpenAICompatible, "openai", "https://api.openai.com/v1", "k", "gpt-4o", true, "OpenAI");
+        ModelEndpoints.SupportsReasoningEffort(nonReasoningOpenAi).Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData("{\"ok\":true}", "{\"ok\":true}")]
+    [InlineData("```json\n{\"ok\":true}\n```", "{\"ok\":true}")]
+    [InlineData("```\n[1,2,3]\n```", "[1,2,3]")]
+    [InlineData("private chain of thought", "")]
+    [InlineData("Thinking...\n{\"ok\":true}", "")]
+    [InlineData("{broken", "")]
+    public void SalvageStandaloneJson_OnlyAcceptsPureJson(string reasoning, string expected)
+    {
+        ModelEndpoints.SalvageStandaloneJson(reasoning).Should().Be(expected);
     }
 
     [Fact]

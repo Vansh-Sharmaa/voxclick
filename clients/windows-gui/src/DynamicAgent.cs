@@ -6,6 +6,13 @@ using System.Text.RegularExpressions;
 
 namespace VoxClick.Windows;
 
+/// <summary>One point of a drag/freehand stroke in screenshot pixels.</summary>
+public sealed class AgentPoint
+{
+    public int X { get; set; }
+    public int Y { get; set; }
+}
+
 /// <summary>One structured step returned by the vision model.</summary>
 public sealed class AgentAction
 {
@@ -14,6 +21,9 @@ public sealed class AgentAction
     public string Type { get; set; } = "";
     public int? X { get; set; }
     public int? Y { get; set; }
+    public int? X2 { get; set; }
+    public int? Y2 { get; set; }
+    public List<AgentPoint>? Points { get; set; }
     public int? Element { get; set; }
     public string? ElementName { get; set; }
     public string? Text { get; set; }
@@ -21,6 +31,9 @@ public sealed class AgentAction
     public string? Direction { get; set; }
     public string? Target { get; set; }
     public string? Command { get; set; }
+    public string? Operation { get; set; }
+    public int? Width { get; set; }
+    public int? Height { get; set; }
 }
 
 /// <summary>
@@ -178,32 +191,61 @@ public static class DynamicAgent
                     type = new
                     {
                         type = "STRING",
-                        @enum = new[] { "click", "type", "key", "scroll", "say", "done", "powershell", "open", "focus" },
+                        @enum = new[]
+                        {
+                            "click", "double_click", "right_click", "hover", "drag", "type", "key",
+                            "scroll", "say", "done", "powershell", "open", "focus", "uia", "window",
+                        },
                     },
                     element = new
                     {
                         type = "INTEGER",
-                        description = "Id of the clickable UI element to click from the provided element list.",
+                        description = "Id of the clickable UI element to target from the provided element list.",
                     },
                     elementName = new
                     {
                         type = "STRING",
-                        description = "Visible name of the element to click when no element id matches.",
+                        description = "Visible name of the target element when no element id matches.",
                     },
                     x = new
                     {
                         type = "INTEGER",
-                        description = "X coordinate in screenshot image pixels, used only when no element matches.",
+                        description = "X in screenshot pixels (click/hover/drag start; drag end when x2/y2 are set). For window move/resize use screen pixels.",
                     },
                     y = new
                     {
                         type = "INTEGER",
-                        description = "Y coordinate in screenshot image pixels, used only when no element matches.",
+                        description = "Y in screenshot pixels (click/hover/drag start). For window move/resize use screen pixels.",
+                    },
+                    x2 = new
+                    {
+                        type = "INTEGER",
+                        description = "Drag end X in screenshot pixels.",
+                    },
+                    y2 = new
+                    {
+                        type = "INTEGER",
+                        description = "Drag end Y in screenshot pixels.",
+                    },
+                    points = new
+                    {
+                        type = "ARRAY",
+                        description = "For drag/freehand strokes (for example drawing): ordered points [{x,y}] in screenshot pixels. Overrides x/y/x2/y2.",
+                        items = new
+                        {
+                            type = "OBJECT",
+                            properties = new
+                            {
+                                x = new { type = "INTEGER" },
+                                y = new { type = "INTEGER" },
+                            },
+                            required = new[] { "x", "y" },
+                        },
                     },
                     text = new
                     {
                         type = "STRING",
-                        description = "Text to type for 'type', or the answer for 'say'.",
+                        description = "Text to type for 'type', the answer for 'say', or the value for uia set_value.",
                     },
                     key = new
                     {
@@ -213,17 +255,32 @@ public static class DynamicAgent
                     direction = new
                     {
                         type = "STRING",
-                        description = "up or down for 'scroll'.",
+                        description = "up/down/left/right for 'scroll' or uia scroll.",
                     },
                     target = new
                     {
                         type = "STRING",
-                        description = "App name or URL for 'open', window title for 'focus'.",
+                        description = "App name or URL for 'open', window title for 'focus' or 'window' (empty = active window).",
                     },
                     command = new
                     {
                         type = "STRING",
                         description = "Single PowerShell command when type is 'powershell'.",
+                    },
+                    operation = new
+                    {
+                        type = "STRING",
+                        description = "For 'uia': invoke, set_value, toggle, check, uncheck, select, expand, collapse, focus, scroll. For 'window': focus, minimize, maximize, restore, close, move, resize.",
+                    },
+                    width = new
+                    {
+                        type = "INTEGER",
+                        description = "Window width in screen pixels for 'window' resize.",
+                    },
+                    height = new
+                    {
+                        type = "INTEGER",
+                        description = "Window height in screen pixels for 'window' resize.",
                     },
                 },
                 required = new[] { "type" },
@@ -592,16 +649,7 @@ public static class DynamicAgent
                     {
                         if (act.ValueKind == JsonValueKind.Object)
                         {
-                            action.Type = (ReadString(act, "type") ?? string.Empty).Trim().ToLowerInvariant();
-                            action.Element = ReadInt(act, "element");
-                            action.ElementName = ReadString(act, "elementName") ?? ReadString(act, "element_name");
-                            action.X = ReadInt(act, "x");
-                            action.Y = ReadInt(act, "y");
-                            action.Text = ReadString(act, "text");
-                            action.Key = ReadString(act, "key");
-                            action.Direction = ReadString(act, "direction");
-                            action.Target = ReadString(act, "target");
-                            action.Command = ReadString(act, "command");
+                            ApplyActionFields(action, act, includeType: true);
                         }
                         else if (act.ValueKind == JsonValueKind.String)
                         {
@@ -612,15 +660,7 @@ public static class DynamicAgent
                     // Tolerate a flat response without the nested "action" object.
                     if (action.Type.Length == 0 && TryGetProperty(root, "type", out _))
                     {
-                        action.Type = (ReadString(root, "type") ?? string.Empty).Trim().ToLowerInvariant();
-                        action.Element = ReadInt(root, "element");
-                        action.X = ReadInt(root, "x");
-                        action.Y = ReadInt(root, "y");
-                        action.Text = ReadString(root, "text");
-                        action.Key = ReadString(root, "key");
-                        action.Direction = ReadString(root, "direction");
-                        action.Target = ReadString(root, "target");
-                        action.Command = ReadString(root, "command");
+                        ApplyActionFields(action, root, includeType: true);
                     }
 
                     if (action.Type.Length == 0 && string.IsNullOrWhiteSpace(action.Reply))
@@ -725,6 +765,62 @@ public static class DynamicAgent
         return null;
     }
 
+    private static void ApplyActionFields(AgentAction action, JsonElement act, bool includeType)
+    {
+        if (includeType)
+        {
+            action.Type = (ReadString(act, "type") ?? string.Empty).Trim().ToLowerInvariant();
+        }
+        action.Element = ReadInt(act, "element");
+        action.ElementName = ReadString(act, "elementName") ?? ReadString(act, "element_name");
+        action.X = ReadInt(act, "x");
+        action.Y = ReadInt(act, "y");
+        action.X2 = ReadInt(act, "x2") ?? ReadInt(act, "x_2");
+        action.Y2 = ReadInt(act, "y2") ?? ReadInt(act, "y_2");
+        action.Points = ReadPoints(act);
+        action.Text = ReadString(act, "text");
+        action.Key = ReadString(act, "key");
+        action.Direction = ReadString(act, "direction");
+        action.Target = ReadString(act, "target");
+        action.Command = ReadString(act, "command");
+        action.Operation = ReadString(act, "operation");
+        action.Width = ReadInt(act, "width");
+        action.Height = ReadInt(act, "height");
+    }
+
+    private static List<AgentPoint>? ReadPoints(JsonElement obj)
+    {
+        if (!TryGetProperty(obj, "points", out var array) || array.ValueKind != JsonValueKind.Array)
+        {
+            return null;
+        }
+        var points = new List<AgentPoint>();
+        foreach (var item in array.EnumerateArray())
+        {
+            if (points.Count >= 400) break;
+            if (item.ValueKind == JsonValueKind.Object)
+            {
+                var x = ReadInt(item, "x");
+                var y = ReadInt(item, "y");
+                if (x is int ix && y is int iy) points.Add(new AgentPoint { X = ix, Y = iy });
+            }
+            else if (item.ValueKind == JsonValueKind.Array && item.GetArrayLength() >= 2)
+            {
+                var x = ReadIntElement(item[0]);
+                var y = ReadIntElement(item[1]);
+                if (x is int ix && y is int iy) points.Add(new AgentPoint { X = ix, Y = iy });
+            }
+        }
+        return points.Count >= 2 ? points : null;
+    }
+
+    private static int? ReadIntElement(JsonElement value)
+    {
+        if (value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var n)) return n;
+        if (value.ValueKind == JsonValueKind.String && int.TryParse(value.GetString(), out var parsed)) return parsed;
+        return null;
+    }
+
     private static readonly Regex PartialReplyRegex = new(
         "\"reply\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)",
         RegexOptions.Compiled);
@@ -770,27 +866,18 @@ public static class DynamicAgent
             using var doc = JsonDocument.Parse(partialJson.Substring(start, end - start + 1));
             var act = doc.RootElement;
             if (act.ValueKind != JsonValueKind.Object) return null;
-            var type = (ReadString(act, "type") ?? string.Empty).Trim().ToLowerInvariant();
-            if (type.Length == 0) return null;
 
             var transcriptMatch = PartialTranscriptRegex.Match(partialJson);
-            return new AgentAction
+            var action = new AgentAction
             {
                 Reply = ExtractPartialReply(partialJson) ?? string.Empty,
                 Transcript = transcriptMatch.Success
                     ? UnescapePartialString(transcriptMatch.Groups[1].Value) ?? string.Empty
                     : string.Empty,
-                Type = type,
-                Element = ReadInt(act, "element"),
-                ElementName = ReadString(act, "elementName") ?? ReadString(act, "element_name"),
-                X = ReadInt(act, "x"),
-                Y = ReadInt(act, "y"),
-                Text = ReadString(act, "text"),
-                Key = ReadString(act, "key"),
-                Direction = ReadString(act, "direction"),
-                Target = ReadString(act, "target"),
-                Command = ReadString(act, "command"),
             };
+            ApplyActionFields(action, act, includeType: true);
+            if (action.Type.Length == 0) return null;
+            return action;
         }
         catch (JsonException)
         {
@@ -945,11 +1032,19 @@ public static class DynamicAgent
             action.ElementName ?? string.Empty,
             action.X?.ToString() ?? string.Empty,
             action.Y?.ToString() ?? string.Empty,
+            action.X2?.ToString() ?? string.Empty,
+            action.Y2?.ToString() ?? string.Empty,
+            action.Points != null
+                ? string.Join(";", action.Points.Select(p => $"{p.X},{p.Y}"))
+                : string.Empty,
             action.Text ?? string.Empty,
             action.Key ?? string.Empty,
             (action.Direction ?? string.Empty).Trim().ToLowerInvariant(),
             action.Target ?? string.Empty,
             action.Command ?? string.Empty,
+            (action.Operation ?? string.Empty).Trim().ToLowerInvariant(),
+            action.Width?.ToString() ?? string.Empty,
+            action.Height?.ToString() ?? string.Empty,
         };
         return string.Join("|", parts);
     }

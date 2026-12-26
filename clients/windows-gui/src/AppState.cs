@@ -1893,16 +1893,25 @@ public sealed class AppState : INotifyPropertyChanged
         "You are VoxClick, a Windows 11 screen-aware desktop agent. " +
         "Reply with JSON only: {\"transcript\": string, \"reply\": short status, \"action\": object}. " +
         "action.type is one of: " +
-        "1. click — set element (id from the element list), or x,y in screenshot pixels if no element matches. " +
-        "2. type — set text to type into the focused field. " +
-        "3. key — set key: enter, tab, escape, ctrl+t, ctrl+w, alt+tab, ... " +
-        "4. scroll — set direction: up or down. " +
-        "5. say — set text to the concise spoken answer (for questions). " +
-        "6. open — set target to an app name or URL. " +
-        "7. focus — set target to an open window title. " +
-        "8. powershell — set command to a single PowerShell command. " +
-        "9. done — the goal is complete. " +
+        "1. click — left click: set element (id from the element list), elementName, or x,y in screenshot pixels. " +
+        "2. double_click — same targeting; opens files, folders and items. " +
+        "3. right_click — same targeting; opens context menus. " +
+        "4. hover — moves the pointer onto the target (tooltips and submenus). " +
+        "5. drag — hold left button and move: from x,y (or element) to x2,y2, or set points [{x,y},...] for freehand strokes and shapes. All coordinates are screenshot pixels. " +
+        "6. type — set text to type into the focused field. Also set element or elementName to fill that field directly. " +
+        "7. key — set key: enter, tab, escape, ctrl+t, ctrl+w, alt+tab, ... " +
+        "8. scroll — set direction: up, down, left or right. " +
+        "9. uia — semantic action on element/elementName: set operation to invoke, set_value (text=value), toggle, check, uncheck, select, expand, collapse, focus or scroll (direction). " +
+        "10. window — set operation to focus, minimize, maximize, restore, close, move or resize; target is the window title (empty = active window); x,y,width,height are screen pixels. " +
+        "11. say — set text to the concise spoken answer (for questions). " +
+        "12. open — set target to an app name or URL. " +
+        "13. focus — set target to an open window title. " +
+        "14. powershell — set command to a single PowerShell command. " +
+        "15. done — the goal is complete or impossible. " +
         "Prefer action.type='click' with 'element' set to an element id; use x,y only when no element matches. " +
+        "For drawing, charts or shapes, use drag with points relative to the visible canvas: compute the outline, then trace it in one stroke per shape or line. " +
+        "For multi-step tasks (open app, enter several fields, save, choose menu items), perform one step per reply and continue until the goal is complete; do not stop after opening the app. " +
+        "When an element supports a semantic operation (set_value, toggle, select, expand, window controls), prefer uia/window; otherwise use pointer and keyboard input. " +
         "Use the conversation context to resolve follow-up references like 'this', 'that', 'it', 'the first song', or 'the same one'. " +
         "The current screenshot and visible element list are authoritative for what is on screen now. " +
         "When the user asks to play or select a visible item (for example 'play this song' or 'play the first song'), act directly on that visible target by clicking its element or play control; never open a search page for contextual wording. " +
@@ -2067,9 +2076,15 @@ public sealed class AppState : INotifyPropertyChanged
                     pendingAudio != null ? "Listening..." : "Thinking...");
                 trace.Mark("pill");
 
-                for (int step = 0; step < 8; step++)
+                const int maxVisionSteps = 14;
+                for (int step = 0; step < maxVisionSteps; step++)
                 {
                     token.ThrowIfCancellationRequested();
+
+                    // If a previous open launched an app, let its window finish
+                    // appearing before reading the foreground context for the
+                    // next step (no-op when nothing is pending).
+                    await WaitPendingAppReadyAsync(token).ConfigureAwait(false);
 
                     // 1) Active window context + cheap screen fingerprint (~1–3 ms).
                     var activeWindow = ActiveWindow.Describe();
@@ -2208,7 +2223,7 @@ public sealed class AppState : INotifyPropertyChanged
                         ? "User request: the user spoke the request in the attached audio. Transcribe it into 'transcript', then act on it."
                         : $"User request: {goal}";
                     var prompt =
-                        $"Step {step + 1}/8. Active window: {activeWindow}. " +
+                        $"Step {step + 1}/{maxVisionSteps}. Active window: {activeWindow}. " +
                         $"The attached screenshot is {imgW}x{imgH} pixels (screen origin {bounds.X},{bounds.Y}).\n" +
                         conversationPrefix +
                         currentTaskBlock + "\n" +
@@ -2255,7 +2270,7 @@ public sealed class AppState : INotifyPropertyChanged
                             responseMimeType = "application/json",
                             responseSchema = DynamicAgent.ResponseSchema(),
                             temperature = 0.1,
-                            maxOutputTokens = 160,
+                            maxOutputTokens = 1024,
                         },
                     });
                     trace.Mark("payload");
@@ -2408,73 +2423,16 @@ public sealed class AppState : INotifyPropertyChanged
 
                     string? output = null;
                     var actionLine = type;
-                    if (type == "click")
+                    if (type is "click" or "double_click" or "right_click" or "hover")
                     {
-                        var resolved = false;
-                        var cx = 0;
-                        var cy = 0;
-                        if (action.Element is int elementId &&
-                            elements.FirstOrDefault(e => e.Id == elementId) is { } el)
+                        var target = await ResolveAgentPointAsync(
+                            elements, action.Element, action.ElementName, action.X, action.Y,
+                            imgW, imgH, bounds, token);
+                        if (target.UsedOcr) trace.Mark("ocr");
+                        if (!target.Found)
                         {
-                            // Re-locate by name for fresh bounds; fall back to the snapshot rect.
-                            var located = default((bool Found, int X, int Y, string Name));
-                            if (!string.IsNullOrWhiteSpace(el.Name))
-                            {
-                                located = await TryLocateWithTimeoutAsync(el.Name, 120, token);
-                            }
-                            if (located.Found)
-                            {
-                                cx = located.X;
-                                cy = located.Y;
-                                resolved = true;
-                            }
-                            else
-                            {
-                                cx = el.X + el.Width / 2;
-                                cy = el.Y + el.Height / 2;
-                                resolved = true;
-                            }
-                        }
-                        else if (!string.IsNullOrWhiteSpace(action.ElementName))
-                        {
-                            var located = await TryLocateWithTimeoutAsync(action.ElementName!, 120, token);
-                            if (located.Found)
-                            {
-                                cx = located.X;
-                                cy = located.Y;
-                                resolved = true;
-                            }
-                        }
-
-                        if (!resolved && !string.IsNullOrWhiteSpace(action.ElementName))
-                        {
-                            // Local OCR pointing fallback: a confident on-screen
-                            // text match (>= 0.78) clicks without another step.
-                            var ocr = await LocalOcr.TryFindAsync(action.ElementName!, bounds, token);
-                            if (ocr != null)
-                            {
-                                cx = ocr.X;
-                                cy = ocr.Y;
-                                resolved = true;
-                                trace.Mark("ocr");
-                            }
-                        }
-
-                        if (!resolved && action.X is int rx && action.Y is int ry)
-                        {
-                            // Model coordinates are in the screenshot image: resolve them
-                            // through the grounding helper (pixel/normalized/norm1000 + DPI bounds).
-                            var (gx, gy) = Grounding.ResolvePoint(
-                                rx, ry, "pixel", imgW, imgH,
-                                bounds.X, bounds.Y, bounds.Width, bounds.Height);
-                            cx = gx;
-                            cy = gy;
-                            resolved = true;
-                        }
-
-                        if (!resolved)
-                        {
-                            context.Add("- click: no matching element or coordinates");
+                            var what = type.Replace('_', ' ');
+                            context.Add($"- {what}: no matching element or coordinates");
                             if (context.Count > 4) context.RemoveAt(0);
                             var clickRepair = AgentRepairPolicy.UnresolvedClick(
                                 action.ElementName ?? action.Target,
@@ -2497,28 +2455,254 @@ public sealed class AppState : INotifyPropertyChanged
                             break;
                         }
 
+                        var cx = target.X;
+                        var cy = target.Y;
+                        var verb = type switch
+                        {
+                            "double_click" => "double-click",
+                            "right_click" => "right-click",
+                            "hover" => "hover",
+                            _ => "click",
+                        };
                         if (!CanActNow())
                         {
-                            ReportNoAct(statusPill, Mode, $"click at {cx},{cy}");
+                            ReportNoAct(statusPill, Mode, $"{verb} at {cx},{cy}");
                             break;
                         }
-                        if (!await ConfirmActionAsync($"click at {cx},{cy}", ActionRisk.Changing, statusPill, token))
+                        if (!await ConfirmActionAsync($"{verb} at {cx},{cy}", ActionRisk.Changing, statusPill, token))
                         {
                             break;
                         }
 
                         // Show the animated ring where the click will land, one
-                        // frame later click so the agent stays responsive.
+                        // frame later act so the agent stays responsive.
                         await OnUiAsync(() => { _overlay?.ShowClickIndicator(cx, cy); return true; });
                         await Task.Delay(16, token);
-                        if (NativeInput.Click(cx, cy))
+                        var sent = type switch
                         {
-                            actionLine = $"CLICK {cx},{cy}";
+                            "double_click" => NativeInput.DoubleClick(cx, cy),
+                            "right_click" => NativeInput.RightClick(cx, cy),
+                            "hover" => NativeInput.Hover(cx, cy, 120),
+                            _ => NativeInput.Click(cx, cy),
+                        };
+                        if (sent)
+                        {
+                            actionLine = type switch
+                            {
+                                "double_click" => $"DOUBLE_CLICK {cx},{cy}",
+                                "right_click" => $"RIGHT_CLICK {cx},{cy}",
+                                "hover" => $"HOVER {cx},{cy}",
+                                _ => $"CLICK {cx},{cy}",
+                            };
                         }
                         else
                         {
-                            output = "could not send the click";
-                            actionLine = $"CLICK ({cx},{cy}) FAILED";
+                            output = $"could not send the {verb}";
+                            actionLine = $"{type.ToUpperInvariant()} ({cx},{cy}) FAILED";
+                        }
+                    }
+                    else if (type == "drag")
+                    {
+                        var screenPoints = new List<(int X, int Y)>();
+                        if (action.Points is { Count: >= 2 } points)
+                        {
+                            foreach (var point in points)
+                            {
+                                var (gx, gy) = Grounding.ResolvePoint(
+                                    point.X, point.Y, "pixel", imgW, imgH,
+                                    bounds.X, bounds.Y, bounds.Width, bounds.Height);
+                                screenPoints.Add((gx, gy));
+                            }
+                        }
+                        else if (action.X2 is int endX && action.Y2 is int endY)
+                        {
+                            var start = await ResolveAgentPointAsync(
+                                elements, action.Element, action.ElementName, action.X, action.Y,
+                                imgW, imgH, bounds, token);
+                            if (start.UsedOcr) trace.Mark("ocr");
+                            if (start.Found)
+                            {
+                                var (gx, gy) = Grounding.ResolvePoint(
+                                    endX, endY, "pixel", imgW, imgH,
+                                    bounds.X, bounds.Y, bounds.Width, bounds.Height);
+                                screenPoints.Add((start.X, start.Y));
+                                screenPoints.Add((gx, gy));
+                            }
+                        }
+
+                        if (screenPoints.Count < 2)
+                        {
+                            output = "drag needs start and end coordinates or a points list";
+                            actionLine = "DRAG FAILED";
+                        }
+                        else if (!CanActNow())
+                        {
+                            ReportNoAct(statusPill, Mode, "drag");
+                            break;
+                        }
+                        else if (!await ConfirmActionAsync("drag", ActionRisk.Changing, statusPill, token))
+                        {
+                            break;
+                        }
+                        else
+                        {
+                            var (sx, sy) = screenPoints[0];
+                            await OnUiAsync(() => { _overlay?.ShowClickIndicator(sx, sy); return true; });
+                            await Task.Delay(12, token);
+                            var duration = Math.Clamp(screenPoints.Count * 8, 160, 1200);
+                            if (NativeInput.Stroke(screenPoints, duration))
+                            {
+                                var (ex, ey) = screenPoints[^1];
+                                actionLine = $"DRAG {sx},{sy}->{ex},{ey} ({screenPoints.Count} pts)";
+                            }
+                            else
+                            {
+                                output = "could not send the drag stroke";
+                                actionLine = "DRAG FAILED";
+                            }
+                        }
+                    }
+                    else if (type == "uia")
+                    {
+                        var op = !string.IsNullOrWhiteSpace(action.Operation)
+                            ? action.Operation!
+                            : (!string.IsNullOrWhiteSpace(action.Direction) ? "scroll" : "invoke");
+                        var elementInfo = action.Element is int uiaId
+                            ? elements.FirstOrDefault(e => e.Id == uiaId)
+                            : null;
+                        var targetName = action.ElementName ?? elementInfo?.Name ?? action.Target ?? string.Empty;
+                        if (elementInfo == null && string.IsNullOrWhiteSpace(targetName))
+                        {
+                            output = "uia action needs an element id or name";
+                            actionLine = "UIA FAILED";
+                        }
+                        else if (!CanActNow())
+                        {
+                            ReportNoAct(statusPill, Mode, $"uia {op} {targetName}".Trim());
+                            break;
+                        }
+                        else if (!await ConfirmActionAsync(
+                                     $"uia {op} {targetName}".Trim(),
+                                     ActionRisk.Changing,
+                                     statusPill,
+                                     token,
+                                     detail: $"uia: {op} {targetName}".Trim()))
+                        {
+                            break;
+                        }
+                        else
+                        {
+                            UiaLocator.UiaActionPolicy.TryParse(op, out var kind);
+                            var uiaValue = kind == UiaLocator.UiaOperationKind.SetValue
+                                ? action.Text ?? string.Empty
+                                : kind == UiaLocator.UiaOperationKind.Scroll
+                                    ? action.Direction ?? action.Text ?? action.Target ?? string.Empty
+                                    : null;
+                            var detail = string.Empty;
+                            var ok = await Task.Run(() =>
+                            {
+                                var done = UiaLocator.TryPerform(
+                                    elementInfo,
+                                    action.ElementName ?? action.Target,
+                                    op,
+                                    uiaValue,
+                                    out var reason);
+                                detail = reason;
+                                return done;
+                            }, token);
+
+                            if (!ok && kind is UiaLocator.UiaOperationKind.Invoke or UiaLocator.UiaOperationKind.Toggle
+                                or UiaLocator.UiaOperationKind.Select or UiaLocator.UiaOperationKind.Expand
+                                or UiaLocator.UiaOperationKind.Collapse or UiaLocator.UiaOperationKind.Focus)
+                            {
+                                var fallbackName = action.ElementName ?? (elementInfo == null ? action.Target : null);
+                                var point = await ResolveAgentPointAsync(
+                                    elements, action.Element, fallbackName, action.X, action.Y,
+                                    imgW, imgH, bounds, token);
+                                if (point.UsedOcr) trace.Mark("ocr");
+                                if (point.Found)
+                                {
+                                    await Task.Delay(16, token);
+                                    ok = NativeInput.Click(point.X, point.Y);
+                                    if (ok) detail = $"clicked {targetName} ({detail})";
+                                }
+                            }
+                            else if (!ok && kind == UiaLocator.UiaOperationKind.SetValue)
+                            {
+                                var fallbackName = action.ElementName ?? (elementInfo == null ? action.Target : null);
+                                var point = await ResolveAgentPointAsync(
+                                    elements, action.Element, fallbackName, action.X, action.Y,
+                                    imgW, imgH, bounds, token);
+                                if (point.UsedOcr) trace.Mark("ocr");
+                                if (point.Found)
+                                {
+                                    NativeInput.Click(point.X, point.Y);
+                                    await Task.Delay(45, token);
+                                    NativeInput.SendKey("ctrl+a");
+                                    ok = NativeInput.SendText(uiaValue ?? string.Empty);
+                                    if (ok) detail = $"typed into {targetName} ({detail})";
+                                }
+                            }
+                            else if (!ok && kind == UiaLocator.UiaOperationKind.Scroll)
+                            {
+                                var dir = (uiaValue ?? "down").Trim().ToLowerInvariant();
+                                var horizontal = dir.Contains("left") || dir.Contains("right") || dir.Contains("horizontal");
+                                // Wheel convention: positive scrolls up/right.
+                                var delta = dir.StartsWith("up") || dir.Contains("_up") || dir.EndsWith("right", StringComparison.Ordinal)
+                                    ? 360
+                                    : -360;
+                                var (wx, wy) = elementInfo != null
+                                    ? (elementInfo.X + elementInfo.Width / 2, elementInfo.Y + elementInfo.Height / 2)
+                                    : (0, 0);
+                                if (wx != 0 || wy != 0) NativeInput.MoveTo(wx, wy);
+                                ok = NativeInput.Scroll(delta, horizontal);
+                                if (ok) detail = $"scrolled {targetName}";
+                            }
+
+                            if (ok)
+                            {
+                                actionLine = $"UIA {op} {targetName}".Trim();
+                                output = detail;
+                            }
+                            else
+                            {
+                                output = detail.Length > 0 ? detail : $"uia {op} failed";
+                                actionLine = "UIA FAILED";
+                            }
+                        }
+                    }
+                    else if (type == "window")
+                    {
+                        var target = !string.IsNullOrWhiteSpace(action.Target) ? action.Target! : action.Text ?? string.Empty;
+                        var op = !string.IsNullOrWhiteSpace(action.Operation) ? action.Operation! : "focus";
+                        var what = $"window {op} {target}".Trim();
+                        if (!CanActNow())
+                        {
+                            ReportNoAct(statusPill, Mode, what);
+                            break;
+                        }
+                        if (!await ConfirmActionAsync(what, ActionRisk.Changing, statusPill, token, detail: what))
+                        {
+                            break;
+                        }
+
+                        var detail = string.Empty;
+                        var ok = await Task.Run(() =>
+                        {
+                            var done = WindowManager.TryExecute(
+                                target, op, action.X, action.Y, action.Width, action.Height, out var reason);
+                            detail = reason;
+                            return done;
+                        }, token);
+                        if (ok)
+                        {
+                            actionLine = $"WINDOW {op} {target}".Trim();
+                            output = detail;
+                        }
+                        else
+                        {
+                            output = detail.Length > 0 ? detail : what + " failed";
+                            actionLine = "WINDOW FAILED";
                         }
                     }
                     else if (type == "type")
@@ -2541,8 +2725,46 @@ public sealed class AppState : INotifyPropertyChanged
                                 break;
                             }
 
-                            // Native SendInput: no PowerShell, no clipboard.
-                            if (NativeInput.SendText(toType))
+                            var typedViaUia = false;
+                            var targetRequested = action.Element != null || !string.IsNullOrWhiteSpace(action.ElementName);
+                            var targetFound = false;
+                            if (targetRequested)
+                            {
+                                var fieldInfo = action.Element is int fid
+                                    ? elements.FirstOrDefault(e => e.Id == fid)
+                                    : null;
+                                var fieldName = action.ElementName ?? fieldInfo?.Name;
+                                typedViaUia = await Task.Run(() =>
+                                {
+                                    return UiaLocator.TryPerform(
+                                        fieldInfo, fieldName, "set_value", toType, out _);
+                                }, token);
+                                targetFound = typedViaUia;
+                                if (!typedViaUia)
+                                {
+                                    var point = await ResolveAgentPointAsync(
+                                        elements, action.Element, action.ElementName, null, null,
+                                        imgW, imgH, bounds, token);
+                                    if (point.UsedOcr) trace.Mark("ocr");
+                                    if (point.Found)
+                                    {
+                                        targetFound = true;
+                                        NativeInput.Click(point.X, point.Y);
+                                        await Task.Delay(45, token);
+                                    }
+                                }
+                            }
+
+                            if (typedViaUia)
+                            {
+                                actionLine = $"SET {toType.Length} chars";
+                            }
+                            else if (targetRequested && !targetFound)
+                            {
+                                output = "could not locate the target field";
+                                actionLine = "TYPE FAILED";
+                            }
+                            else if (NativeInput.SendText(toType))
                             {
                                 actionLine = $"TYPE {toType.Length} chars";
                             }
@@ -2591,7 +2813,9 @@ public sealed class AppState : INotifyPropertyChanged
                             break;
                         }
 
-                        if (NativeInput.Scroll(dir.StartsWith("up") ? 360 : -360))
+                        var horizontal = dir.Contains("left") || dir.Contains("right");
+                        var positive = dir.Contains("up") || dir.Contains("right");
+                        if (NativeInput.Scroll(positive ? 360 : -360, horizontal))
                         {
                             actionLine = $"SCROLL {dir}";
                         }
@@ -4150,7 +4374,7 @@ public sealed class AppState : INotifyPropertyChanged
                 responseMimeType = "application/json",
                 responseSchema = DynamicAgent.PlanResponseSchema(),
                 temperature = 0.1,
-                maxOutputTokens = 420,
+                maxOutputTokens = 600,
             },
         });
 
@@ -4445,6 +4669,56 @@ public sealed class AppState : INotifyPropertyChanged
         }
         token.ThrowIfCancellationRequested();
         return (false, 0, 0, string.Empty);
+    }
+
+    private static async Task<(bool Found, int X, int Y, bool UsedOcr)> ResolveAgentPointAsync(
+        List<UiaElementInfo> elements,
+        int? elementId,
+        string? elementName,
+        int? imageX,
+        int? imageY,
+        int imgW,
+        int imgH,
+        global::Windows.Graphics.RectInt32 bounds,
+        CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+
+        var snapshot = elementId is int id
+            ? elements.FirstOrDefault(e => e.Id == id)
+            : null;
+        var label = !string.IsNullOrWhiteSpace(elementName)
+            ? elementName
+            : snapshot?.Name;
+        if (!string.IsNullOrWhiteSpace(label))
+        {
+            var located = await TryLocateWithTimeoutAsync(label!, 120, token).ConfigureAwait(false);
+            if (located.Found)
+            {
+                return (true, located.X, located.Y, false);
+            }
+
+            var ocr = await LocalOcr.TryFindAsync(label!, bounds, token).ConfigureAwait(false);
+            if (ocr != null)
+            {
+                return (true, ocr.X, ocr.Y, true);
+            }
+        }
+
+        if (snapshot != null)
+        {
+            return (true, snapshot.X + snapshot.Width / 2, snapshot.Y + snapshot.Height / 2, false);
+        }
+
+        if (imageX is int rx && imageY is int ry)
+        {
+            var (gx, gy) = Grounding.ResolvePoint(
+                rx, ry, "pixel", imgW, imgH,
+                bounds.X, bounds.Y, bounds.Width, bounds.Height);
+            return (true, gx, gy, false);
+        }
+
+        return (false, 0, 0, false);
     }
 
     private async Task<LocalOutcome> RunLocalScrollAsync(

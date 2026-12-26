@@ -211,6 +211,30 @@ public static class ModelEndpoints
     }
 
     /// <summary>
+    /// Reasoning models on OpenAI-compatible routers can spend the whole token
+    /// budget on hidden reasoning and return the structured JSON in
+    /// <c>reasoning_content</c> with an empty <c>content</c>. Suppress reasoning
+    /// for JSON calls where the endpoint type is likely to accept it; callers
+    /// cache a 400 rejection so each endpoint learns only once.
+    /// </summary>
+    public static bool SupportsReasoningEffort(ModelEndpoint endpoint)
+    {
+        var vendor = (endpoint.Vendor ?? "").Trim().ToLowerInvariant();
+        if (vendor is "ollama" or "lmstudio" or "vllm") return false;
+        if (vendor is "openai-compatible" or "9router" or "deepseek" or "opencode") return true;
+
+        var model = (endpoint.Model ?? "").ToLowerInvariant();
+        return model.Contains("deepseek", StringComparison.Ordinal) ||
+            model.Contains("reasoner", StringComparison.Ordinal) ||
+            model.Contains("thinking", StringComparison.Ordinal) ||
+            model.Contains("qwq", StringComparison.Ordinal) ||
+            model.Contains("qwen3", StringComparison.Ordinal) ||
+            model.Contains("kimi-k2", StringComparison.Ordinal) ||
+            model.Contains("glm-4.5", StringComparison.Ordinal) ||
+            System.Text.RegularExpressions.Regex.IsMatch(model, @"(^|[-/])(o1|o3|o4|r1|gpt-5)([-/]|$)");
+    }
+
+    /// <summary>
     /// Translates a Gemini generateContent payload (the shape every GUI
     /// caller already builds) into an OpenAI-compatible chat-completions
     /// payload for <paramref name="endpoint"/>. Images become image_url
@@ -218,7 +242,8 @@ public static class ModelEndpoints
     /// audio input will reject that part — the caller can retry text-only).
     /// Returned as JSON with stream/m-token fields left to the transport.
     /// </summary>
-    public static string ToOpenAIChatPayload(ModelEndpoint endpoint, string geminiPayloadJson)
+    public static string ToOpenAIChatPayload(
+        ModelEndpoint endpoint, string geminiPayloadJson, bool suppressReasoning = true)
     {
         var root = JsonNode.Parse(geminiPayloadJson) as JsonObject ?? new JsonObject();
         var messages = new JsonArray();
@@ -301,6 +326,10 @@ public static class ModelEndpoints
             !endpoint.Vendor.Equals("lmstudio", StringComparison.OrdinalIgnoreCase))
         {
             payload["response_format"] = new JsonObject { ["type"] = "json_object" };
+        }
+        if (wantsJson && suppressReasoning && SupportsReasoningEffort(endpoint))
+        {
+            payload["reasoning_effort"] = "none";
         }
 
         return payload.ToJsonString();
@@ -453,5 +482,27 @@ public static class ModelEndpoints
         var body = t[3..end];
         if (body.StartsWith("json", StringComparison.OrdinalIgnoreCase)) body = body[4..];
         return body.Trim();
+    }
+
+    /// <summary>
+    /// Some reasoning routers place the whole structured answer in
+    /// reasoning_content and leave content empty. Salvage only a standalone
+    /// JSON object/array (optionally fenced) and never expose prose reasoning.
+    /// </summary>
+    public static string SalvageStandaloneJson(string? reasoning)
+    {
+        var t = (reasoning ?? "").Trim();
+        if (t.Length == 0) return "";
+        var body = StripCodeFence(t).Trim();
+        if (body.Length == 0 || (body[0] != '{' && body[0] != '[')) return "";
+        try
+        {
+            using var doc = JsonDocument.Parse(body);
+            return doc.RootElement.ValueKind is JsonValueKind.Object or JsonValueKind.Array ? body : "";
+        }
+        catch (JsonException)
+        {
+            return "";
+        }
     }
 }

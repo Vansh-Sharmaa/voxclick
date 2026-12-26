@@ -14,6 +14,9 @@ internal sealed class UiaElementInfo
     public int Y { get; init; }
     public int Width { get; init; }
     public int Height { get; init; }
+    public string AutomationId { get; init; } = "";
+    public string ClassName { get; init; } = "";
+    public bool? Enabled { get; init; }
 
     // Workflow state checks (`expect checked Send`). Null when the control
     // cannot report that state, so a missing state is never read as false.
@@ -36,10 +39,27 @@ internal static class UiaLocator
     private const int UiaBoundingRectanglePropertyId = 30001;
     private const int UiaControlTypePropertyId = 30003;
     private const int UiaNamePropertyId = 30005;
+    private const int UiaIsEnabledPropertyId = 30010;
+    private const int UiaAutomationIdPropertyId = 30011;
+    private const int UiaClassNamePropertyId = 30012;
     private const int UiaIsOffscreenPropertyId = 30022;
     private const int UiaExpandCollapseStatePropertyId = 30070; // 1 = Expanded
     private const int UiaSelectionItemIsSelectedPropertyId = 30079;
     private const int UiaToggleStatePropertyId = 30086; // 1 = On, 2 = Off, 0 = Indeterminate
+
+    private const int PatternInvoke = 10000;
+    private const int PatternValue = 10002;
+    private const int PatternRangeValue = 10003;
+    private const int PatternScroll = 10004;
+    private const int PatternExpandCollapse = 10005;
+    private const int PatternSelectionItem = 10010;
+    private const int PatternToggle = 10015;
+
+    private const int ScrollAmountLargeDecrement = 0;
+    private const int ScrollAmountSmallDecrement = 1;
+    private const int ScrollAmountNoAmount = 2;
+    private const int ScrollAmountLargeIncrement = 3;
+    private const int ScrollAmountSmallIncrement = 4;
 
     private const int TreeScopeDescendants = 4;
 
@@ -98,8 +118,7 @@ internal static class UiaLocator
     [ComImport, Guid("d22108aa-8ac5-49a5-837b-37bbb3d7591e"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     private interface IUIAutomationElement
     {
-        // Slots 1-7 are placeholders so GetCurrentPropertyValue sits at slot 8.
-        void _SetFocus();
+        [PreserveSig] int SetFocus();
         void _GetRuntimeId();
         [PreserveSig] int FindFirst(int scope, IntPtr condition, out IUIAutomationElement found);
         [PreserveSig] int FindAll(int scope, IntPtr condition, out IUIAutomationElementArray found);
@@ -107,6 +126,203 @@ internal static class UiaLocator
         void _FindAllBuildCache();
         void _BuildUpdatedCache();
         [PreserveSig] int GetCurrentPropertyValue(int propertyId, [MarshalAs(UnmanagedType.Struct)] out object value);
+        // Slots 9-13 keep GetCurrentPattern at its real vtable position.
+        void _GetCurrentPropertyValueEx();
+        void _GetCachedPropertyValue();
+        void _GetCachedPropertyValueEx();
+        void _GetCurrentPatternAs();
+        void _GetCachedPatternAs();
+        [PreserveSig] int GetCurrentPattern(int patternId, out IntPtr pattern);
+    }
+
+    [ComImport, Guid("fb377fbe-8ea6-46d5-9c73-6499642d3059"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IUIAutomationInvokePattern
+    {
+        [PreserveSig] int Invoke();
+    }
+
+    [ComImport, Guid("a94cd8b1-0844-4cd6-9d2d-640537ab39e9"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IUIAutomationValuePattern
+    {
+        [PreserveSig] int SetValue([MarshalAs(UnmanagedType.BStr)] string value);
+    }
+
+    [ComImport, Guid("59213f4f-7346-49e5-b120-80555987a148"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IUIAutomationRangeValuePattern
+    {
+        [PreserveSig] int SetValue(double value);
+    }
+
+    [ComImport, Guid("94cf8058-9b8d-4ab9-8bfd-4cd0a33c8c70"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IUIAutomationTogglePattern
+    {
+        [PreserveSig] int Toggle();
+    }
+
+    [ComImport, Guid("a8efa66a-0fda-421a-9194-38021f3578ea"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IUIAutomationSelectionItemPattern
+    {
+        [PreserveSig] int Select();
+    }
+
+    [ComImport, Guid("619be086-1f4e-4ee4-bafa-210128738730"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IUIAutomationExpandCollapsePattern
+    {
+        [PreserveSig] int Expand();
+        [PreserveSig] int Collapse();
+    }
+
+    [ComImport, Guid("88f4d42a-e881-459d-a77c-73bbbb7e02dc"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IUIAutomationScrollPattern
+    {
+        [PreserveSig] int Scroll(int horizontalAmount, int verticalAmount);
+        [PreserveSig] int SetScrollPercent(double horizontalPercent, double verticalPercent);
+    }
+
+    internal enum UiaOperationKind
+    {
+        Invoke,
+        SetValue,
+        Toggle,
+        Select,
+        Expand,
+        Collapse,
+        Focus,
+        Scroll,
+    }
+
+    /// <summary>Pure operation alias and scroll/toggle mapping, shared with tests.</summary>
+    internal static class UiaActionPolicy
+    {
+        public static bool TryParse(string? operation, out UiaOperationKind kind)
+        {
+            switch ((operation ?? "invoke").Trim().ToLowerInvariant())
+            {
+                case "":
+                case "invoke":
+                case "click":
+                case "press":
+                case "activate":
+                case "tap":
+                case "default":
+                    kind = UiaOperationKind.Invoke;
+                    return true;
+                case "set_value":
+                case "setvalue":
+                case "set-value":
+                case "set_text":
+                case "set-text":
+                case "fill":
+                case "write":
+                case "edit":
+                case "set":
+                    kind = UiaOperationKind.SetValue;
+                    return true;
+                case "toggle":
+                case "check":
+                case "uncheck":
+                    kind = UiaOperationKind.Toggle;
+                    return true;
+                case "select":
+                case "choose":
+                    kind = UiaOperationKind.Select;
+                    return true;
+                case "expand":
+                case "open":
+                    kind = UiaOperationKind.Expand;
+                    return true;
+                case "collapse":
+                case "close":
+                    kind = UiaOperationKind.Collapse;
+                    return true;
+                case "focus":
+                    kind = UiaOperationKind.Focus;
+                    return true;
+                case "scroll":
+                case "scroll_down":
+                case "scroll_up":
+                case "scroll_left":
+                case "scroll_right":
+                case "page_down":
+                case "page_up":
+                case "scroll_top":
+                case "scroll_bottom":
+                    kind = UiaOperationKind.Scroll;
+                    return true;
+                default:
+                    kind = UiaOperationKind.Invoke;
+                    return false;
+            }
+        }
+
+        public static bool TryResolveToggle(string? operation, out bool? desiredOn)
+        {
+            switch ((operation ?? string.Empty).Trim().ToLowerInvariant())
+            {
+                case "check":
+                    desiredOn = true;
+                    return true;
+                case "uncheck":
+                    desiredOn = false;
+                    return true;
+                default:
+                    desiredOn = null;
+                    return true;
+            }
+        }
+
+        public static bool TryResolveScroll(string? operation, string? value, out int horizontalAmount, out int verticalAmount)
+        {
+            horizontalAmount = ScrollAmountNoAmount;
+            verticalAmount = ScrollAmountNoAmount;
+            var op = (operation ?? string.Empty).Trim().ToLowerInvariant();
+            var arg = (value ?? string.Empty).Trim().ToLowerInvariant();
+            if (arg.Length == 0)
+            {
+                arg = op switch
+                {
+                    "scroll_up" or "page_up" => "up",
+                    "scroll_down" or "page_down" => "down",
+                    "scroll_left" => "left",
+                    "scroll_right" => "right",
+                    "scroll_top" => "top",
+                    "scroll_bottom" => "bottom",
+                    _ => "down",
+                };
+            }
+
+            var small = arg.StartsWith("small_", StringComparison.Ordinal);
+            var dir = small ? arg[6..] : arg;
+            if (dir.StartsWith("page_", StringComparison.Ordinal) || dir.StartsWith("large_", StringComparison.Ordinal))
+            {
+                dir = dir[(dir.IndexOf('_') + 1)..];
+            }
+            var step = small ? ScrollAmountSmallIncrement : ScrollAmountLargeIncrement;
+            var back = small ? ScrollAmountSmallDecrement : ScrollAmountLargeDecrement;
+            switch (dir)
+            {
+                case "down":
+                case "vertical_down":
+                case "bottom":
+                    verticalAmount = step;
+                    return true;
+                case "up":
+                case "vertical_up":
+                case "top":
+                    verticalAmount = back;
+                    return true;
+                case "right":
+                case "horizontal_right":
+                    horizontalAmount = step;
+                    return true;
+                case "left":
+                case "horizontal_left":
+                    horizontalAmount = back;
+                    return true;
+                default:
+                    return false;
+            }
+        }
     }
 
     /// <summary>
@@ -231,6 +447,8 @@ internal static class UiaLocator
                     if (!seen.Add(key)) continue;
 
                     id++;
+                    var automationId = (ReadString(el, UiaAutomationIdPropertyId) ?? string.Empty).Trim();
+                    var className = (ReadString(el, UiaClassNamePropertyId) ?? string.Empty).Trim();
                     result.Add(new UiaElementInfo
                     {
                         Id = id,
@@ -240,6 +458,9 @@ internal static class UiaLocator
                         Y = top,
                         Width = width,
                         Height = height,
+                        AutomationId = automationId.Length > 80 ? automationId[..80] : automationId,
+                        ClassName = className.Length > 80 ? className[..80] : className,
+                        Enabled = ReadBool(el, UiaIsEnabledPropertyId),
                         Checked = controlType == 50002 ? ReadToggle(el) : null,
                         Selected = controlType is 50013 or 50019 ? ReadBool(el, UiaSelectionItemIsSelectedPropertyId) : null,
                         Expanded = controlType is 50011 or 50024 ? ReadExpanded(el) : null,
@@ -266,6 +487,428 @@ internal static class UiaLocator
             if (comInitialized) CoUninitialize();
         }
     }
+
+    /// <summary>
+    /// Performs a semantic UIA action (invoke, set value, toggle, select,
+    /// expand/collapse, focus, scroll) on a target element from the last
+    /// snapshot, or by visible name. Returns false with a reason when the
+    /// element or pattern is unavailable so the caller can fall back to input.
+    /// </summary>
+    public static bool TryPerform(
+        UiaElementInfo? element,
+        string? name,
+        string? operation,
+        string? value,
+        out string detail)
+    {
+        detail = string.Empty;
+        if (!UiaActionPolicy.TryParse(operation, out var kind))
+        {
+            detail = $"unknown uia operation '{operation}'";
+            return false;
+        }
+
+        if (element == null && string.IsNullOrWhiteSpace(name))
+        {
+            detail = "uia action needs an element id or name";
+            return false;
+        }
+
+        var label = !string.IsNullOrWhiteSpace(element?.Name) ? element!.Name : (name ?? "element");
+        var comInitialized = false;
+        IUIAutomation? uia = null;
+        IUIAutomationElement? target = null;
+        IUIAutomationElement? scope = null;
+        try
+        {
+            var hrInit = CoInitializeEx(IntPtr.Zero, 0x0 /* COINIT_MULTITHREADED */);
+            comInitialized = hrInit is 0 or 1;
+
+            var type = Type.GetTypeFromCLSID(new Guid("ff48dba4-60ef-4201-aa87-54103eef594e"));
+            if (type == null) { detail = "UI Automation is unavailable"; return false; }
+            uia = Activator.CreateInstance(type) as IUIAutomation;
+            if (uia == null) { detail = "UI Automation is unavailable"; return false; }
+
+            var fgHwnd = GetForegroundWindow();
+            if (fgHwnd != IntPtr.Zero && uia.ElementFromHandle(fgHwnd, out scope) == 0 && scope != null)
+            {
+                FindForTarget(uia, scope, element, name, out target);
+                Release(scope);
+                scope = null;
+            }
+            if (target == null && uia.GetRootElement(out scope) == 0 && scope != null)
+            {
+                FindForTarget(uia, scope, element, name, out target);
+                Release(scope);
+                scope = null;
+            }
+            if (target == null)
+            {
+                detail = $"no UI element matched '{label}'";
+                return false;
+            }
+
+            if (ReadBool(target, UiaIsEnabledPropertyId) == false)
+            {
+                detail = $"{label} is disabled";
+                return false;
+            }
+
+            switch (kind)
+            {
+                case UiaOperationKind.Focus:
+                {
+                    var hr = target.SetFocus();
+                    if (hr != 0) { detail = $"focus failed on {label} (0x{hr:X8})"; return false; }
+                    detail = $"focused {label}";
+                    return true;
+                }
+                case UiaOperationKind.Invoke:
+                {
+                    var pattern = TryGetPattern<IUIAutomationInvokePattern>(target, PatternInvoke);
+                    if (pattern == null) { detail = $"{label} does not support invoke"; return false; }
+                    try
+                    {
+                        var hr = pattern.Invoke();
+                        if (hr != 0) { detail = $"invoke failed on {label} (0x{hr:X8})"; return false; }
+                    }
+                    finally { Release(pattern); }
+                    detail = $"invoked {label}";
+                    return true;
+                }
+                case UiaOperationKind.SetValue:
+                {
+                    var text = value ?? string.Empty;
+                    var valuePattern = TryGetPattern<IUIAutomationValuePattern>(target, PatternValue);
+                    if (valuePattern != null)
+                    {
+                        try
+                        {
+                            var hr = valuePattern.SetValue(text);
+                            if (hr != 0) { detail = $"set_value failed on {label} (0x{hr:X8})"; return false; }
+                        }
+                        finally { Release(valuePattern); }
+                        detail = $"set value on {label}";
+                        return true;
+                    }
+
+                    var rangePattern = TryGetPattern<IUIAutomationRangeValuePattern>(target, PatternRangeValue);
+                    if (rangePattern != null)
+                    {
+                        try
+                        {
+                            if (!double.TryParse(text, System.Globalization.NumberStyles.Float,
+                                    System.Globalization.CultureInfo.InvariantCulture, out var parsed))
+                            {
+                                detail = $"{label} needs a numeric value";
+                                return false;
+                            }
+                            var hr = rangePattern.SetValue(parsed);
+                            if (hr != 0) { detail = $"set_value failed on {label} (0x{hr:X8})"; return false; }
+                        }
+                        finally { Release(rangePattern); }
+                        detail = $"set value on {label}";
+                        return true;
+                    }
+
+                    detail = $"{label} does not support set_value";
+                    return false;
+                }
+                case UiaOperationKind.Toggle:
+                {
+                    var pattern = TryGetPattern<IUIAutomationTogglePattern>(target, PatternToggle);
+                    if (pattern == null) { detail = $"{label} does not support toggle"; return false; }
+                    try
+                    {
+                        UiaActionPolicy.TryResolveToggle(operation, out var desiredOn);
+                        var current = ReadInt(target, UiaToggleStatePropertyId);
+                        if (desiredOn is bool want &&
+                            ((want && current == 1) || (!want && current == 2)))
+                        {
+                            detail = $"{label} is already {(want ? "checked" : "unchecked")}";
+                            return true;
+                        }
+                        var hr = pattern.Toggle();
+                        if (hr != 0) { detail = $"toggle failed on {label} (0x{hr:X8})"; return false; }
+                    }
+                    finally { Release(pattern); }
+                    detail = $"toggled {label}";
+                    return true;
+                }
+                case UiaOperationKind.Select:
+                {
+                    var pattern = TryGetPattern<IUIAutomationSelectionItemPattern>(target, PatternSelectionItem);
+                    if (pattern == null) { detail = $"{label} does not support select"; return false; }
+                    try
+                    {
+                        var hr = pattern.Select();
+                        if (hr != 0) { detail = $"select failed on {label} (0x{hr:X8})"; return false; }
+                    }
+                    finally { Release(pattern); }
+                    detail = $"selected {label}";
+                    return true;
+                }
+                case UiaOperationKind.Expand:
+                {
+                    var pattern = TryGetPattern<IUIAutomationExpandCollapsePattern>(target, PatternExpandCollapse);
+                    if (pattern == null) { detail = $"{label} does not support expand"; return false; }
+                    try
+                    {
+                        var hr = pattern.Expand();
+                        if (hr != 0) { detail = $"expand failed on {label} (0x{hr:X8})"; return false; }
+                    }
+                    finally { Release(pattern); }
+                    detail = $"expanded {label}";
+                    return true;
+                }
+                case UiaOperationKind.Collapse:
+                {
+                    var pattern = TryGetPattern<IUIAutomationExpandCollapsePattern>(target, PatternExpandCollapse);
+                    if (pattern == null) { detail = $"{label} does not support collapse"; return false; }
+                    try
+                    {
+                        var hr = pattern.Collapse();
+                        if (hr != 0) { detail = $"collapse failed on {label} (0x{hr:X8})"; return false; }
+                    }
+                    finally { Release(pattern); }
+                    detail = $"collapsed {label}";
+                    return true;
+                }
+                case UiaOperationKind.Scroll:
+                {
+                    if (!UiaActionPolicy.TryResolveScroll(operation, value, out var hAmount, out var vAmount))
+                    {
+                        detail = $"unknown scroll direction '{value ?? operation}'";
+                        return false;
+                    }
+                    var pattern = TryGetPattern<IUIAutomationScrollPattern>(target, PatternScroll);
+                    if (pattern == null) { detail = $"{label} does not support scroll"; return false; }
+                    try
+                    {
+                        var hr = pattern.Scroll(hAmount, vAmount);
+                        if (hr != 0) { detail = $"scroll failed on {label} (0x{hr:X8})"; return false; }
+                    }
+                    finally { Release(pattern); }
+                    detail = $"scrolled {label}";
+                    return true;
+                }
+                default:
+                    detail = "unsupported uia operation";
+                    return false;
+            }
+        }
+        catch
+        {
+            detail = $"uia action failed on {label}";
+            return false;
+        }
+        finally
+        {
+            Release(scope);
+            Release(target);
+            Release(uia);
+            if (comInitialized) CoUninitialize();
+        }
+    }
+
+    private static bool FindForTarget(
+        IUIAutomation uia,
+        IUIAutomationElement scopeRoot,
+        UiaElementInfo? element,
+        string? name,
+        out IUIAutomationElement? found)
+    {
+        found = null;
+        if (element != null && !string.IsNullOrWhiteSpace(element.AutomationId))
+        {
+            var controlType = ControlTypeForRole(element.Role);
+            if (FindByAutomationId(uia, scopeRoot, element.AutomationId, controlType, out found))
+            {
+                return true;
+            }
+        }
+
+        var label = element != null && !string.IsNullOrWhiteSpace(element.Name)
+            ? element.Name
+            : name ?? string.Empty;
+        var variants = UiaMatch.NameVariants(label);
+        if (variants.Length == 0) return false;
+        return FindByNameNearest(uia, scopeRoot, variants, element, out found);
+    }
+
+    private static bool FindByAutomationId(
+        IUIAutomation uia,
+        IUIAutomationElement scopeRoot,
+        string automationId,
+        int controlType,
+        out IUIAutomationElement? found)
+    {
+        found = null;
+        IntPtr idCondition = IntPtr.Zero;
+        IntPtr typeCondition = IntPtr.Zero;
+        IntPtr combined = IntPtr.Zero;
+        try
+        {
+            if (uia.CreatePropertyCondition(UiaAutomationIdPropertyId, automationId, out idCondition) != 0 ||
+                idCondition == IntPtr.Zero)
+            {
+                return false;
+            }
+
+            if (controlType > 0)
+            {
+                if (uia.CreatePropertyCondition(UiaControlTypePropertyId, controlType, out typeCondition) != 0 ||
+                    typeCondition == IntPtr.Zero ||
+                    uia.CreateAndCondition(idCondition, typeCondition, out combined) != 0 ||
+                    combined == IntPtr.Zero)
+                {
+                    return false;
+                }
+            }
+
+            var condition = combined != IntPtr.Zero ? combined : idCondition;
+            if (scopeRoot.FindFirst(TreeScopeDescendants, condition, out var hit) != 0 || hit == null)
+            {
+                return false;
+            }
+            if (ReadBool(hit, UiaIsOffscreenPropertyId) == true)
+            {
+                Release(hit);
+                return false;
+            }
+            found = hit;
+            return true;
+        }
+        finally
+        {
+            if (combined != IntPtr.Zero) Marshal.Release(combined);
+            if (typeCondition != IntPtr.Zero) Marshal.Release(typeCondition);
+            if (idCondition != IntPtr.Zero) Marshal.Release(idCondition);
+        }
+    }
+
+    private static bool FindByNameNearest(
+        IUIAutomation uia,
+        IUIAutomationElement scopeRoot,
+        string[] variants,
+        UiaElementInfo? anchor,
+        out IUIAutomationElement? found)
+    {
+        found = null;
+        var hasAnchor = anchor != null && anchor.Width > 0 && anchor.Height > 0;
+        var anchorX = hasAnchor ? anchor!.X + anchor.Width / 2 : 0;
+        var anchorY = hasAnchor ? anchor.Y + anchor.Height / 2 : 0;
+        var bestDistance = double.MaxValue;
+
+        foreach (var variant in variants)
+        {
+            IntPtr nameCondition = IntPtr.Zero;
+            try
+            {
+                if (uia.CreatePropertyCondition(UiaNamePropertyId, variant, out nameCondition) != 0 ||
+                    nameCondition == IntPtr.Zero)
+                {
+                    continue;
+                }
+
+                foreach (var controlType in ClickableTypes)
+                {
+                    IntPtr typeCondition = IntPtr.Zero;
+                    IntPtr combined = IntPtr.Zero;
+                    try
+                    {
+                        if (uia.CreatePropertyCondition(UiaControlTypePropertyId, controlType, out typeCondition) != 0 ||
+                            typeCondition == IntPtr.Zero ||
+                            uia.CreateAndCondition(nameCondition, typeCondition, out combined) != 0 ||
+                            combined == IntPtr.Zero)
+                        {
+                            continue;
+                        }
+
+                        if (scopeRoot.FindFirst(TreeScopeDescendants, combined, out var hit) != 0 || hit == null)
+                        {
+                            continue;
+                        }
+                        if (ReadBool(hit, UiaIsOffscreenPropertyId) == true)
+                        {
+                            Release(hit);
+                            continue;
+                        }
+                        if (!hasAnchor)
+                        {
+                            found = hit;
+                            return true;
+                        }
+                        if (TryReadRect(hit, out var left, out var top, out var width, out var height))
+                        {
+                            var cx = left + width / 2;
+                            var cy = top + height / 2;
+                            var distance = (double)(cx - anchorX) * (cx - anchorX) +
+                                           (double)(cy - anchorY) * (cy - anchorY);
+                            if (distance < bestDistance)
+                            {
+                                Release(found);
+                                found = hit;
+                                bestDistance = distance;
+                                continue;
+                            }
+                        }
+                        Release(hit);
+                    }
+                    finally
+                    {
+                        if (combined != IntPtr.Zero) Marshal.Release(combined);
+                        if (typeCondition != IntPtr.Zero) Marshal.Release(typeCondition);
+                    }
+                }
+            }
+            finally
+            {
+                if (nameCondition != IntPtr.Zero) Marshal.Release(nameCondition);
+            }
+        }
+
+        return found != null;
+    }
+
+    private static T? TryGetPattern<T>(IUIAutomationElement element, int patternId) where T : class
+    {
+        try
+        {
+            if (element.GetCurrentPattern(patternId, out var raw) != 0 || raw == IntPtr.Zero)
+            {
+                return null;
+            }
+            try
+            {
+                return Marshal.GetObjectForIUnknown(raw) as T;
+            }
+            finally
+            {
+                Marshal.Release(raw);
+            }
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static int ControlTypeForRole(string? role) => (role ?? string.Empty).Trim().ToLowerInvariant() switch
+    {
+        "button" => 50000,
+        "link" => 50005,
+        "menu" => 50011,
+        "tab" => 50019,
+        "checkbox" => 50002,
+        "radio" => 50013,
+        "listitem" => 50007,
+        "treeitem" => 50024,
+        "splitbutton" => 50031,
+        "combobox" => 50003,
+        "edit" => 50004,
+        _ => 0,
+    };
 
     private static string RoleFor(int controlType) => controlType switch
     {
