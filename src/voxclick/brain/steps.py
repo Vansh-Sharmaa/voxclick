@@ -103,6 +103,8 @@ class StepEvent:
     error: str = ""
     run_id: str = ""
     task_id: Any = None
+    saw: str = ""
+    did: str = ""
 
     def as_dict(self) -> dict[str, Any]:
         out = asdict(self)
@@ -129,8 +131,9 @@ class StepFeed:
 
     def add(self, cmd: Command, cmd_id: Any = 0, **meta: Any) -> StepEvent:
         self._index += 1
+        label = label_for(cmd)
         event = StepEvent(
-            self._index, label_for(cmd), cmd.verb, cmd.raw, cmd_id,
+            self._index, label, cmd.verb, cmd.raw, cmd_id,
             status=meta.pop("status", "done"),
             step_id=meta.pop("step_id", ""),
             worker=meta.pop("worker", ""),
@@ -141,6 +144,8 @@ class StepFeed:
             error=meta.pop("error", ""),
             run_id=meta.pop("run_id", ""),
             task_id=meta.pop("task_id", None),
+            saw=str(meta.pop("saw", "") or ""),
+            did=str(meta.pop("did", "") or label),
         )
         return self._keep(event)
 
@@ -152,8 +157,9 @@ class StepFeed:
     def start_label(self, label: str, verb: str, line: str, **meta: Any) -> StepEvent:
         """A running step for a tool worker that has no command line yet."""
         self._index += 1
+        short = _short(label, 60)
         event = StepEvent(
-            self._index, _short(label, 60), verb or "task", line or "", 0,
+            self._index, short, verb or "task", line or "", 0,
             status="running",
             step_id=meta.pop("step_id", ""),
             worker=meta.pop("worker", ""),
@@ -162,11 +168,13 @@ class StepFeed:
             parallel=bool(meta.pop("parallel", False)),
             run_id=meta.pop("run_id", ""),
             task_id=meta.pop("task_id", None),
+            saw=str(meta.pop("saw", "") or ""),
+            did=str(meta.pop("did", "") or short),
         )
         return self._keep(event)
 
     def update(self, event: StepEvent, **meta: Any) -> StepEvent:
-        for name in ("cmd_id", "status", "worker", "app", "lane", "error", "run_id", "task_id"):
+        for name in ("cmd_id", "status", "worker", "app", "lane", "error", "run_id", "task_id", "saw", "did"):
             if name in meta and meta[name] is not None:
                 setattr(event, name, meta[name])
         if "parallel" in meta and meta["parallel"] is not None:

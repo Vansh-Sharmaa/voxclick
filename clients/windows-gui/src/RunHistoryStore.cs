@@ -165,6 +165,8 @@ public sealed class RunHistoryStore
             Parallel = step.Parallel,
             DurationMs = step.DurationMs,
             Error = ConversationContext.Redact(Clip(step.Error, 300)),
+            Saw = ConversationContext.Redact(Clip(step.Saw, 300)),
+            Did = ConversationContext.Redact(Clip(step.Did, 300)),
             StartedAt = step.StartedAt,
             See = step.See,
             Send = step.Send,

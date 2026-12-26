@@ -33,6 +33,25 @@ def test_long_text_is_truncated():
     assert label.endswith("…")
 
 
+def test_feed_records_what_it_saw_and_did():
+    feed = StepFeed()
+    event = feed.add(cmd('open "Notepad"'), saw="Notepad window")
+    assert event.saw == "Notepad window"
+    assert event.did == "Open Notepad"
+    tool = feed.start_label(
+        "Research: latest AI news", "research", "", saw="Chrome",
+        did="search latest AI news",
+    )
+    assert tool.saw == "Chrome"
+    assert tool.did == "search latest AI news"
+    feed.update(tool, did="reported results")
+    assert tool.did == "reported results"
+    snap = feed.snapshot()
+    assert snap[0]["saw"] == "Notepad window"
+    assert snap[1]["saw"] == "Chrome"
+    assert snap[1]["did"] == "reported results"
+
+
 def test_feed_is_bounded_and_numbered():
     feed = StepFeed(max_steps=3)
     for i in range(5):

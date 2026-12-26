@@ -8018,6 +8018,8 @@ public sealed class AppState : INotifyPropertyChanged
         target.Parallel = source.Parallel;
         if (source.DurationMs.HasValue) target.DurationMs = source.DurationMs;
         target.Error = source.Error;
+        if (!string.IsNullOrWhiteSpace(source.Saw)) target.Saw = source.Saw;
+        if (!string.IsNullOrWhiteSpace(source.Did)) target.Did = source.Did;
     }
 
     private void ApplyRecovery(JsonElement data)
@@ -8841,6 +8843,8 @@ public class StepRecord
     public bool Parallel { get; set; }
     public double? DurationMs { get; set; }
     public string Error { get; set; } = "";
+    public string Saw { get; set; } = "";
+    public string Did { get; set; } = "";
     public DateTime StartedAt { get; set; } = DateTime.Now;
     public double? See { get; set; }
     public double? Send { get; set; }
@@ -8914,6 +8918,10 @@ public class StepRecord
         var index = data.TryGetProperty("index", out var i) && i.TryGetInt32(out var n) ? n : 0;
         var status = Str("status");
         if (string.IsNullOrWhiteSpace(status)) status = "done";
+        var saw = Str("saw");
+        if (saw.Length == 0) saw = Str("observation");
+        var did = Str("did");
+        if (did.Length == 0) did = Str("action");
         return new StepRecord
         {
             Id = index.ToString(),
@@ -8932,6 +8940,8 @@ public class StepRecord
             Parallel = data.TryGetProperty("parallel", out var p) && p.ValueKind == JsonValueKind.True,
             DurationMs = Num("duration_ms"),
             Error = Str("error"),
+            Saw = saw,
+            Did = did,
         };
     }
 }

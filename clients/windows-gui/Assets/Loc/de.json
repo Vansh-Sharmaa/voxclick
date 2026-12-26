@@ -71,6 +71,8 @@
   "runhistory.saving": "Wird im Gedächtnis gespeichert...",
   "runhistory.saved": "Gespeichert. Künftige Pläne lesen diese Korrektur.",
   "runhistory.notSaved": "Das Gehirn hat es nicht gespeichert.",
+  "runhistory.saw": "Gesehen",
+  "runhistory.did": "Getan",
   "qualitysettings.title": "Qualität",
   "qualitysettings.subtitle": "Eval-Bestehensraten pro Suite, nur lesen. Dies sind die Suiten und Untergrenzen, auf die CI prüft.",
   "qualitysettings.run": "Evals ausführen",

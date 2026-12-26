@@ -71,6 +71,8 @@
   "runhistory.saving": "मेमोरी में सहेजा जा रहा है...",
   "runhistory.saved": "सहेजा गया। आगे की योजनाएँ यह सुधार पढ़ेंगी।",
   "runhistory.notSaved": "ब्रेन ने इसे सहेजा नहीं।",
+  "runhistory.saw": "देखा",
+  "runhistory.did": "किया",
   "qualitysettings.title": "गुणवत्ता",
   "qualitysettings.subtitle": "प्रति सूट eval उत्तीर्ण दरें, केवल पढ़ने के लिए। ये वही सूट और फ़्लोर हैं जिन पर CI गेट करता है।",
   "qualitysettings.run": "eval चलाएँ",

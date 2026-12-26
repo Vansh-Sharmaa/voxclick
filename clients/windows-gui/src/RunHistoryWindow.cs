@@ -252,6 +252,14 @@ public sealed partial class RunHistoryWindow : Window
         var detail = UiKit.Text(string.Join(" · ", parts), UiTextStyle.Caption);
         detail.TextTrimming = TextTrimming.CharacterEllipsis;
         var labels = new StackPanel { Spacing = 1, Children = { heading, detail } };
+        if (!string.IsNullOrWhiteSpace(step.Saw))
+        {
+            labels.Children.Add(ExplainLine(Loc.Get("runhistory.saw"), step.Saw));
+        }
+        if (!string.IsNullOrWhiteSpace(step.Did))
+        {
+            labels.Children.Add(ExplainLine(Loc.Get("runhistory.did"), step.Did));
+        }
 
         var row = new Grid
         {
@@ -268,5 +276,12 @@ public sealed partial class RunHistoryWindow : Window
         row.Children.Add(glyph);
         row.Children.Add(labels);
         return row;
+    }
+
+    private static TextBlock ExplainLine(string label, string value)
+    {
+        var text = UiKit.Text($"{label}: {value}", UiTextStyle.Caption, wrap: true);
+        text.Opacity = 0.82;
+        return text;
     }
 }

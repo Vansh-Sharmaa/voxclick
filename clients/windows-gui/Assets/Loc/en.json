@@ -71,6 +71,8 @@
   "runhistory.saving": "Saving to memory...",
   "runhistory.saved": "Saved. Future plans read this correction.",
   "runhistory.notSaved": "The brain did not save it.",
+  "runhistory.saw": "Saw",
+  "runhistory.did": "Did",
   "qualitysettings.title": "Quality",
   "qualitysettings.subtitle": "Eval pass rates per suite, read-only. These are the suites and floors CI gates on, so a number here is a number that must hold.",
   "qualitysettings.run": "Run evals",

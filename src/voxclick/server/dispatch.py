@@ -441,7 +441,7 @@ class WireSink(Executor):
         # last await before a line is posted.
         self.stopping = lambda: False
 
-    async def _emit_step(self, cmd):
+    async def _emit_step(self, cmd, frame=None):
         """Publish one labelled step; never let a feed failure break a task."""
         try:
             context = STEP_CONTEXT.get()
@@ -450,7 +450,16 @@ class WireSink(Executor):
                 context["cmd_id"] = self.s.cmd_id
                 return
             task_id = getattr(getattr(self.s, "current", None), "id", None)
-            step = self.steps.add(cmd, self.s.cmd_id, task_id=task_id)
+            state = getattr(self.s, "state", None)
+            front = state.get("frontmost_app") if isinstance(state, dict) else None
+            saw_parts = []
+            if isinstance(front, str) and front:
+                saw_parts.append(front)
+            if frame is not None:
+                saw_parts.append(f"screen {frame.width}x{frame.height}")
+            step = self.steps.add(
+                cmd, self.s.cmd_id, task_id=task_id, saw=" · ".join(saw_parts)
+            )
             await self.s.emit("step", **step.as_dict())
         except Exception:
             pass
@@ -509,7 +518,7 @@ class WireSink(Executor):
             s.sent_cmd_id = s.cmd_id  # runs here, in the brain: not withdrawn
             res = await super().execute(cmd, frame)
             if res.error is None:
-                await self._emit_step(cmd)
+                await self._emit_step(cmd, frame)
             if cmd.verb == "scroll" and res.error is None:
                 s.last_scroll = (s.clock.now(), cmd.args["dx"], cmd.args["dy"])
             return res
@@ -562,7 +571,7 @@ class WireSink(Executor):
         )
         if not reply or reply.get("ok") is not True:
             return ExecResult(cmd, error=(reply or {}).get("error") or "no acknowledgement")
-        await self._emit_step(cmd)
+        await self._emit_step(cmd, frame)
         if cmd.verb in MUTATING:
             acked = s.clock.now()
             s.acted.append((acked, cmd.verb, cmd.raw))

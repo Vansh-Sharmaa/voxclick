@@ -99,6 +99,8 @@ public static class Loc
             ["runhistory.saving"] = "Saving to memory...",
             ["runhistory.saved"] = "Saved. Future plans read this correction.",
             ["runhistory.notSaved"] = "The brain did not save it.",
+            ["runhistory.saw"] = "Saw",
+            ["runhistory.did"] = "Did",
 
             ["qualitysettings.title"] = "Quality",
             ["qualitysettings.subtitle"] =

@@ -2475,6 +2475,13 @@ class Brain:
 
         sink = self.executor if hasattr(self.executor, "begin_plan_step") else None
         parallel = len(steps) > 1
+        saw_parts = []
+        front = self.frontmost_app()
+        if front:
+            saw_parts.append(front)
+        if frame is not None:
+            saw_parts.append(f"screen {frame.width}x{frame.height}")
+        saw_note = " · ".join(saw_parts)
 
         async def begin_step(step: Step, *, cmd=None, label="", verb="", line="", app=""):
             if sink is None:
@@ -2491,6 +2498,8 @@ class Brain:
                 parallel=parallel,
                 app=app or step.target or "",
                 run_id=run_id,
+                saw=saw_note,
+                did=short_text(line, 100) or short_text(label, 60),
             )
 
         async def finish_step(event, started: float, cmd_id="", status=DONE, error=""):
