@@ -14,7 +14,9 @@ public class AudioCueBankTests
             "..", "..", "..", "assets", "voice", "manifest.json"));
         if (!File.Exists(manifest))
         {
-            manifest = @"d:\freefall\VoxClick\clients\windows-gui\assets\voice\manifest.json";
+            manifest = Path.GetFullPath(Path.Combine(
+                AppContext.BaseDirectory,
+                "..", "..", "..", "assets", "voice", "manifest.json"));
         }
 
         var bank = new AudioCueBank();

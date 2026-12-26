@@ -48,7 +48,7 @@ irm https://raw.githubusercontent.com/Vansh-Sharmaa/voxclick/main/install.ps1 | 
    dotnet build clients\windows-gui\VoxClick.Windows.csproj -c Release -r win-x64
    ```
 
-3. Start the app by double-clicking **`run-voxclick.bat`**.
+3. Start the app by launching `clients\windows-gui\bin\Release\net9.0-windows10.0.19041.0\win-x64\VoxClick.Windows.exe`.
 
 On first launch, onboarding walks you through picking a model and pasting a key (stored in Windows Credential Manager). Pick **Demo** to try it with no key and no network. The brain and the engine are started for you; the app lives in the tray after that.
 
