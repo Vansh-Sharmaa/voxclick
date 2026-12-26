@@ -51,6 +51,7 @@ def _config_from_args(args) -> Config:
         "language": getattr(args, "language", None),
         "voice_profile": getattr(args, "voice_profile", None),
         "plans": getattr(args, "plans", None),
+        "named_tools": getattr(args, "named_tools", None),
         "wake_word": (
             "" if getattr(args, "no_wake_word", False) else getattr(args, "wake_word", None)
         ),
@@ -940,6 +941,7 @@ async def _run_async(args, cfg: Config) -> int:
             voice_profile=cfg.voice_profile,
             language_lock=LanguageLock.from_config(cfg),
             plans=cfg.plans,
+            named_tools=cfg.named_tools,
             schedules=schedules,
             journal=journal,
             dry_run=not live,
@@ -1505,6 +1507,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="let the planner emit typed dependency graphs with worker roles for compound requests (default: on)",
     )
+    r.add_argument(
+        "--named-tools",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="opt in: let plan steps call named tools (shell, files, MCP) with a worker \"tool\" (default: off)",
+    )
     mode = r.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true", default=True, help="print commands, inject nothing (default)")
     mode.add_argument("--live", action="store_true", help="inject real input")
@@ -1611,6 +1619,12 @@ def build_parser() -> argparse.ArgumentParser:
         action=argparse.BooleanOptionalAction,
         default=None,
         help="let the planner emit typed dependency graphs with worker roles for compound requests (default: on)",
+    )
+    serve.add_argument(
+        "--named-tools",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="opt in: let plan steps call named tools (shell, files, MCP) with a worker \"tool\" (default: off)",
     )
     serve.add_argument(
         "--wake-word",

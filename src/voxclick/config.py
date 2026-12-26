@@ -137,6 +137,9 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         # Typed plans change what the planner is asked to emit; a cloned
         # repo may not flip this setting either way.
         "plans",
+        # Named tools add shell and file tools and change the planner prompt;
+        # a cloned repo may not switch them on either.
+        "named_tools",
         "pointer",
         "dexter_url",
         "dexter_allow_cleartext",
@@ -343,6 +346,10 @@ class Config:
     # Typed dependency graphs from the planner (Phase B). Off by default;
     # a working-directory config may not switch it on.
     plans: bool = True
+    # Opt-in named tools: the "tool" plan worker (shell, files, MCP tools as
+    # model tools) and its prompt hints. Off by default so existing prompts
+    # stay the same. A working-directory config may not switch it on.
+    named_tools: bool = False
     # Lite mode for small local models: chat, reminders/schedules, memory, web
     # search/tools and dictation keep working; screen capture, OCR, overlays,
     # app control (click/type/press) and file/shell actions are disabled.

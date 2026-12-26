@@ -38,6 +38,7 @@ SM_XVIRTUALSCREEN = 76
 SM_YVIRTUALSCREEN = 77
 SM_CXVIRTUALSCREEN = 78
 SM_CYVIRTUALSCREEN = 79
+SM_SWAPBUTTON = 23
 
 ULONG_PTR = ctypes.c_size_t
 
@@ -220,6 +221,15 @@ class WindowsBackend:
             flags |= KEYEVENTF_EXTENDEDKEY
         return [_key_input(vk=vk, scan=scan, flags=flags)]
 
+    def _logical_button(self, button: str) -> str:
+        """Map logical 'left'/'right' to physical button when Windows has swapped buttons."""
+        if button not in ("left", "right"):
+            return button
+        get_metric = getattr(self._user32, "GetSystemMetrics", None)
+        if get_metric is not None and get_metric(SM_SWAPBUTTON):
+            return "right" if button == "left" else "left"
+        return button
+
     def post(self, e: OSEvent) -> None:
         if e.kind == "sleep":
             time.sleep(e.ms / 1000.0)
@@ -233,11 +243,11 @@ class WindowsBackend:
             if e.kind == "mouse_down":
                 if e.button not in BUTTON_DOWN:
                     raise ValueError(f"unknown mouse button {e.button!r}")
-                inputs.append(_mouse_input(BUTTON_DOWN[e.button]))
+                inputs.append(_mouse_input(BUTTON_DOWN[self._logical_button(e.button)]))
             elif e.kind == "mouse_up":
                 if e.button not in BUTTON_UP:
                     raise ValueError(f"unknown mouse button {e.button!r}")
-                inputs.append(_mouse_input(BUTTON_UP[e.button]))
+                inputs.append(_mouse_input(BUTTON_UP[self._logical_button(e.button)]))
             elif e.kind == "scroll":
                 # OSEvent scroll deltas are CGEvent line units: vertical negative
                 # = down (Windows wheel negative = down), horizontal positive =

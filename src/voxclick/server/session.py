@@ -39,6 +39,7 @@ from ..clock import SessionClock
 from ..commands import MAX_TYPE_CHARS, Command, parse_line, quote
 from ..decide import Question, get_decider
 from ..providers import get_provider
+from ..providers._http import prewarm as prewarm_http
 from ..redact import error_text, redact
 from ..safety.targets import authorize_send, user_typed_targets
 from ..schedules import ScheduleStore, format_when
@@ -55,6 +56,8 @@ from ..tasks import TaskStore
 from ..tasks.recovery import DONE, FAILED, RunJournal
 from ..tasks.routines import Recording
 from ..tools import ToolBelt, ToolRequest, ToolUnavailable, match_requests, parse_send_instruction
+from ..tools.pipeline import build_pipeline
+from ..tools.session_log import SessionLog
 from ..activity import ActivityStore
 from ..approvals import ApprovalStore
 from ..skills import SkillStore, has_sensitive_actions
@@ -368,6 +371,15 @@ _BACKGROUND_RE = re.compile(
 _NON_REPLAY_VERBS = frozenset(
     {"say", "answer", "el_answer", "done", "plan", "task", "wait", "sleep", "note", "inspect", "remind"}
 )
+# Workflow learning ignores lines that are not actions (replies, notes,
+# inspections, drawings): only what VoxClick does on screen becomes a step.
+_LESSON_IGNORED_VERBS = (
+    frozenset(
+        {"say", "answer", "el_answer", "done", "plan", "task", "note", "inspect", "remind",
+         "point_at", "el_point", "focus", "el_focus", "copy"}
+    )
+    | draw.ALL_DRAW_VERBS
+)
 _YES_WORDS = frozenset(
     {
         "yes", "yeah", "yep", "yup", "allow", "approve", "approved", "ok", "okay", "confirm",
@@ -510,6 +522,9 @@ class Session:
         self.app_notes = getattr(cfg, "app_notes", True)  # per-app notes in the prompt
         self.lite_mode = bool(getattr(cfg, "lite_mode", False))
         self.learn_skills_auto = bool(getattr(cfg, "learn_skills_auto", False))
+        # Active workflow lesson ("learn workflow <name>", workflow_learning.py)
+        # or None. Only typed bar commands change what is being learned.
+        self.lesson = None
         self.last_run_info = None
         self.last_error = None
         self.capabilities = set()
@@ -560,6 +575,18 @@ class Session:
             self.mcp_manager = MCPConnectionManager(cfg.data_dir)
         else:
             self.mcp_manager = None
+        # Append-only session log (replay, fork, resume) and the shared tool
+        # pipeline: every named tool, shell/file tool and MCP call goes through it.
+        self.session_log = SessionLog(Path(cfg.data_dir) / "session-log.jsonl") if getattr(cfg, "data_dir", "") else None
+        self.tool_pipeline = build_pipeline(
+            self.toolbelt,
+            mcp=None if self.lite_mode else self.mcp_manager,
+            log=self.session_log,
+            approve=self.request_tool_approval,
+            dry_run_fn=lambda: self.mode == "dry-run",
+            confirmations=getattr(cfg, "confirmations", True),
+            profile="core" if self.lite_mode else "power",
+        )
         self._open_turns = {}
         self._open_routes: dict[int, str] = {}
         if getattr(cfg, "log_sessions", False):
@@ -1012,6 +1039,19 @@ class Session:
         await self.boot_recovery()
         if self.warming is None and split_spec(self.cfg.provider)[0] in WARM_VENDORS:
             self.warming = asyncio.create_task(self.warm_provider())
+        self._schedule_http_prewarm()
+
+    def _schedule_http_prewarm(self):
+        """Best-effort TCP+TLS warm-up for non-scripted planner/decider origins."""
+        for spec in (self.cfg.provider, getattr(self.cfg, "fast_model", ""), self.cfg.decider):
+            if not spec or scripted(spec):
+                continue
+            vendor = split_spec(spec)[0]
+            if vendor in WARM_VENDORS:
+                continue
+            url = self.cfg.base_url(vendor)
+            if url:
+                asyncio.create_task(prewarm_http(url))
 
     async def warm_provider(self):
         """Get the configured planner ready while the user is still speaking:
@@ -1623,9 +1663,12 @@ class Session:
                 voice_profile=cfg.voice_profile,
                 language_lock=LanguageLock.from_config(cfg),
                 plans=cfg.plans,
+                named_tools=getattr(cfg, "named_tools", False),
                 schedules=self.schedules,
                 journal=self.recovery,
                 toolbelt=self.toolbelt,
+                tool_pipeline=None if self.lite_mode else getattr(self, "tool_pipeline", None),
+                session_log=getattr(self, "session_log", None),
                 browser=None if self.lite_mode else (self._open_browser if getattr(cfg, "browser", "off") != "off" else None),
                 browser_settings=self.browser_settings,
                 approve=self.request_tool_approval,
@@ -1807,6 +1850,12 @@ class Session:
             remember_match = re.fullmatch(r"remember\s+how\s+to\s+do\s+this(?:\s+as\s+(.+))?", text.strip(), re.I)
             if remember_match:
                 return await self._remember_last_run(text, (remember_match.group(1) or "").strip(), user=user)
+            # Workflow learning: "learn workflow <name>", "review workflow",
+            # "cancel workflow" (src/voxclick/workflow_learning.py). Reserved
+            # like workflow commands: malformed ones never reach a model.
+            handled = await self.maybe_learn_workflow(text, user=user)
+            if handled is not None:
+                return handled
             # Saved workflows: "save workflow ...", "run workflow ... with ...",
             # "delete workflow ...", "list workflows" (src/voxclick/workflows.py).
             handled = await self.maybe_workflow(text, mode, decider, user=user)
@@ -2559,6 +2608,8 @@ class Session:
                 self.stopped.add(t.id)
                 log(f"task {t.id} {result.status}: {message}")
                 await self.emit("error", code=result.status, message=message)
+            # Workflow learning sees only what actually ran in this task.
+            self._lesson_observe(b, ok=result.status == "done")
         except TimeoutError:
             status = "timeout"
             message = "Task exceeded its time limit"
@@ -2597,6 +2648,124 @@ class Session:
         log(f"task {t.id} failed: {message}")
         await self.emit("error", code="task", message=message)
 
+    # ---------------------------------------------------- workflow learning
+    async def maybe_learn_workflow(self, text, *, user=False):
+        """Handle "learn workflow <name>", "review workflow" and "cancel
+        workflow" without a model (src/voxclick/workflow_learning.py).
+        Returns the task description when the text was one of these commands,
+        else None (the text goes on to workflows, instant matching or the
+        planner). Malformed learning commands are answered here and never
+        reach a model."""
+        from ..workflow_learning import WorkflowLesson, learning_command
+
+        cmd = learning_command(text)
+        if cmd is None:
+            return None
+        action = cmd["action"]
+        if action == "learn":
+            self.lesson = WorkflowLesson(cmd["name"])
+            note = (
+                f'Learning workflow "{cmd["name"]}". Do the steps one at a time, '
+                "then type review workflow."
+            )
+            return await self._lesson_note(text, note, user=user)
+        if action == "cancel":
+            had = self.lesson is not None
+            self.lesson = None
+            note = "Workflow learning cancelled." if had else "No workflow is being learned."
+            return await self._lesson_note(text, note, user=user)
+        if action == "review":
+            lesson = self.lesson
+            if lesson is None:
+                return await self._lesson_note(
+                    text, "No workflow is being learned. Start with: learn workflow <name>", user=user
+                )
+            if lesson.failed:
+                return await self._lesson_note(
+                    text,
+                    f'Draft for "{lesson.name}" was discarded: {lesson.reason}. '
+                    f"Start again with learn workflow {lesson.name}.",
+                    user=user,
+                )
+            draft = lesson.draft()
+            if draft is None:
+                return await self._lesson_note(
+                    text,
+                    f'Nothing to save for "{lesson.name}" yet. Do the steps one at a time, then review workflow.',
+                    user=user,
+                )
+            return await self._lesson_note(text, f"Draft ({len(lesson.lines)} step(s)): {draft}", user=user)
+        return await self._lesson_note(
+            text,
+            "Use: learn workflow <name> (letters, digits, spaces, - or _), review workflow, or cancel workflow.",
+            user=user,
+        )
+
+    async def _lesson_note(self, text, note, *, user=False):
+        t = self.tasks.add(text, activate=True)
+        if user:
+            self.user_tasks.add(t.id)
+        self.tasks.note(note, t.id)
+        await self.emit("say", text=note)
+        self.tasks.done(t.id)
+        await self.publish_tasks(t.id)
+        return self.describe(t)
+
+    def _lesson_lines(self, b) -> list[str] | None:
+        """Executed command lines for an active lesson, or None when they
+        cannot be learned: a failed/denied step, or an element line whose
+        control has no visible name to replay by."""
+        lines: list[str] = []
+        for m in getattr(b, "timings", []):
+            if m.extra.get("error") or m.extra.get("verdict") == "deny":
+                return None
+            raw = (m.command or "").split("  [", 1)[0].strip()
+            if not raw:
+                continue
+            # Element ids are turn-specific: replay them by the control's
+            # visible name instead (`click Search`, `type "x" into Search`).
+            el_line = re.match(r"^(press|click|type|focus|point)\s+#\d+\b(.*)$", raw, re.I)
+            if el_line:
+                verb = el_line.group(1).lower()
+                if verb in {"focus", "point"}:
+                    continue  # not an action a learned workflow records
+                name = str(m.extra.get("element_name") or "").strip()
+                if not name:
+                    return None
+                if verb in {"press", "click"}:
+                    lines.append(f"click {name}")
+                else:  # type #N "text"
+                    parsed = parse_line("type" + el_line.group(2))
+                    if not isinstance(parsed, Command) or not parsed.args.get("text"):
+                        return None
+                    lines.append(f"type {quote(str(parsed.args['text']))} into {name}")
+                continue
+            parsed = parse_line(raw)
+            if isinstance(parsed, Command) and parsed.verb in _LESSON_IGNORED_VERBS:
+                continue
+            lines.append(raw)
+        return lines
+
+    def _lesson_observe(self, b, *, ok: bool) -> None:
+        """Record a task's executed steps into the active lesson. A failed,
+        interrupted or unverifiable task discards the draft (OpenSky 0.9.8+
+        rule: dropping one step could turn the next key into another action)."""
+        lesson = self.lesson
+        if lesson is None or lesson.failed:
+            return
+        if not ok:
+            lesson.lines = []
+            lesson.failed = True
+            lesson.reason = "a step did not finish or was not verified"
+            return
+        lines = self._lesson_lines(b)
+        if lines is None:
+            lesson.lines = []
+            lesson.failed = True
+            lesson.reason = "a step could not be identified"
+            return
+        lesson.add(lines)
+
     # ----------------------------------------------------------- workflows
     async def maybe_workflow(self, text, mode=None, decider=None, user=False):
         """Handle "save/run/delete/list workflow ..." without a model.
@@ -2612,6 +2781,9 @@ class Session:
         try:
             if action == "save":
                 key = store.save(name, value)
+                # Saving the draft ends its lesson.
+                if self.lesson is not None and self.lesson.name == key:
+                    self.lesson = None
                 return await self._workflow_notice(
                     text, f'Workflow "{key}" saved. Run it with: run workflow {key}', user=user
                 )
@@ -2669,6 +2841,11 @@ class Session:
         b = None
         status = "stopped"
         result = None
+        if self.lesson is not None and not self.lesson.failed:
+            # A saved workflow is not a step to learn: discard the draft.
+            self.lesson.lines = []
+            self.lesson.failed = True
+            self.lesson.reason = "a saved workflow run cannot be recorded while learning"
         try:
             async with asyncio.timeout(self.cfg.max_seconds):
                 await self.fresh()
@@ -2778,6 +2955,7 @@ class Session:
                 await self.emit("error", code="local", message=f"Local mode could not run “{t.title[:80]}”: {why}"[:300])
             else:
                 status = "done"
+            self._lesson_observe(b, ok=status == "done")
         except TimeoutError:
             status = "timeout"
             self.stopped.add(t.id)
@@ -2962,6 +3140,8 @@ class Session:
                 await self.emit("error", code="instant", message=f"“{t.title[:80]}” did not run: {why}"[:300])
             else:
                 status = "done"
+            if not remind_only:
+                self._lesson_observe(b, ok=status == "done")
         except instant.InstantError as exc:
             self.stopped.add(t.id)
             self.tasks.note(str(exc), t.id)
@@ -3228,6 +3408,8 @@ class Session:
                 await self.publish_tasks()
             return
         self.stopping = True
+        # Stop discards a workflow lesson's draft (OpenSky 0.9.8+ rule).
+        self.lesson = None
         try:
             cancelled = []
             self.drop_audio()
@@ -3424,6 +3606,9 @@ class Session:
             cleanup.push_async_callback(self.live_stop, notify=False)
             if self.mcp_manager is not None:
                 cleanup.push_async_callback(self.mcp_manager.aclose)
+            pipeline = getattr(self, "tool_pipeline", None)
+            if pipeline is not None:
+                cleanup.push_async_callback(pipeline.aclose)
             if self.warming and not self.warming.done():
                 self.warming.cancel()  # a half-started app-server is closed by shared_client
                 with suppress(asyncio.CancelledError):

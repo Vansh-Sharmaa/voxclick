@@ -23,8 +23,8 @@ from typing import Any
 ROLES = ("navigator", "operator", "verifier", "reporter")
 # Concrete workers the brain can dispatch. Each maps to one of the roles
 # above when a step names a worker without an explicit role.
-WORKERS = ("desktop", "browser", "verifier", "reporter", "research", "mail", "calendar", "mcp")
-TOOL_WORKERS = frozenset({"research", "mail", "calendar", "mcp"})
+WORKERS = ("desktop", "browser", "verifier", "reporter", "research", "mail", "calendar", "mcp", "tool")
+TOOL_WORKERS = frozenset({"research", "mail", "calendar", "mcp", "tool"})
 WORKER_ROLES = {
     "desktop": "operator",
     "browser": "navigator",
@@ -34,6 +34,7 @@ WORKER_ROLES = {
     "mail": "operator",
     "calendar": "navigator",
     "mcp": "operator",
+    "tool": "operator",
 }
 EXCLUSIVE_ROLES = frozenset({"operator"})
 SAFE_ACTIONS = frozenset({"query", "read", "inspect", "say", "note", "open"})
@@ -375,7 +376,8 @@ class Scheduler:
                         if step.role in EXCLUSIVE_ROLES:
                             await lock.acquire()
                         try:
-                            limit = self.retries + 1 if step.retryable else 1
+                            # Tool workers can have side effects (mail, MCP, shell, files): never replay them.
+                            limit = self.retries + 1 if step.retryable and step.worker not in TOOL_WORKERS else 1
                             for attempt in range(limit):
                                 attempts += 1
                                 if cancel is not None and cancel.is_set():

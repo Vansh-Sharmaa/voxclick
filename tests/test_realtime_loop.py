@@ -122,6 +122,25 @@ def test_risk_batcher_cache_avoids_repeat_question_on_same_observation():
     assert batch.cache_hits == 1
 
 
+def test_risk_batcher_concurrent_flush_does_not_drop_verdicts():
+    """The end-of-stream flush must await, not cancel, an in-flight timer flush."""
+    gate = SafetyGate(decider=FakeDecider(delay_s=0.05), mode="mutating", threshold=0.6, platform="windows")
+    batch = RiskBatcher(gate, coalesce_s=0.01)
+    f = frame()
+
+    async def run():
+        futs = [batch.submit(cmd(line), frame=f, context="Task: x")[0] for line in ("click 10 10", "press return")]
+        await asyncio.sleep(0.04)  # the coalescing timer is already awaiting the decider
+        await batch.flush()  # the stream ends while that flush is in flight
+        async with asyncio.timeout(2):
+            return await asyncio.gather(*futs)
+
+    verdicts = asyncio.run(run())
+    assert len(verdicts) == 2
+    assert all(v.action in ("allow", "confirm") for v in verdicts)
+    assert batch.decider_calls == 1
+
+
 def test_risk_batcher_fails_closed_when_decider_is_unreachable():
     class Dead:
         name = "dead"

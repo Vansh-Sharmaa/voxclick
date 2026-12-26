@@ -2525,6 +2525,12 @@
             "integer",
             "string"
           ]
+        },
+        "saw": {
+          "type": "string"
+        },
+        "did": {
+          "type": "string"
         }
       },
       "examples": [

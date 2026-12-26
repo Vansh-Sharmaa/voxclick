@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import json
 from typing import Any, AsyncIterator
 
@@ -14,12 +15,14 @@ from .base import ProviderError, StreamTiming
 
 DEFAULT_TIMEOUT = httpx.Timeout(connect=10.0, read=60.0, write=30.0, pool=10.0)
 USER_AGENT = "voxclick/0.1"
+_HTTP2_AVAILABLE = importlib.util.find_spec("h2") is not None
 
 # base URL -> (event loop, pooled client). An httpx.AsyncClient belongs to
 # the loop that first used it (its pool holds loop-owned sockets and locks),
 # so a client from a finished loop must never be handed to the next one: the
 # CLI runs several asyncio.run() blocks in one process.
 _clients: dict[str, tuple[asyncio.AbstractEventLoop, httpx.AsyncClient]] = {}
+_prewarmed: set[tuple[asyncio.AbstractEventLoop, str]] = set()
 
 
 def _origin(url: str) -> str:
@@ -33,16 +36,37 @@ def client(base_url: str = "") -> httpx.AsyncClient:
     loop = asyncio.get_running_loop()
     entry = _clients.get(base_url)
     if entry is None or entry[0] is not loop or entry[1].is_closed:
+        parsed = httpx.URL(base_url) if base_url else None
+        use_h2 = _HTTP2_AVAILABLE and parsed is not None and parsed.scheme == "https"
         # Match doctor: a local model should not require NO_PROXY to be reachable.
         c = httpx.AsyncClient(
             timeout=DEFAULT_TIMEOUT,
             headers={"user-agent": USER_AGENT},
-            trust_env=not _is_loopback(httpx.URL(base_url).host),
+            trust_env=not _is_loopback(parsed.host if parsed is not None else None),
+            http2=use_h2,
         )
         _clients[base_url] = (loop, c)
     else:
         c = entry[1]
     return c
+
+
+async def prewarm(url: str, *, timeout_s: float = 2.0) -> None:
+    """Best-effort TCP+TLS warm-up for an origin; never raises or blocks callers."""
+    if not url:
+        return
+    try:
+        origin = _origin(url)
+        if not origin or origin.startswith("://"):
+            return
+        loop = asyncio.get_running_loop()
+        key = (loop, origin)
+        if key in _prewarmed:
+            return
+        _prewarmed.add(key)
+        await client(origin).head(origin, timeout=timeout_s)
+    except Exception:
+        pass
 
 
 async def aclose_all() -> None:

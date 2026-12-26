@@ -176,6 +176,9 @@ class BrainConfig:
     # Typed dependency graphs from the planner (Phase B). Off by default:
     # the ordinary line grammar is unchanged until the user opts in.
     plans: bool = False
+    # Opt-in named tools (the "tool" plan worker and its prompt hints).
+    # Off by default so existing prompts stay the same.
+    named_tools: bool = False
     # Reminder store (schedules.ScheduleStore). When set, the planner can
     # emit `remind "text" at 6` lines and the brain records them.
     schedules: Any = None
@@ -214,6 +217,11 @@ class BrainConfig:
     loop_trace: bool = False
     # Optional async callback(namespaced_name, arguments) for enabled MCP tools.
     mcp_call: Any = None
+    # Shared tool pipeline (named tools, shell/files, MCP as tools) and the
+    # append-only session log. Both are optional: the loop builds a pipeline
+    # from the toolbelt when none is set.
+    tool_pipeline: Any = None
+    session_log: Any = None
     # Ordered fallback Provider instances/specs and optional offline local Provider.
     fallback_providers: list[Any] = field(default_factory=list)
     offline_provider: Any = None
@@ -296,6 +304,40 @@ class Printer:
 def _mono_to_session(clock: SessionClock, mono: float | None) -> float | None:
     return None if mono is None else clock.from_mono(mono)
 
+
+
+def _resolve_named_step(line: str, table) -> tuple[str | None, str]:
+    """Rewrite a control-by-name workflow step against the current element
+    table into the id-based line the parser understands.
+
+    `click <name>` -> `press #N`; `type "<text>" into <name>` -> `type #N "<text>"`.
+    A saved workflow stores a control's visible name, never an id or a
+    coordinate (OpenSky 0.9.8+ workflow templates). The name must match
+    exactly one enabled control now, or (None, reason) is returned: fail closed.
+    """
+    from ..workflows import named_step
+
+    step = named_step(line)
+    if step is None:
+        return line, ""
+    el, why = _find_named_element(table, step["name"])
+    if el is None:
+        return None, why
+    if el.get("enabled") is False:
+        return None, f"control {step['name']!r} is disabled"
+    elements = getattr(table, "elements", None) or {}
+    n = next((k for k, v in elements.items() if v is el), None)
+    if n is None:
+        return None, f"control {step['name']!r} is not in the element table"
+    if step["kind"] == "click":
+        return f"press #{n}", ""
+    token = str(step["text"] or "").strip()
+    if token[:1] not in {'"', "'"}:
+        token = quote(token)  # a bare literal must not read as prose or a key
+    parsed = parse_line("type " + token)
+    if not isinstance(parsed, Command) or not parsed.args.get("text"):
+        return None, "type step needs text"
+    return f"type #{n} {quote(parsed.args['text'])}", ""
 
 
 def _find_named_element(table, name: str) -> tuple[dict | None, str]:
@@ -528,6 +570,11 @@ class Brain:
         # right after an action: a video, a ticker, an animated ad.
         self._changing_areas: list[list[int]] = []
         self._repeat_blocked: list[str] = []  # display lines for the stuck result
+        if self.cfg.tool_pipeline is not None and self.cfg.named_tools and not self.cfg.guide and not self.cfg.lite_mode:
+            hint = self.cfg.tool_pipeline.registry.prompt_hint()
+            if hint:
+                self.hints.append(hint)
+                self.private_hints.append(hint)
 
     # ------------------------------------------------------------------ utils
     @staticmethod
@@ -1653,6 +1700,7 @@ class Brain:
             draw_visible=self.cfg.draw_visible and not self.cfg.lite_mode,
             voice_profile=self.cfg.voice_profile,
             plans=self.cfg.plans,
+            named_tools=self.cfg.named_tools,
             reminders=self.cfg.schedules is not None,
             lite_mode=self.cfg.lite_mode,
         )
@@ -1731,6 +1779,7 @@ class Brain:
                     draw_visible=False,
                     voice_profile=self.cfg.voice_profile,
                     plans=self.cfg.plans,
+                    named_tools=False,
                     reminders=self.cfg.schedules is not None,
                     lite_mode=True,
                 )
@@ -2368,6 +2417,26 @@ class Brain:
                 return await self.cfg.mcp_call(tool_name, tool_args)
             except (ToolUnavailable, PermissionError) as exc:
                 raise PlanError(f"step {step.id}: {exc}") from exc
+        if step.worker == "tool":
+            text = context.render(step.instruction, step) if step.instruction else context.render(step.line, step) if step.line else ""
+            pipe = self.cfg.tool_pipeline
+            if pipe is None:
+                from ..tools.pipeline import build_pipeline
+
+                pipe = build_pipeline(
+                    belt,
+                    approve=self.cfg.approve,
+                    dry_run=self.cfg.dry_run,
+                    confirmations=getattr(self.gate, "confirmations", True),
+                    log=self.cfg.session_log,
+                )
+                self.cfg.tool_pipeline = pipe
+            location = belt.settings.weather_location if isinstance(belt, ToolBelt) else ""
+            try:
+                result = await pipe.execute_text(text.strip(), belt=belt, default_location=location)
+            except (ToolUnavailable, PermissionError) as exc:
+                raise PlanError(f"step {step.id}: {exc}") from exc
+            return result.output
         if not isinstance(belt, ToolBelt):
             raise PlanError(f"step {step.id}: tools are not available in this session")
         text = context.render(step.instruction, step) if step.instruction else context.render(step.line, step) if step.line else ""
@@ -2684,8 +2753,15 @@ class Brain:
                     frame = self.ring.newest() or frame
                     continue
                 table = self.elements.for_frame(frame.width, frame.height) if self.elements else None
-                cmd = parse_line(line, width=frame.width, height=frame.height, elements=table)
-                if not isinstance(cmd, Command) or "\n" in line or "\r" in line:
+                # Named-control workflow steps (`click Search`, `type "x" into
+                # Search`) resolve against this frame's element table now.
+                resolved, why = _resolve_named_step(line, table)
+                if resolved is None:
+                    result.status = "stopped" if self.killswitch.stopped else "error"
+                    result.error = f"line {i} skipped: {why}"
+                    break
+                cmd = parse_line(resolved, width=frame.width, height=frame.height, elements=table)
+                if not isinstance(cmd, Command) or "\n" in resolved or "\r" in resolved:
                     result.status, result.error = "error", f"invalid workflow line {i}: {line[:80]}"
                     break
                 if pending and cmd.verb in MUTATING:
@@ -2794,6 +2870,12 @@ class Brain:
     async def _run(self, task: str) -> RunResult:
         self.task = task
         start = self.clock.now()
+        log = self.cfg.session_log
+        if log is not None:
+            try:
+                log.append("task_start", task=str(task)[:2000])
+            except Exception:
+                pass
         if self.tasks.active() is None:
             if self.note_task_id is None:
                 self.tasks.add(task, activate=True)
@@ -3002,6 +3084,18 @@ class Brain:
             commands=result.commands,
             error=result.error or "",
         )
+        if log is not None:
+            try:
+                log.append(
+                    "run_done",
+                    status=result.status,
+                    turns=turn,
+                    commands=result.commands,
+                    summary=result.summary,
+                    error=result.error,
+                )
+            except Exception:
+                pass
         return result
 
 

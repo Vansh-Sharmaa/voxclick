@@ -30,6 +30,8 @@ def mock_http(handler):
         patch("httpx.AsyncClient", return_value=client),
         patch("voxclick.decide.openai_decisions.client", return_value=client),
         patch("voxclick.decide.nemotron.client", return_value=client),
+        patch("voxclick.decide.jev.client", return_value=client),
+        patch("voxclick.providers.openai_responses.client", return_value=client),
     ):
         yield client
 

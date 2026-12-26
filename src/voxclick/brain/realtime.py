@@ -256,7 +256,7 @@ class RiskBatcher:
         self.max_batch = max_batch
         self._pending: list[_RiskItem] = []
         self._timer: asyncio.Task | None = None
-        self._flushed = False
+        self._flushing: asyncio.Task | None = None
         self._cache: OrderedDict[tuple[str, str, str, tuple[str, ...]], Verdict] = OrderedDict()
         self.decider_calls = 0
         self.questions_batched = 0
@@ -326,14 +326,33 @@ class RiskBatcher:
         await self.flush()
 
     async def flush(self) -> None:
-        """Send all queued risk questions in one request. Idempotent."""
-        if self._timer is not None and self._timer is not asyncio.current_task() and not self._timer.done():
+        """Send all queued risk questions in one request. Idempotent.
+
+        A caller may arrive while the coalescing timer's flush is already
+        awaiting the decider (the normal case when the stream ends right after
+        risky lines). Cancel only the *pending* timer, never an in-flight
+        flush: cancelling it would drop the resolved verdicts and leave the
+        dispatcher waiting on futures that never complete.
+        """
+        if (
+            self._timer is not None
+            and self._timer is not asyncio.current_task()
+            and self._timer is not self._flushing
+            and not self._timer.done()
+        ):
             self._timer.cancel()
-        if self._flushed or not self._pending:
-            return
-        self._flushed = True
-        items = self._pending
-        self._pending = []
+        if self._flushing is not None and self._flushing is not asyncio.current_task() and not self._flushing.done():
+            await asyncio.shield(self._flushing)
+        while self._pending:
+            items = self._pending
+            self._pending = []
+            self._flushing = asyncio.current_task()
+            try:
+                await self._send(items)
+            finally:
+                self._flushing = None
+
+    async def _send(self, items: list[_RiskItem]) -> None:
         first_frame = items[0].frame
         context = items[0].context
         batch_items = [
@@ -364,6 +383,8 @@ class RiskBatcher:
         """Cancel the timer and any unresolved futures (on stream error)."""
         if self._timer is not None and not self._timer.done():
             self._timer.cancel()
+        if self._flushing is not None and self._flushing is not asyncio.current_task() and not self._flushing.done():
+            self._flushing.cancel()
         for it in self._pending:
             if not it.future.done():
                 it.future.cancel()

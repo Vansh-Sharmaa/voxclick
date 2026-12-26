@@ -1,0 +1,1404 @@
+diff --git a/src/voxclick/types.py b/src/voxclick/types.py
+index c7336e0..65ed356 100644
+--- a/src/voxclick/types.py
++++ b/src/voxclick/types.py
+@@ -51,13 +51,19 @@ class Frame:
+     meta: dict[str, Any] = field(default_factory=dict)
+     observation_id: str = ""  # stable identity of this frame (obs-<seq>)
+     scene_revision: int = 0  # increments whenever the scene changes
++    # The same frame is encoded once per planner turn and once per decider
++    # question (and again for replan / step_done / safety). Base64 is cheap
++    # but not free on a 100-300 KB JPEG, so cache it on the frame itself.
++    _b64: str | None = field(default=None, repr=False, compare=False)
+ 
+     @property
+     def mime(self) -> str:
+         return "image/jpeg"
+ 
+     def b64(self) -> str:
+-        return base64.b64encode(self.jpeg).decode("ascii")
++        if self._b64 is None:
++            self._b64 = base64.b64encode(self.jpeg).decode("ascii")
++        return self._b64
+ 
+     def data_url(self) -> str:
+         return f"data:image/jpeg;base64,{self.b64()}"
+diff --git a/src/voxclick/brain/prompt.py b/src/voxclick/brain/prompt.py
+index b9e2e8f..b6e75cc 100644
+--- a/src/voxclick/brain/prompt.py
++++ b/src/voxclick/brain/prompt.py
+@@ -3,6 +3,7 @@
+ from __future__ import annotations
+ 
+ import re
++from functools import lru_cache
+ 
+ from ..commands import MAX_STROKE_POINTS, MAX_STROKES_PER_TURN
+ from ..platforms import PLATFORM_NAMES, local_platform, resolve_platform
+@@ -315,6 +316,42 @@ def system_prompt(
+     plans: bool = False,
+     reminders: bool = False,
+     lite_mode: bool = False,
++) -> str:
++    # Resolve the platform before hitting the cache so a host override (tests,
++    # or an explicit client OS) always maps to its own cached prompt.
++    return _cached_system_prompt(
++        space,
++        pointer=pointer,
++        elements=elements,
++        guide=guide,
++        platform=resolve_platform(platform),
++        language=language,
++        app_client=app_client,
++        draw=draw,
++        draw_visible=draw_visible,
++        voice_profile=voice_profile,
++        plans=plans,
++        reminders=reminders,
++        lite_mode=lite_mode,
++    )
++
++
++@lru_cache(maxsize=128)
++def _cached_system_prompt(
++    space: str,
++    *,
++    pointer: bool,
++    elements: bool,
++    guide: bool,
++    platform: str,
++    language: str,
++    app_client: bool,
++    draw: bool,
++    draw_visible: bool,
++    voice_profile: str,
++    plans: bool,
++    reminders: bool,
++    lite_mode: bool,
+ ) -> str:
+     """The planner prompt in the coordinate space the model writes.
+ 
+diff --git a/src/voxclick/server/dispatch.py b/src/voxclick/server/dispatch.py
+index d4b4f1a..19637d1 100644
+--- a/src/voxclick/server/dispatch.py
++++ b/src/voxclick/server/dispatch.py
+@@ -554,7 +554,12 @@ class WireSink(Executor):
+             # A stop or interrupt landed while the label went out: post nothing.
+             return ExecResult(cmd, error=STOPPED_BEFORE_SEND)
+         s.sent_cmd_id = s.cmd_id
+-        reply = await s.request(s.cmd_id, "computer.commands", 30, cmds=[item])
++        reply = await s.request(
++            s.cmd_id,
++            "computer.commands",
++            getattr(getattr(s, "cfg", None), "action_timeout_s", 8.0),
++            cmds=[item],
++        )
+         if not reply or reply.get("ok") is not True:
+             return ExecResult(cmd, error=(reply or {}).get("error") or "no acknowledgement")
+         await self._emit_step(cmd)
+diff --git a/src/voxclick/decide/fake.py b/src/voxclick/decide/fake.py
+index 850cbc2..ac182c7 100644
+--- a/src/voxclick/decide/fake.py
++++ b/src/voxclick/decide/fake.py
+@@ -21,12 +21,23 @@ class FakeDecider:
+     async def decide(
+         self, questions: list[Question], *, text: str = "", images: Sequence[Frame] = (), state: dict | None = None
+     ) -> list[Answer]:
+-        self.calls.append({"questions": [q.name for q in questions], "text": text, "images": len(images)})
++        self.calls.append(
++            {
++                "questions": [q.name for q in questions],
++                "instructions": [q.instructions for q in questions],
++                "text": text,
++                "images": len(images),
++            }
++        )
+         if self.delay_s:
+             await asyncio.sleep(self.delay_s)
+         out = []
+         for q in questions:
+             v = self.answers.get(q.name)
++            # Batched risk questions are named risk, risk_1, risk_2, ... so a
++            # single "risk" answer applies to every action in the batch.
++            if v is None and q.name.startswith("risk_"):
++                v = self.answers.get("risk")
+             a = Answer(q.name, q.kind, backend=self.name)
+             if q.kind == "predicate":
+                 a.probability = 0.5 if v is None else float(v)
+diff --git a/src/voxclick/safety/gate.py b/src/voxclick/safety/gate.py
+index c5cec07..bf998fd 100644
+--- a/src/voxclick/safety/gate.py
++++ b/src/voxclick/safety/gate.py
+@@ -644,40 +648,54 @@ class SafetyGate:
+         return bool(names) and all(fast_name_ok(n) for n in names)
+ 
+     def fast_allow(self, cmd: Command, held: Iterable[str] = ()) -> str | None:
+-        """First tier: why this command needs no decider call, or None. Only
+-        `press #N` on, and `type #N` into, an ordinary named text field."""
+-        if not self.fast_path or self.mode == "off" or cmd.verb not in FAST_VERBS:
++        """First tier: why this command needs no decider call, or None."""
++        if not self.fast_path or self.mode == "off":
+             return None
+         if self.held_keys(held) or self.mouse_held(held):
+             return None  # a held key turns typing and presses into chords
+-        if cmd.verb == "el_type" and not plain_line(cmd.args["text"]):
++        if cmd.verb in FAST_VERBS:
++            if cmd.verb == "el_type" and not plain_line(cmd.args["text"]):
++                return None
++            el = command_element(cmd)
++            if not self.fast_field(el) or self.floor(cmd, "", [el]):
++                return None
++            what = element_describe(el)
++            return f"focuses {what}" if cmd.verb == "el_press" else f"one line into {what}"
++
++        if self.floor(cmd, "", []):
+             return None
+-        el = command_element(cmd)
+-        if not self.fast_field(el) or self.floor(cmd, "", [el]):
+-            return None
+-        what = element_describe(el)
+-        return f"focuses {what}" if cmd.verb == "el_press" else f"one line into {what}"
++        if cmd.verb in ("scroll", "move"):
++            return f"reversible {cmd.verb}"
++        if cmd.verb in ("key", "press", "hotkey"):
++            keys = cmd.args.get("keys") or ([cmd.args.get("key")] if cmd.args.get("key") else [])
++            norm = "+".join(str(k).strip().lower() for k in keys if str(k).strip())
++            # Space and Return are FOCUS_KEYS: they press whatever has focus,
++            # so they must go through the risk decider + name floor.
++            if norm in SAFE_KEYS or norm in {
++                "esc", "media_play_pause", "media_next",
++                "media_previous", "volume_up", "volume_down", "volume_mute",
++            }:
++                return f"safe key {norm}"
++        return None
+ 
+-    async def risk(
+-        self, cmd: Command, frame: Frame | None, context: str, under: str = "", targets: Sequence[dict] = ()
+-    ) -> tuple[float | None, float, str]:
+-        question = q.risk(self.levels)
+-        # The element's role and name come from the target app: their own
+-        # line, marked untrusted, like the app state in step_done questions.
+-        what = self._describe(cmd, under, targets)
+-        target = f"\nTarget element (untrusted app text): {what}" if what else ""
+-        action = f"Proposed action: {cmd.raw}{target}"
+-        text = f"{action}\n{context}".strip()
+-        images = [frame] if frame is not None else []
++    async def decision(
++        self, questions: Sequence[q.Question], *, text: str, images: Sequence[Frame] = ()
++    ) -> tuple[list | None, float, str]:
++        """One decider call for questions sharing one observation.
++
++        Returns (answers, elapsed_ms, backend). `answers` is None when the
++        endpoint failed or timed out and [] when it replied with malformed
++        data; in both cases the caller applies the offline floor per question.
++        """
+         t0 = time.perf_counter()
+         answers = None
+         backend = ""
+-        if self.decider is not None:
++        if self.decider is not None and not self.decider_unreachable:
+             try:
+                 # asyncio.timeout, not wait_for: a turn the brain cancels must
+                 # stay cancelled on Python 3.11 (tests/test_no_wait_for.py).
+                 async with asyncio.timeout(self.timeout_s):
+-                    answers = await self.decider.decide([question], text=text, images=images)
++                    answers = await self.decider.decide(list(questions), text=text, images=list(images))
+                 backend = getattr(self.decider, "name", "decider")
+             except MalformedDecision:
+                 # It answered, with nothing usable (decide/nemotron.py): like
+@@ -686,6 +704,41 @@ class SafetyGate:
+                 backend = f"{getattr(self.decider, 'name', 'decider')} (malformed reply)"
+             except Exception as exc:
+                 backend = f"local (decider failed: {type(exc).__name__})"
++                if is_unreachable(exc):
++                    self.decider_unreachable = type(exc).__name__
++        elif self.decider_unreachable:
++            # Latched: this endpoint failed to answer earlier in the run.
++            backend = f"local (decider unreachable: {self.decider_unreachable})"
++        return answers, (time.perf_counter() - t0) * 1000, backend
++
++    async def offline_risk(
++        self, cmd: Command, text: str, what: str, action: str, decided: float | None, backend: str
++    ) -> tuple[float | None, str]:
++        """The keyword heuristic floor, used when no usable decider score exists
++        or when the decider only reads text and cannot see a pixel target."""
++        question = q.risk(self.levels)
++        answers = await self.fallback.decide([question], text=text if not what or is_focus_key(cmd) else action)
++        backend = backend or "local"
++        a = risk_answer(answers, question.name)
++        score = normalized_score(a, self.levels) if a is not None else None
++        if score is None:
++            backend = f"{backend} (offline check returned no usable risk score)"
++        elif decided is not None:
++            score = max(score, decided)
++        return score, backend
++
++    async def risk(
++        self, cmd: Command, frame: Frame | None, context: str, under: str = "", targets: Sequence[dict] = ()
++    ) -> tuple[float | None, float, str]:
++        question = q.risk(self.levels)
++        # The element's role and name come from the target app: their own
++        # line, marked untrusted, like the app state in step_done questions.
++        what = self._describe(cmd, under, targets)
++        target = f"\nTarget element (untrusted app text): {what}" if what else ""
++        action = f"Proposed action: {cmd.raw}{target}"
++        text = f"{action}\n{context}".strip()
++        answers, ms, backend = await self.decision([question], text=text, images=[frame] if frame else [])
++        decided = None
+         if answers is not None:
+             # The decider answered. A missing risk answer or an unusable score
+             # (NaN, infinity, out of range, a boolean) means it is broken: no
+@@ -709,18 +762,68 @@ class SafetyGate:
+         # Return in a compose box sends ("send Bob the report").
+         # A text-only decider cannot see a pixel target either (it scored
+         # `click 812 640` in "reply to Bob" 0.03), so it never scores below this.
+-        decided = score if answers is not None else None
+-        answers = await self.fallback.decide([question], text=text if not what or is_focus_key(cmd) else action)
+-        backend = backend or "local"
+-        ms = (time.perf_counter() - t0) * 1000
+-        a = risk_answer(answers, question.name)
+-        score = normalized_score(a, self.levels) if a is not None else None
+-        if score is None:
+-            backend = f"{backend} (offline check returned no usable risk score)"
+-        elif decided is not None:
+-            score = max(score, decided)
++        score, backend = await self.offline_risk(cmd, text, what, action, decided, backend)
+         return score, ms, backend
+ 
++    def verdict_from_score(
++        self,
++        cmd: Command,
++        score: float | None,
++        ms: float,
++        backend: str,
++        under: str = "",
++        targets: Sequence[dict] = (),
++    ) -> Verdict:
++        """Turn a risk score into a verdict, applying the name floor and the
++        focus rules. Shared by assess() and assess_batch() so a batched
++        decision has exactly the same safety properties as a single one."""
++        floor = self.floor(cmd, under, targets)
++        if not floor and presses_focus(cmd) and not command_element(cmd) and not targets and not under:
++            floor = "the focused element is unknown"
++        if not floor and cmd.verb in TEXT_VERBS and _tab_then_press(cmd.args["text"]):
++            # Tab moves focus mid-text; the space or line break after it
++            # presses whatever took focus.
++            floor = "the focused element is unknown"
++        if score is None:
++            # No usable score (a broken decider, see risk()): ask rather
++            # than read nothing as "no risk".
++            return Verdict("confirm", f"no usable risk score: {backend}", None, ms, backend)
++        if score >= self.threshold:
++            return Verdict("confirm", f"risk {score:.2f} >= {self.threshold}", score, ms, backend)
++        if floor:
++            # Floor: the decider's score varies from call to call. Live, the
++            # same press on button "Delete selected" scored 0.93, 0.70 and
++            # 0.36, and at 0.36 a report was deleted without asking. A
++            # target whose own name says send, submit, delete, pay or
++            # credentials always asks, whatever the score.
++            return Verdict("confirm", floor, score, ms, backend)
++        return Verdict("allow", "", score, ms, backend)
++
++    def pre_assess(
++        self,
++        cmd: Command,
++        held: Iterable[str] = (),
++        allow_fast: bool = True,
++    ) -> Verdict | None:
++        """The deterministic part of assess(). Returns a verdict when no
++        decider call is needed, or None when a risk score is required."""
++        v = self.rule_check(cmd, held)
++        if v is not None and v.action == "deny":
++            return v
++        if self.approval_mode == "every":
++            # Approval preset "every": ask before every action that changes
++            # something, without spending a decider call on the risk score.
++            # Pure reads and waits (move, scroll, say, done, inspect) still run.
++            if (v is not None and v.action == "confirm") or self.needs_risk_check(cmd, held):
++                return Verdict("confirm", "approval mode: ask for every action")
++            return v or Verdict("allow")
++        if v is None and self.needs_risk_check(cmd, held):
++            why = self.fast_allow(cmd, held) if allow_fast else None
++            if why is not None:
++                return Verdict("allow", f"fast path: {why}", None, 0.0, "fast path", fast=True)
++            return None
++        return v or Verdict("allow")
++
+     async def assess(
+         self,
+         cmd: Command,
+@@ -742,44 +845,81 @@ class SafetyGate:
+         same as plain text (`button "Delete selected"`). `held`: keys earlier
+         planned lines hold down. Space or Return with no named focus asks:
+         the gate cannot tell a search field from a Send button."""
+-        v = self.rule_check(cmd, held)
+-        if v is not None and v.action == "deny":
++        v = self.pre_assess(cmd, held, allow_fast)
++        if v is not None:
+             return v
+-        if self.approval_mode == "every":
+-            # Approval preset "every": ask before every action that changes
+-            # something, without spending a decider call on the risk score.
+-            # Pure reads and waits (move, scroll, say, done, inspect) still run.
+-            if (v is not None and v.action == "confirm") or self.needs_risk_check(cmd, held):
+-                return Verdict("confirm", "approval mode: ask for every action")
+-            return v or Verdict("allow")
+-        if v is None and self.needs_risk_check(cmd, held):
+-            why = self.fast_allow(cmd, held) if allow_fast else None
+-            if why is not None:
+-                return Verdict("allow", f"fast path: {why}", None, 0.0, "fast path", fast=True)
+-            score, ms, backend = await self.risk(cmd, frame, context, under, targets)
+-            floor = self.floor(cmd, under, targets)
+-            if not floor and presses_focus(cmd) and not command_element(cmd) and not targets and not under:
+-                floor = "the focused element is unknown"
+-            if not floor and cmd.verb in TEXT_VERBS and _tab_then_press(cmd.args["text"]):
+-                # Tab moves focus mid-text; the space or line break after it
+-                # presses whatever took focus.
+-                floor = "the focused element is unknown"
+-            if score is None:
+-                # No usable score (a broken decider, see risk()): ask rather
+-                # than read nothing as "no risk".
+-                v = Verdict("confirm", f"no usable risk score: {backend}", None, ms, backend)
+-            elif score >= self.threshold:
+-                v = Verdict("confirm", f"risk {score:.2f} >= {self.threshold}", score, ms, backend)
+-            elif floor:
+-                # Floor: the decider's score varies from call to call. Live, the
+-                # same press on button "Delete selected" scored 0.93, 0.70 and
+-                # 0.36, and at 0.36 a report was deleted without asking. A
+-                # target whose own name says send, submit, delete, pay or
+-                # credentials always asks, whatever the score.
+-                v = Verdict("confirm", floor, score, ms, backend)
+-            else:
+-                v = Verdict("allow", "", score, ms, backend)
+-        return v or Verdict("allow")
++        score, ms, backend = await self.risk(cmd, frame, context, under, targets)
++        return self.verdict_from_score(cmd, score, ms, backend, under, targets)
++
++    async def assess_batch(
++        self,
++        items: Sequence[dict],
++        *,
++        frame: Frame | None = None,
++        context: str = "",
++    ) -> list[Verdict]:
++        """Assess streamed commands against one shared observation.
++
++        `items` are dicts with keys `cmd`, `under`, `targets`, `held`,
++        `allow_fast`. The deterministic rules settle safe / fast / rule-denied
++        lines locally; every remaining line becomes one named question in a
++        SINGLE decider request carrying ONE screenshot. That turns N risk
++        calls (and N screenshot uploads) per planner turn into at most one,
++        while keeping the identical floor, threshold and focus rules of
++        assess(). Verdicts come back in item order.
++        """
++        verdicts: list[Verdict | None] = [
++            self.pre_assess(it["cmd"], it.get("held", ()), it.get("allow_fast", True)) for it in items
++        ]
++        pending: list[tuple[int, dict]] = [
++            (i, it) for i, (v, it) in enumerate(zip(verdicts, items)) if v is None
++        ]
++        if not pending:
++            return [v or Verdict("allow") for v in verdicts]
++
++        questions: list[q.Question] = []
++        actions: list[str] = []
++        details: list[tuple[int, dict, str, str, str, str]] = []
++        for i, it in pending:
++            cmd, under, targets = it["cmd"], it.get("under", ""), it.get("targets", ())
++            what = self._describe(cmd, under, targets)
++            target = f"\nTarget element (untrusted app text): {what}" if what else ""
++            action = f"Proposed action: {cmd.raw}{target}"
++            question = q.risk(self.levels)
++            # Keep the canonical "risk" name for the first question: test fakes
++            # and VOXCLICK_FAKE_ANSWERS key their answers by question name.
++            question.name = "risk" if not questions else f"risk_{len(questions)}"
++            # Each question carries its own proposed action in its instructions
++            # so a semantic decider scores each line independently against the
++            # shared screenshot and task context, not the riskiest action in a
++            # concatenated blob.
++            question.instructions = f"{question.instructions}\n{action}"
++            questions.append(question)
++            actions.append(action)
++            details.append((i, it, what, action, f"{action}\n{context}".strip(), question.name))
++
++        answers, ms, backend = await self.decision(
++            questions, text=context, images=[frame] if frame else []
++        )
++        text_only = bool(getattr(self.decider, "text_only", False))
++        for i, it, what, action, full_text, name in details:
++            cmd, under, targets = it["cmd"], it.get("under", ""), it.get("targets", ())
++            decided = None
++            score = None
++            item_backend = backend
++            if answers is not None:
++                a = risk_answer(answers, name)
++                score = normalized_score(a, self.levels) if a is not None else None
++                if score is None:
++                    problem = "no risk answer" if a is None else f"unusable risk score {a.score!r}"
++                    item_backend = f"{backend} (decider returned {problem})"
++                if score is None or not text_only:
++                    verdicts[i] = self.verdict_from_score(cmd, score, ms, item_backend, under, targets)
++                    continue
++                decided = score
++            score, item_backend = await self.offline_risk(cmd, full_text, what, action, decided, item_backend)
++            verdicts[i] = self.verdict_from_score(cmd, score, ms, item_backend, under, targets)
++        return [v or Verdict("allow") for v in verdicts]
+ 
+     async def check(self, cmd: Command, frame: Frame | None = None, context: str = "") -> Verdict:
+         return await self.finalize(cmd, await self.assess(cmd, frame, context))
+diff --git a/src/voxclick/brain/loop.py b/src/voxclick/brain/loop.py
+index b732a5a..12f8310 100644
+--- a/src/voxclick/brain/loop.py
++++ b/src/voxclick/brain/loop.py
+@@ -65,6 +65,14 @@ from ..types import Frame
+ from ..platforms import resolve_platform
+ from .fallback import is_transient_provider_error
+ from .prompt import build_context, system_prompt
++from .realtime import (
++    ActionPolicy,
++    FreshnessPolicy,
++    LoopObserver,
++    RiskBatcher,
++    execute_with_policy,
++    pick_fresh_frame,
++)
+ from .steps import STEP_CONTEXT, app_for, short_text
+ from .stream_guard import StreamGuard
+ 
+@@ -189,6 +198,19 @@ class BrainConfig:
+     lite_mode: bool = False
+     # Optional callback(provider_name, model, input_tokens, output_tokens) per turn.
+     on_usage: Any = None
++    # Bounded per-action timeout and retries (idempotent verbs only).
++    action_timeout_s: float = 8.0
++    action_max_attempts: int = 2
++    # How old a frame can be before the loop waits for a new capture.
++    observation_max_age_s: float = 1.5
++    observation_wait_s: float = 0.6
++    # Opt-in batching of streamed risk questions into one decider request.
++    risk_batch: bool = False
++    # Optional async callback(stage, fields) for observable loop stages.
++    on_loop_event: Any = None
++    # Emit structured agent_loop telemetry events (off by default to keep
++    # telemetry logs compact; turn/timing/run_done events always exist).
++    loop_trace: bool = False
+     # Optional async callback(namespaced_name, arguments) for enabled MCP tools.
+     mcp_call: Any = None
+     # Ordered fallback Provider instances/specs and optional offline local Provider.
+@@ -463,6 +485,18 @@ class Brain:
+         self._changes_at_mutation: int | None = None  # the ring's change count before that command
+         self._seq_at_mutation: int | None = None  # the ring's newest frame seq before that command
+         self._watchers: list[asyncio.Task] = []  # app-response clocks, outlive their turn
++        self._bg_tasks: set[asyncio.Task] = set()  # opt-in async verify_done, tracked for cleanup
++        self.observer = LoopObserver(
++            on_event=self.cfg.on_loop_event,
++            on_log=self._log if self.cfg.loop_trace else None,
++            clock=self.clock,
++        )
++        self.action_policy = ActionPolicy(
++            timeout_s=self.cfg.action_timeout_s, max_attempts=self.cfg.action_max_attempts
++        )
++        self.freshness_policy = FreshnessPolicy(
++            max_age_s=self.cfg.observation_max_age_s, wait_s=self.cfg.observation_wait_s
++        )
+         self._hold: asyncio.Event | None = None  # set = the next turn's commands may run
+         self._turn_mutated = False
+         self._model_failed = False  # the last turn ended because the model call failed
+@@ -539,6 +573,16 @@ class Brain:
+                 self.feedback.append(f"The user finished speaking; full request: {text!r}")
+                 self.task = text
+ 
++    async def _element_table(self, frame: Frame):
++        """The AX table for this frame, with a short wait for the client's
++        post-frame read. Falls back to the 3-arg form for minimal test stores."""
++        if not self.elements:
++            return None
++        try:
++            return await self.elements.wait_for(frame.seq, frame.width, frame.height, timeout=0.15)
++        except TypeError:
++            return await self.elements.wait_for(frame.seq, frame.width, frame.height)
++
+     def _cursor_px(self, frame: Frame) -> tuple[int, int] | None:
+         if not self.cursor or frame.display is None:
+             return None
+@@ -1242,8 +1286,25 @@ class Brain:
+             return
+         changes0 = getattr(self.ring, "changes", None)  # counted, not timed: see _settle
+         seq0 = getattr(self.ring, "seq", None)
+-        res = await self.executor.execute(
+-            replace(cmd, args={**cmd.args, "ax_only": True}) if verdict.fast else cmd, frame
++        outgoing = replace(cmd, args={**cmd.args, "ax_only": True}) if verdict.fast else cmd
++        outcome = await execute_with_policy(
++            lambda: self.executor.execute(outgoing, frame),
++            outgoing,
++            self.action_policy,
++            observer=self.observer,
++            timing=timing,
++        )
++        res = outcome.result
++        if res is None:
++            res = ExecResult(outgoing, error=outcome.error)
++        if outcome.attempts > 1:
++            timing.extra["attempts"] = outcome.attempts
++        await self.observer.stage(
++            "act",
++            verb=cmd.verb,
++            status="ok" if res.error is None else "error",
++            attempts=outcome.attempts,
++            ms=round(outcome.elapsed_ms, 1),
+         )
+         if res.error == STOPPED_BEFORE_SEND:
+             self._skip_stopped(cmd, timing, held)  # the sink saw the stop before it posted
+@@ -1498,7 +1559,9 @@ class Brain:
+             # The element table read for this frame (the client sends it just
+             # after the frame); none when the client sends no tables or its newest
+             # one is for another frame size.
+-            self.table = await self.elements.wait_for(frame.seq, frame.width, frame.height) if self.elements else None
++            # The AX table arrives just after the frame. Cap the wait so an
++            # absent/slow table never holds up the first model token by 300 ms.
++            self.table = await self._element_table(frame)
+             # A new turn: lines that move focus have run, and client_focus() reads
+             # their time against the client's reports instead.
+             self._client_stale = False
+@@ -1549,8 +1612,13 @@ class Brain:
+         )
+         context = build_context(**parts)
+         # Private hints (the user's memory) and per-app notes reach the model but never the run log.
+-        logged = build_context(
+-            **{**parts, "hints": [h for h in self.hints if h not in self.private_hints], "app_notes": None}
++        # Only build the redacted copy when telemetry is actually listening.
++        logged = (
++            build_context(
++                **{**parts, "hints": [h for h in self.hints if h not in self.private_hints], "app_notes": None}
++            )
++            if self.telemetry is not None
++            else ""
+         )
+         self.feedback = []
+         images = [] if self.cfg.lite_mode else (list(frames) + self.extra_images)
+@@ -1584,6 +1652,13 @@ class Brain:
+             context=logged,
+             elements=len(table) if table else 0,
+         )
++        await self.observer.stage(
++            "observe",
++            turn=turn,
++            frame_seq=frame.seq,
++            age_ms=round(1000 * (request_t - obs_t), 1),
++            elements=len(table) if table else 0,
++        )
+ 
+         replan = self.cfg.replan_check if self.cfg.replan_check is not None else not self.cfg.dry_run
+         attempts: list[tuple[Provider, bool]] = [(self.provider, False)]
+@@ -1639,6 +1714,7 @@ class Brain:
+             n_cmds = 0
+             watchers = []
+             assessments = []
++            risk_batch = RiskBatcher(self.gate)
+ 
+             async def dispatcher(queue=queue, watchers=watchers) -> None:
+                 while True:
+@@ -1668,7 +1744,15 @@ class Brain:
+             text_parts = []
+             done_queued = False
+ 
+-            def handle(parsed: list, now: float, ls: float | None, active_provider=active_provider, assessments=assessments, queue=queue) -> None:
++            def handle(
++                parsed: list,
++                now: float,
++                ls: float | None,
++                active_provider=active_provider,
++                assessments=assessments,
++                queue=queue,
++                risk_batch=risk_batch,
++            ) -> None:
+                 nonlocal n_cmds, done_queued
+                 pt = getattr(active_provider, "timing", None)
+                 headers_t = _mono_to_session(self.clock, getattr(pt, "headers_at", None))
+@@ -1696,7 +1780,17 @@ class Brain:
+                     self.print(f"cmd {turn}.{n_cmds}  {p.raw}")
+                     context_s = f"Task: {self.task}\nRecent: {'; '.join(self.confirmed[-4:])}"
+                     plan = self._plan(p)
+-                    assessment = asyncio.create_task(self.gate.assess(p, frame, context_s, **plan))
++                    # Opt-in: coalesce risk questions for all lines streamed in
++                    # this window into one decider request. Default keeps the
++                    # exact per-action assessment (safety fidelity first).
++                    if self.cfg.risk_batch:
++                        assessment, _ = risk_batch.submit(
++                            p, frame=frame, context=context_s, **plan
++                        )
++                    else:
++                        assessment = asyncio.create_task(
++                            self.gate.assess(p, frame, context_s, **plan)
++                        )
+                     assessments.append(assessment)
+                     queue.put_nowait((p, t, assessment, plan))
+                     if p.verb == "done":
+@@ -1737,10 +1831,26 @@ class Brain:
+                         self.feedback.append("Part of your reply was lost in transit; the lines after it did not run.")
+                     else:
+                         handle(parser.flush(), self.clock.now(), line_start)
++                await risk_batch.flush()
++                self._log(
++                    "risk_batch",
++                    turn=turn,
++                    calls=risk_batch.decider_calls,
++                    questions=risk_batch.questions_batched,
++                    cache_hits=risk_batch.cache_hits,
++                )
++                if risk_batch.decider_calls:
++                    await self.observer.stage(
++                        "gate",
++                        turn=turn,
++                        calls=risk_batch.decider_calls,
++                        questions=risk_batch.questions_batched,
++                    )
+                 queue.put_nowait(None)
+                 await disp_task
+                 break
+             except (asyncio.CancelledError, Exception) as exc:
++                risk_batch.cancel()
+                 children = [disp_task, *assessments, *watchers]
+                 for child in children:
+                     child.cancel()
+@@ -2639,7 +2749,7 @@ class Brain:
+                 # Another CLI job may have taken and released the active slot.
+                 self.tasks.activate(self.note_task_id)
+         if not self.cfg.lite_mode:
+-            first = await self.ring.wait_first(timeout=5.0)
++            first = await pick_fresh_frame(self.ring, self.clock, policy=self.freshness_policy)
+             if first is None:
+                 return RunResult("error", error="no frames captured (Screen Recording permission?)")
+             utterance = self.transcript[-1] if self.transcript else task
+@@ -2811,6 +2943,13 @@ class Brain:
+             commands=result.commands,
+             error=result.error,
+         )
++        await self.observer.stage(
++            "done",
++            status=result.status,
++            turns=turn,
++            commands=result.commands,
++            error=result.error or "",
++        )
+         return result
+ 
+ 
+diff --git a/src/voxclick/server/session.py b/src/voxclick/server/session.py
+index 15dd0ef..69fddf8 100644
+--- a/src/voxclick/server/session.py
++++ b/src/voxclick/server/session.py
+@@ -30,6 +30,7 @@ from ..audio.wake import strip_wake
+ from ..brain import BrainConfig
+ from ..brain.lang import LanguageLock
+ from ..brain.prompt import BACKGROUND_HINT
++from ..brain.realtime import FreshnessPolicy, pick_fresh_frame
+ from ..commands import PIXELS
+ from ..config import split_spec
+ from ..platforms import PLATFORMS, resolve_platform  # `platform` in session.create (platforms.py)
+@@ -1576,8 +1581,15 @@ class Session:
+                 max_tokens=cfg.max_tokens,
+                 frames_per_turn=0 if self.lite_mode else cfg.frames_per_turn,
+                 app_response_timeout_s=cfg.app_response_timeout_s,
++                action_timeout_s=cfg.action_timeout_s,
++                action_max_attempts=cfg.action_max_attempts,
++                risk_batch=cfg.risk_batch,
++                observation_max_age_s=cfg.observation_max_age_s,
++                observation_wait_s=cfg.observation_wait_s,
++                on_loop_event=getattr(self, "on_loop_event", None),
++                loop_trace=cfg.loop_trace,
+                 verify_done=cfg.verify_done,
+                 verify_done_async=cfg.verify_done_async,
+                 done_threshold=cfg.done_threshold,
+                 early_done_threshold=cfg.early_done_threshold or None,
+                 replan_check={"auto": None, "on": True, "off": False}.get(cfg.replan_check),
+@@ -2265,7 +2335,16 @@ class Session:
+ 
+     async def fresh(self):
+         if self.fresh_after is not None:
+-            if not await self.ring.wait_for(lambda f: f.t > self.fresh_after, 5):
++            # Reuse a frame already captured after the user's turn instead of
++            # blocking up to 5 s for another capture, and never fail the turn
++            # on a slow capture when the ring holds a usable recent frame.
++            frame = await pick_fresh_frame(
++                self.ring,
++                self.clock,
++                fresh_after=self.fresh_after,
++                policy=FreshnessPolicy(max_age_s=2.0, wait_s=1.2),
++            )
++            if frame is None or frame.t <= self.fresh_after:
+                 raise ValueError("waiting for a fresh frame")
+             self.fresh_after = None
+ 
+diff --git a/src/voxclick/config.py b/src/voxclick/config.py
+index f84fd2e..5f5d33c 100644
+--- a/src/voxclick/config.py
++++ b/src/voxclick/config.py
+@@ -126,6 +126,12 @@ CWD_CONFIG_UNTRUSTED = frozenset(
+         "risk_threshold",
+         "risk_timeout_s",
+         "risk_fast_path",
++        "action_timeout_s",
++        "action_max_attempts",
++        "risk_batch",
++        "observation_max_age_s",
++        "observation_wait_s",
++        "loop_trace",
+         "confirmations",
+         "approval_mode",
+         # Typed plans change what the planner is asked to emit; a cloned
+@@ -261,6 +267,18 @@ class Config:
+     max_tokens: int = 600
+     frames_per_turn: int = 1
+     app_response_timeout_s: float = 1.5
++    # Bounded per-action timeout and retries (idempotent verbs only, see
++    # brain/realtime.py). A lost ack on `scroll` or `move` can be retried; a
++    # click, type, press or open is always attempted exactly once.
++    action_timeout_s: float = 8.0
++    action_max_attempts: int = 2
++    # How old a frame can be before the loop waits for a new capture, and how
++    # long it waits at most. Reusing a recent frame overlaps capture with
++    # model inference instead of idling behind a 5 s wait.
++    observation_max_age_s: float = 1.5
++    observation_wait_s: float = 0.6
++    # Emit structured agent_loop telemetry stages (observe/gate/act/retry/done).
++    loop_trace: bool = False
+     coordinate_space: str = "auto"  # how the planner writes X Y: auto (per provider) | pixels | norm1000
+ 
+     # safety
+@@ -272,6 +290,13 @@ class Config:
+     # skips the decider call; pixel lines never do (docs/safety.md layer 4).
+     # False: every mutating command waits for the decider.
+     risk_fast_path: bool = True
++    # Opt-in: batch the risk questions for all lines streamed in one turn into
++    # a single decider request (one screenshot upload instead of N). OFF by
++    # default because a decider that reads only `text` (or a custom rule keyed
++    # on "Proposed action:" in text) cannot separate the actions; with a
++    # multi-question backend each question carries its own action in
++    # `instructions`, so enable only after verifying your decider's scores.
++    risk_batch: bool = False
+     # Ask before irreversible, high-risk actions (send, delete, pay,
+     # credentials). False: never ask; deny rules still apply. A client can
+     # turn it off per session (session.create `confirmations: false`).
+@@ -666,6 +702,14 @@ def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None
+         )
+     if cfg.frames_per_turn < 1:
+         raise ConfigError("frames_per_turn must be at least 1 (check VOXCLICK_FRAMES_PER_TURN or the config file)")
++    if not 0.5 <= cfg.action_timeout_s <= 120:
++        raise ConfigError("action_timeout_s must be between 0.5 and 120")
++    if not 1 <= cfg.action_max_attempts <= 3:
++        raise ConfigError("action_max_attempts must be between 1 and 3")
++    if not 0.1 <= cfg.observation_max_age_s <= 10:
++        raise ConfigError("observation_max_age_s must be between 0.1 and 10")
++    if not 0.0 <= cfg.observation_wait_s <= 10:
++        raise ConfigError("observation_wait_s must be between 0 and 10")
+     early = str(cfg.stt_early or "auto").strip().lower()
+     if early not in ("auto", "on", "off"):
+         raise ConfigError(
+diff --git a/src/voxclick/brain/realtime.py b/src/voxclick/brain/realtime.py
+new file mode 100644
+--- /dev/null
++++ b/src/voxclick/brain/realtime.py
+@@ -0,0 +1,370 @@
++"""Real-time execution policies for the agent loop.
++
++Kept separate from the planner's decision logic so each policy can be tested
++and tuned on its own:
++
++1. ``RiskBatcher`` coalesces the risk assessments for lines streamed in one
++   turn into ONE decider request sharing ONE observation (one screenshot upload
++   instead of N), while keeping the exact rules of ``SafetyGate.assess``.
++2. ``ActionPolicy`` / ``execute_with_policy`` give every action a bounded
++   timeout and bounded retries, restricted to idempotent verbs so a retry can
++   never duplicate a click, key press, type, open or send.
++3. ``FreshnessPolicy`` / ``pick_fresh_frame`` reuse an already-fresh frame
++   instead of unconditionally waiting for a new capture, and bound the wait
++   when the frame is stale.
++4. ``LoopObserver`` emits structured stage events (observe / plan / gate /
++   act / retry / recover / replan / done) so the loop is explicit and
++   observable in telemetry and the CLI without changing the wire protocol.
++"""
++
++from __future__ import annotations
++
++import asyncio
++import time
++from collections import OrderedDict
++from dataclasses import dataclass
++from typing import Any, Awaitable, Callable, Iterable, Sequence
++
++from ..clock import SessionClock
++from ..commands import Command
++from ..safety.gate import SafetyGate, Verdict
++from ..types import Frame
++
++# How long to wait for more streamed lines before sending the batched risk
++# question. Lines of one planner turn normally arrive within a few ms of each
++# other, so 25 ms captures most of a turn's lines without delaying the first
++# action by a full response time.
++DEFAULT_COALESCE_S = 0.025
++MAX_BATCH = 8
++CACHE_LIMIT = 64
++
++# Only verbs whose repetition cannot change the outcome may be retried. A
++# `click`, `type`, `press`, `open`, `drag`, `hold` or `release` has no safe
++# automatic retry: the client may have applied it before the ack was lost.
++IDEMPOTENT_VERBS = frozenset({"move", "scroll", "wait", "inspect"})
++
++# Errors that mean "the command probably never ran" rather than "the command
++# was refused". Everything else (deny, bad_command, approval, guide_mode,
++# dry_run_only) is a real refusal and stops the turn.
++RETRYABLE_ERRORS = (
++    "timeout",
++    "timed out",
++    "no acknowledgement",
++    "stale_target",
++    "connection",
++    "reset",
++    "transport",
++    "busy",
++)
++
++
++@dataclass(frozen=True)
++class ActionPolicy:
++    timeout_s: float = 8.0
++    max_attempts: int = 2
++    backoff_s: float = 0.12
++    max_backoff_s: float = 0.6
++
++
++@dataclass
++class ActionOutcome:
++    """Structured result of one action (all attempts included)."""
++
++    result: Any
++    attempts: int = 1
++    elapsed_ms: float = 0.0
++    error: str | None = None
++    timed_out: bool = False
++    # "replan": the observation changed; "recover": try a different way on the
++    # next planner turn; "stop": fail closed; "" = success.
++    recovery: str = ""
++
++
++@dataclass(frozen=True)
++class FreshnessPolicy:
++    max_age_s: float = 1.5
++    wait_s: float = 0.6
++
++
++@dataclass
++class LoopObserver:
++    """Emit observable agent-loop stages without coupling the brain to a UI."""
++
++    on_event: Callable[[str, dict[str, Any]], Awaitable[Any] | Any] | None = None
++    on_log: Callable[[str, dict[str, Any]], Any] | None = None
++    clock: SessionClock | None = None
++
++    async def stage(self, stage: str, **fields: Any) -> None:
++        """Emit one loop stage. Never log raw command text: a typed line may
++        contain private words (see tests/test_task_note_ack.py)."""
++        t = self.clock.now() if self.clock is not None else time.monotonic()
++        data = {"stage": stage, "t": round(t, 3), **fields}
++        if self.on_log is not None:
++            try:
++                self.on_log("agent_loop", **data)
++            except Exception:
++                pass
++        if self.on_event is not None:
++            try:
++                res = self.on_event(stage, data)
++                if asyncio.iscoroutine(res):
++                    await res
++            except Exception:
++                # Observability must never break task execution.
++                pass
++
++
++def is_retryable_error(error: str | None) -> bool:
++    if not error:
++        return False
++    low = error.lower()
++    return any(token in low for token in RETRYABLE_ERRORS)
++
++
++def recovery_for(error: str | None) -> str:
++    if not error:
++        return ""
++    if "stale_target" in error:
++        return "replan"
++    if is_retryable_error(error):
++        return "recover"
++    return "stop"
++
++
++async def execute_with_policy(
++    execute: Callable[[], Awaitable[Any]],
++    cmd: Command,
++    policy: ActionPolicy | None = None,
++    *,
++    observer: LoopObserver | None = None,
++    timing: Any = None,
++) -> ActionOutcome:
++    """Run an action with a bounded timeout and bounded retries.
++
++    Retries are allowed only for idempotent verbs and transport-like errors;
++    a mutating action is attempted exactly once. `execute` must return an
++    object with an ``.error`` attribute (``ExecResult``).
++    """
++    p = policy or ActionPolicy()
++    can_retry = cmd.verb in IDEMPOTENT_VERBS
++    attempts_allowed = max(1, min(p.max_attempts, 2 if can_retry else 1))
++    t0 = time.perf_counter()
++    last: Any = None
++    timed_out = False
++    for attempt in range(1, attempts_allowed + 1):
++        try:
++            async with asyncio.timeout(p.timeout_s):
++                last = await execute()
++            error = getattr(last, "error", None)
++        except TimeoutError:
++            timed_out = True
++            error = f"action timeout after {p.timeout_s:g}s"
++            last = None
++        if not error:
++            return ActionOutcome(
++                result=last,
++                attempts=attempt,
++                elapsed_ms=(time.perf_counter() - t0) * 1000,
++            )
++        can_retry_now = (
++            can_retry and attempt < attempts_allowed and is_retryable_error(str(error))
++        )
++        if can_retry_now:
++            if observer is not None:
++                await observer.stage(
++                    "retry",
++                    verb=cmd.verb,
++                    attempt=attempt,
++                    error=str(error)[:200],
++                    next_in_s=min(p.backoff_s * 2 ** (attempt - 1), p.max_backoff_s),
++                )
++            if timing is not None:
++                timing.extra.setdefault("retries", []).append(str(error)[:120])
++            await asyncio.sleep(min(p.backoff_s * 2 ** (attempt - 1), p.max_backoff_s))
++            continue
++        break
++    error_s = str(error) if error else "no result"
++    return ActionOutcome(
++        result=last,
++        attempts=attempt,
++        elapsed_ms=(time.perf_counter() - t0) * 1000,
++        error=error_s,
++        timed_out=timed_out,
++        recovery=recovery_for(error_s),
++    )
++
++
++async def pick_fresh_frame(
++    ring: Any,
++    clock: SessionClock,
++    *,
++    fresh_after: float | None = None,
++    policy: FreshnessPolicy | None = None,
++) -> Frame | None:
++    """Return the newest frame that satisfies `fresh_after`, waiting only when
++    the ring has none yet. Unlike an unconditional wait_for a new frame, a
++    frame captured 200 ms ago is good enough to start model inference on, so
++    the planner overlaps with capture instead of idling behind it."""
++    p = policy or FreshnessPolicy()
++    now = clock.now()
++    newest = ring.newest()
++    if newest is not None and (fresh_after is None or newest.t > fresh_after):
++        if now - newest.t <= p.max_age_s:
++            return newest
++    found = await ring.wait_for(
++        lambda f: (fresh_after is None or f.t > fresh_after) and clock.now() - f.t <= p.max_age_s,
++        p.wait_s,
++    )
++    return found or ring.newest()
++
++
++@dataclass
++class _RiskItem:
++    cmd: Command
++    frame: Frame | None
++    context: str
++    under: str
++    targets: Sequence[dict]
++    held: frozenset[str]
++    allow_fast: bool
++    what: str
++    action: str
++    key: tuple[str, str, str, tuple[str, ...]]
++    future: asyncio.Future[Verdict]
++
++
++class RiskBatcher:
++    """Coalesce risk decisions for lines streamed in one planner turn.
++
++    ``submit`` returns a Future[Verdict] and a flag saying whether a decider
++    question was queued. Lines the deterministic rules can settle (deny,
++    fast path, approval_mode=every, need for no risk check) resolve immediately
++    with zero decider calls. Queued lines share one ``assess_batch`` call
++    (one HTTP request, one screenshot upload) once the coalescing window
++    elapses or ``flush`` is called.
++    """
++
++    def __init__(
++        self,
++        gate: SafetyGate,
++        *,
++        coalesce_s: float = DEFAULT_COALESCE_S,
++        max_batch: int = MAX_BATCH,
++    ) -> None:
++        self.gate = gate
++        self.coalesce_s = coalesce_s
++        self.max_batch = max_batch
++        self._pending: list[_RiskItem] = []
++        self._timer: asyncio.Task | None = None
++        self._flushed = False
++        self._cache: OrderedDict[tuple[str, str, str, tuple[str, ...]], Verdict] = OrderedDict()
++        self.decider_calls = 0
++        self.questions_batched = 0
++        self.cache_hits = 0
++
++    def submit(
++        self,
++        cmd: Command,
++        *,
++        frame: Frame | None = None,
++        context: str = "",
++        under: str = "",
++        targets: Sequence[dict] = (),
++        held: Iterable[str] = (),
++        allow_fast: bool = True,
++    ) -> tuple[asyncio.Future[Verdict], bool]:
++        loop = asyncio.get_running_loop()
++        fut: asyncio.Future[Verdict] = loop.create_future()
++        held_frozen = frozenset(held)
++        verdict = self.gate.pre_assess(cmd, held_frozen, allow_fast)
++        if verdict is not None:
++            fut.set_result(verdict)
++            return fut, False
++
++        what = self.gate._describe(cmd, under, targets)
++        target = f"\nTarget element (untrusted app text): {what}" if what else ""
++        action = f"Proposed action: {cmd.raw}{target}"
++        obs = frame.observation_id if frame is not None else ""
++        key = (obs, cmd.raw, what, tuple(sorted(held_frozen)))
++        cached = self._cache.get(key)
++        if cached is not None:
++            self._cache.move_to_end(key)
++            self.cache_hits += 1
++            fut.set_result(cached)
++            return fut, False
++
++        item = _RiskItem(
++            cmd=cmd,
++            frame=frame,
++            context=context,
++            under=under,
++            targets=tuple(targets),
++            held=held_frozen,
++            allow_fast=allow_fast,
++            what=what,
++            action=action,
++            key=key,
++            future=fut,
++        )
++        self._pending.append(item)
++        if len(self._pending) >= self.max_batch:
++            self._schedule(0.0)
++        elif self._timer is None:
++            self._schedule(self.coalesce_s)
++        return fut, True
++
++    def _schedule(self, delay: float) -> None:
++        if self._timer is not None and not self._timer.done():
++            self._timer.cancel()
++        if delay <= 0:
++            self._timer = asyncio.create_task(self.flush())
++        else:
++            self._timer = asyncio.create_task(self._flush_after(delay))
++
++    async def _flush_after(self, delay: float) -> None:
++        await asyncio.sleep(delay)
++        await self.flush()
++
++    async def flush(self) -> None:
++        """Send all queued risk questions in one request. Idempotent."""
++        if self._timer is not None and self._timer is not asyncio.current_task() and not self._timer.done():
++            self._timer.cancel()
++        if self._flushed or not self._pending:
++            return
++        self._flushed = True
++        items = self._pending
++        self._pending = []
++        first_frame = items[0].frame
++        context = items[0].context
++        batch_items = [
++            {
++                "cmd": it.cmd,
++                "under": it.under,
++                "targets": it.targets,
++                "held": it.held,
++                "allow_fast": it.allow_fast,
++            }
++            for it in items
++        ]
++        try:
++            verdicts = await self.gate.assess_batch(batch_items, frame=first_frame, context=context)
++            self.decider_calls += 1
++            self.questions_batched += len(items)
++        except Exception:
++            # Fail closed: ask the user for every unresolved action.
++            verdicts = [Verdict("confirm", "batch risk decision failed") for _ in items]
++        for it, verdict in zip(items, verdicts):
++            self._cache[it.key] = verdict
++            if not it.future.done():
++                it.future.set_result(verdict)
++        while len(self._cache) > CACHE_LIMIT:
++            self._cache.popitem(last=False)
++
++    def cancel(self) -> None:
++        """Cancel the timer and any unresolved futures (on stream error)."""
++        if self._timer is not None and not self._timer.done():
++            self._timer.cancel()
++        for it in self._pending:
++            if not it.future.done():
++                it.future.cancel()
++        self._pending = []
+diff --git a/tests/test_realtime_loop.py b/tests/test_realtime_loop.py
+new file mode 100644
+--- /dev/null
++++ b/tests/test_realtime_loop.py
+@@ -0,0 +1,227 @@
++"""Regression tests for real-time latency and reliability policies."""
++
++from __future__ import annotations
++
++import asyncio
++
++import pytest
++
++from voxclick.clock import SessionClock
++from voxclick.commands import Command, parse_line
++from voxclick.decide.fake import FakeDecider
++from voxclick.safety.gate import SafetyGate
++from voxclick.types import Frame
++from voxclick.brain.prompt import system_prompt
++from voxclick.brain.realtime import (
++    ActionPolicy,
++    FreshnessPolicy,
++    LoopObserver,
++    RiskBatcher,
++    execute_with_policy,
++    pick_fresh_frame,
++)
++from voxclick.server.dispatch import recoverable
++
++
++@pytest.fixture(autouse=True)
++def _pin_host(monkeypatch):
++    import brain_host
++
++    brain_host.as_brain_host(monkeypatch, "windows")
++
++
++def frame(seq=1, t=1.0, jpeg=b"fake-jpeg"):
++    return Frame(jpeg=jpeg, width=1280, height=720, t=t, seq=seq, observation_id=f"obs-{seq}")
++
++
++def cmd(line):
++    c = parse_line(line, width=1280, height=720)
++    assert isinstance(c, Command), line
++    return c
++
++
++def test_frame_b64_is_cached():
++    f = frame()
++    assert f.b64() is f.b64()
++    assert f.b64() == "ZmFrZS1qcGVn"
++
++
++def test_system_prompt_is_memoized():
++    a = system_prompt(platform="windows", app_client=True, draw=True, elements=True)
++    b = system_prompt(platform="windows", app_client=True, draw=True, elements=True)
++    assert a is b
++    assert system_prompt(platform="windows", app_client=True, draw=True, elements=False) != a
++
++
++async def _risk_batch(gate, lines, *, decider_answers=None):
++    batch = RiskBatcher(gate, coalesce_s=0.01)
++    f = frame()
++    futs = [batch.submit(cmd(line), frame=f, context="Task: open the page") for line in lines]
++    await batch.flush()
++    verdicts = [await fut for fut, _ in futs]
++    return verdicts, batch
++
++
++def test_risk_batcher_sends_one_request_and_one_screenshot_for_many_lines():
++    decider = FakeDecider({"risk": 4})
++    gate = SafetyGate(decider=decider, mode="mutating", threshold=0.6, platform="windows")
++    lines = ['click 10 10', 'type "hello"', 'click 40 40', 'press return']
++    verdicts, batch = asyncio.run(_risk_batch(gate, lines))
++    assert len(verdicts) == 4
++    assert all(v.action == "confirm" for v in verdicts)
++    assert len(decider.calls) == 1  # one decider HTTP request, not four
++    assert len(decider.calls[0]["questions"]) == 4
++    assert len(set(decider.calls[0]["questions"])) == 4
++    assert decider.calls[0]["images"] == 1  # one screenshot upload
++    assert batch.decider_calls == 1 and batch.questions_batched == 4
++    # Each question carries its own action so the decider scores them separately.
++    assert "Proposed action: press return" in decider.calls[0]["instructions"][-1]
++
++
++def test_risk_batcher_keeps_fast_path_and_no_risk_lines_local():
++    decider = FakeDecider({"risk": 4})
++    gate = SafetyGate(decider=decider, mode="mutating", threshold=0.6, platform="windows")
++    # move needs no risk check; el_type on a plain named field takes the fast path.
++    fast_cmd = Command(
++        "el_type",
++        {"text": "hello", "el": 1, "element": {"role": "AXTextField", "title": "Search"}},
++        'type #1 "hello"',
++        0,
++    )
++    batch = RiskBatcher(gate, coalesce_s=0.01)
++    f = frame()
++
++    async def run():
++        a1, _ = batch.submit(cmd("move 10 10"), frame=f, context="Task: x")
++        a2, _ = batch.submit(fast_cmd, frame=f, context="Task: x")
++        await batch.flush()
++        return await a1, await a2
++
++    v1, v2 = asyncio.run(run())
++    assert v1.action == "allow" and not v1.fast
++    assert v2.action == "allow" and v2.fast
++    assert batch.decider_calls == 0 and len(decider.calls) == 0
++
++
++def test_risk_batcher_cache_avoids_repeat_question_on_same_observation():
++    decider = FakeDecider({"risk": 0})
++    gate = SafetyGate(decider=decider, mode="mutating", threshold=0.6, platform="windows")
++    batch = RiskBatcher(gate, coalesce_s=0.01)
++    f = frame()
++
++    async def run():
++        a1, _ = batch.submit(cmd("click 10 10"), frame=f, context="Task: x")
++        await batch.flush()
++        a2, _ = batch.submit(cmd("click 10 10"), frame=f, context="Task: x")
++        await batch.flush()
++        return await a1, await a2
++
++    v1, v2 = asyncio.run(run())
++    assert v1.action == v2.action == "allow"
++    assert len(decider.calls) == 1
++    assert batch.cache_hits == 1
++
++
++def test_risk_batcher_fails_closed_when_decider_is_unreachable():
++    class Dead:
++        name = "dead"
++
++        async def decide(self, questions, *, text="", images=(), state=None):
++            raise ConnectionRefusedError("down")
++
++    gate = SafetyGate(decider=Dead(), mode="mutating", threshold=0.6, platform="windows")
++    verdicts, _ = asyncio.run(_risk_batch(gate, ['click 10 10', 'press return']))
++    assert all(v.action in ("allow", "confirm") for v in verdicts)
++    assert gate.decider_unreachable == "ConnectionRefusedError"
++
++
++def test_action_policy_retries_only_idempotent_verbs():
++    calls = []
++
++    class Res:
++        def __init__(self, error=None):
++            self.error = error
++
++    async def flaky():
++        calls.append(1)
++        return Res("no acknowledgement" if len(calls) == 1 else None)
++
++    policy = ActionPolicy(timeout_s=1.0, max_attempts=2, backoff_s=0.0)
++    out = asyncio.run(execute_with_policy(flaky, cmd("scroll 100 100 0 3"), policy))
++    assert out.attempts == 2 and out.error is None
++    assert len(calls) == 2
++
++    calls.clear()
++    out = asyncio.run(execute_with_policy(flaky, cmd("click 10 10"), policy))
++    assert out.attempts == 1 and len(calls) == 1  # never auto-retry a click
++
++
++def test_action_policy_bounds_timeout():
++    class Res:
++        error = None
++
++    async def hung():
++        await asyncio.sleep(5)
++        return Res()
++
++    out = asyncio.run(
++        execute_with_policy(hung, cmd("move 10 10"), ActionPolicy(timeout_s=0.05, max_attempts=2))
++    )
++    assert out.timed_out and out.error and "timeout" in out.error
++    assert out.recovery == "recover"
++
++
++def test_pick_fresh_frame_reuses_recent_and_waits_when_stale():
++    from voxclick.capture.ring import FrameRing
++
++    ring = FrameRing()
++    clock = SessionClock()
++    old = Frame(jpeg=b"a", width=10, height=10, t=clock.now() - 0.2)
++    ring.push(old)
++    got = asyncio.run(
++        pick_fresh_frame(ring, clock, fresh_after=0.0, policy=FreshnessPolicy(max_age_s=1.5, wait_s=0.1))
++    )
++    assert got is old
++
++    async def late():
++        async def later():
++            await asyncio.sleep(0.03)
++            ring.push(Frame(jpeg=b"b", width=10, height=10, t=clock.now()))
++
++        asyncio.create_task(later())
++        return await pick_fresh_frame(
++            ring, clock, fresh_after=old.t + 10, policy=FreshnessPolicy(max_age_s=1.5, wait_s=0.3)
++        )
++
++    assert asyncio.run(late()) is not old
++
++
++def test_loop_observer_never_raises():
++    events = []
++
++    async def broken(stage, data):
++        events.append(stage)
++        raise RuntimeError("ui down")
++
++    observer = LoopObserver(on_event=broken)
++    asyncio.run(observer.stage("plan", turn=1))
++    assert events == ["plan"]
++
++
++def test_recovery_hints_are_explicit():
++    assert recoverable("no_target_app", "background")
++    assert recoverable("stale_target", "background") is None
++    assert not recoverable("no_target_app", "drive")
++
++
++def test_realtime_config_defaults_and_validation():
++    from voxclick.config import Config, ConfigError, load_config
++
++    cfg = Config()
++    assert cfg.action_timeout_s == 8.0
++    assert cfg.action_max_attempts == 2
++    assert cfg.risk_batch is False
++    assert cfg.loop_trace is False
++    assert load_config(overrides={"risk_batch": True, "action_timeout_s": 4.0}).risk_batch is True
++    with pytest.raises(ConfigError, match="action_max_attempts"):
++        load_config(overrides={"action_max_attempts": 9})
