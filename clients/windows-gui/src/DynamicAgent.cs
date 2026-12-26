@@ -34,6 +34,8 @@ public sealed class AgentAction
     public string? Operation { get; set; }
     public int? Width { get; set; }
     public int? Height { get; set; }
+    public string? Condition { get; set; }
+    public int? TimeoutMs { get; set; }
 }
 
 /// <summary>
@@ -195,6 +197,7 @@ public static class DynamicAgent
                         {
                             "click", "double_click", "right_click", "hover", "drag", "type", "key",
                             "scroll", "say", "done", "powershell", "open", "focus", "uia", "window",
+                            "wait_for",
                         },
                     },
                     element = new
@@ -281,6 +284,16 @@ public static class DynamicAgent
                     {
                         type = "INTEGER",
                         description = "Window height in screen pixels for 'window' resize.",
+                    },
+                    condition = new
+                    {
+                        type = "STRING",
+                        description = "For 'wait_for': element, text, window, window_change, or screen_change.",
+                    },
+                    timeoutMs = new
+                    {
+                        type = "INTEGER",
+                        description = "Optional maximum wait in milliseconds for 'wait_for' (default 3000, max 8000).",
                     },
                 },
                 required = new[] { "type" },
@@ -786,6 +799,8 @@ public static class DynamicAgent
         action.Operation = ReadString(act, "operation");
         action.Width = ReadInt(act, "width");
         action.Height = ReadInt(act, "height");
+        action.Condition = ReadString(act, "condition");
+        action.TimeoutMs = ReadInt(act, "timeoutMs") ?? ReadInt(act, "timeout_ms") ?? ReadInt(act, "timeout");
     }
 
     private static List<AgentPoint>? ReadPoints(JsonElement obj)
@@ -1045,6 +1060,8 @@ public static class DynamicAgent
             (action.Operation ?? string.Empty).Trim().ToLowerInvariant(),
             action.Width?.ToString() ?? string.Empty,
             action.Height?.ToString() ?? string.Empty,
+            action.Condition ?? string.Empty,
+            action.TimeoutMs?.ToString() ?? string.Empty,
         };
         return string.Join("|", parts);
     }

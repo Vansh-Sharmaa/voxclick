@@ -516,15 +516,18 @@ public sealed class AppState : INotifyPropertyChanged
                 var fp = ScreenFingerprint(bounds);
                 var frameTask = Task.Run(() => CaptureJpeg(bounds, useCache: false));
                 var uiaTask = CollectUiaAsync(CancellationToken.None);
+                var ocrTask = CollectOcrAsync(bounds, CancellationToken.None);
                 var frame = await frameTask.ConfigureAwait(false);
                 var elements = await uiaTask.ConfigureAwait(false);
+                var ocr = await ocrTask.ConfigureAwait(false);
+                var perception = PerceptionMap.Fuse(elements, ocr);
                 lock (_speculativeContextLock)
                 {
                     // A newer turn started or the current one was cancelled
-                    // while capture/UIA were running: drop the stale snapshot.
+                    // while capture/UIA/OCR were running: drop the stale snapshot.
                     if (generation == _voiceContextGeneration)
                     {
-                        _speculativeContext = (window, fp, Environment.TickCount64, frame, elements);
+                        _speculativeContext = (window, fp, Environment.TickCount64, frame, perception);
                     }
                 }
             }
@@ -1907,8 +1910,11 @@ public sealed class AppState : INotifyPropertyChanged
         "12. open — set target to an app name or URL. " +
         "13. focus — set target to an open window title. " +
         "14. powershell — set command to a single PowerShell command. " +
-        "15. done — the goal is complete or impossible. " +
+        "15. wait_for — wait until a condition holds: set condition to element, text, window, window_change or screen_change; set target/elementName for the target (or text for OCR text); optional timeoutMs (default 3000, max 8000). " +
+        "16. done — the goal is complete or impossible. " +
+        "The element map merges source='uia' accessibility controls and source='ocr' on-screen text into one numbered list. " +
         "Prefer action.type='click' with 'element' set to an element id; use x,y only when no element matches. " +
+        "When a window, page or dialog is loading or changing, use wait_for instead of guessing or repeating clicks. " +
         "For drawing, charts or shapes, use drag with points relative to the visible canvas: compute the outline, then trace it in one stroke per shape or line. " +
         "For multi-step tasks (open app, enter several fields, save, choose menu items), perform one step per reply and continue until the goal is complete; do not stop after opening the app. " +
         "When an element supports a semantic operation (set_value, toggle, select, expand, window controls), prefer uia/window; otherwise use pointer and keyboard input. " +
@@ -2040,8 +2046,8 @@ public sealed class AppState : INotifyPropertyChanged
             var repairHint = string.Empty;
             var repairsUsed = 0;
             var stuckRepeats = 0;
-            // UIA snapshot cache across the steps of this run.
-            List<UiaElementInfo>? cachedElements = null;
+            // Fused UIA + OCR element map cache across the steps of this run.
+            List<PerceptionElement>? cachedPerception = null;
             var cachedWindow = string.Empty;
             var cachedFp = 0L;
             var cachedAtTick = 0L;
@@ -2059,6 +2065,10 @@ public sealed class AppState : INotifyPropertyChanged
                 var bounds = SelectedRegion
                     ?? Microsoft.UI.Windowing.DisplayArea.Primary?.OuterBounds
                     ?? new global::Windows.Graphics.RectInt32(0, 0, 1920, 1080);
+                var localGrounderConfig = LocalGrounderConfig.FromSettings(
+                    _settingsManager.Get("localGrounderUrl", ""),
+                    _settingsManager.Get("localGrounderModel", ""),
+                    _settingsManager.GetInt("localGrounderTimeoutMs", 1500));
 
                 // Park the command box so the active window is the user's app
                 // (for context and screenshots) and the overlay stays out of
@@ -2111,7 +2121,7 @@ public sealed class AppState : INotifyPropertyChanged
                                     activeWindow,
                                     fpNow))
                             {
-                                cachedElements = spec.Value.Elements;
+                                cachedPerception = spec.Value.Elements;
                                 cachedWindow = spec.Value.Window;
                                 cachedFp = spec.Value.Fp;
                                 // Validated fresh just now via window + fingerprint,
@@ -2141,7 +2151,7 @@ public sealed class AppState : INotifyPropertyChanged
                     // Reuse the previous JPEG and UIA tree outright when the
                     // screen and foreground window did not change since the
                     // last step (skips capture, JPEG encode and UIA walk).
-                    var reusable = cachedElements != null &&
+                    var reusable = cachedPerception != null &&
                                    activeWindow == cachedWindow && fpNow == cachedFp &&
                                    tickNow - cachedAtTick < 800;
                     var sameCaptureProfile = lastCaptureMaxW == captureMaxW &&
@@ -2152,12 +2162,13 @@ public sealed class AppState : INotifyPropertyChanged
                                         (lastCaptureAtTick != 0 && activeWindow == lastCaptureWindow &&
                                          fpNow == lastCaptureFp && tickNow - lastCaptureAtTick < 2000));
 
-                    // 2) Capture and UIA run in parallel when both are needed.
+                    // 2) Capture, UIA and OCR run in parallel when all are needed.
                     var captureTask = reuseCapture
                         ? null
                         : Task.Run(() => CaptureJpeg(
                             bounds, maxW: captureMaxW, maxH: captureMaxH, quality: captureQuality), token);
                     var uiaTask = reusable ? null : CollectUiaAsync(token);
+                    var ocrTask = reusable ? null : CollectOcrAsync(bounds, token);
 
                     (string Base64, byte[] Raw, int Width, int Height) shot;
                     if (reuseCapture)
@@ -2180,18 +2191,20 @@ public sealed class AppState : INotifyPropertyChanged
                     var imageHash = Convert.ToHexString(
                         System.Security.Cryptography.SHA256.HashData(imgRaw));
 
-                    // 3) Clickable UIA elements: reuse the snapshot when the
-                    // screen is unchanged; otherwise wait at most ~140 ms so a
-                    // huge app tree cannot stall a step.
-                    List<UiaElementInfo> elements;
+                    // 3) Fused UIA + OCR element map: reuse the snapshot when the
+                    // screen is unchanged; otherwise wait at most ~140 ms for UIA
+                    // and ~260 ms for OCR so a slow app cannot stall a step.
+                    List<PerceptionElement> elements;
                     if (reusable)
                     {
-                        elements = cachedElements!;
+                        elements = cachedPerception!;
                     }
                     else
                     {
-                        elements = await uiaTask!;
-                        cachedElements = elements;
+                        var uiaElements = await uiaTask!;
+                        var ocrLines = await ocrTask!;
+                        elements = PerceptionMap.Fuse(uiaElements, ocrLines);
+                        cachedPerception = elements;
                         cachedWindow = activeWindow;
                         cachedFp = fpNow;
                         cachedAtTick = Environment.TickCount64;
@@ -2213,10 +2226,10 @@ public sealed class AppState : INotifyPropertyChanged
                     var selectionHint = ConversationContext.IsContextDependent(goal)
                         ? ConversationContext.SelectionHint(conversationTurns)
                         : null;
-                    var elementsJson = BuildElementsJson(SelectElements(elements, goal, context: selectionHint));
+                    var elementsJson = PerceptionMap.BuildJson(PerceptionMap.Select(elements, goal, context: selectionHint));
                     var elementsBlock = elements.Count > 0
-                        ? "\nClickable UI elements in the active window (JSON): " + elementsJson +
-                          "\nPrefer action.type='click' with 'element' set to an element id; use x/y only when no element matches.\n"
+                        ? "\nVisible UI element map (JSON; source uia=accessibility control, ocr=on-screen text): " + elementsJson +
+                          "\nPrefer action.type='click' with 'element' set to an element id; use x/y only when no element matches. Use wait_for for loading or transitions.\n"
                         : "";
                     var currentTaskBlock = ConversationContext.FormatCurrentTask(runTask);
                     var requestLine = pendingAudio != null
@@ -2418,7 +2431,7 @@ public sealed class AppState : INotifyPropertyChanged
 
                     // Snapshot before acting so the settle wait can stop as soon
                     // as the screen or foreground window actually changes.
-                    var beforeFp = ScreenFingerprint(bounds);
+                    var beforeGrid = ScreenDiff.Capture(bounds);
                     var beforeWindow = activeWindow;
 
                     string? output = null;
@@ -2427,8 +2440,9 @@ public sealed class AppState : INotifyPropertyChanged
                     {
                         var target = await ResolveAgentPointAsync(
                             elements, action.Element, action.ElementName, action.X, action.Y,
-                            imgW, imgH, bounds, token);
+                            imgW, imgH, bounds, imgB64, localGrounderConfig, token);
                         if (target.UsedOcr) trace.Mark("ocr");
+                        if (target.UsedLocalGrounder) trace.Mark("grounder");
                         if (!target.Found)
                         {
                             var what = type.Replace('_', ' ');
@@ -2518,8 +2532,9 @@ public sealed class AppState : INotifyPropertyChanged
                         {
                             var start = await ResolveAgentPointAsync(
                                 elements, action.Element, action.ElementName, action.X, action.Y,
-                                imgW, imgH, bounds, token);
+                                imgW, imgH, bounds, imgB64, localGrounderConfig, token);
                             if (start.UsedOcr) trace.Mark("ocr");
+                            if (start.UsedLocalGrounder) trace.Mark("grounder");
                             if (start.Found)
                             {
                                 var (gx, gy) = Grounding.ResolvePoint(
@@ -2567,11 +2582,14 @@ public sealed class AppState : INotifyPropertyChanged
                         var op = !string.IsNullOrWhiteSpace(action.Operation)
                             ? action.Operation!
                             : (!string.IsNullOrWhiteSpace(action.Direction) ? "scroll" : "invoke");
-                        var elementInfo = action.Element is int uiaId
+                        var candidate = action.Element is int uiaId
                             ? elements.FirstOrDefault(e => e.Id == uiaId)
                             : null;
-                        var targetName = action.ElementName ?? elementInfo?.Name ?? action.Target ?? string.Empty;
-                        if (elementInfo == null && string.IsNullOrWhiteSpace(targetName))
+                        var elementInfo = candidate is { Source: PerceptionMap.SourceUia }
+                            ? candidate.ToUiaInfo()
+                            : null;
+                        var targetName = action.ElementName ?? candidate?.Name ?? action.Target ?? string.Empty;
+                        if (elementInfo == null && candidate == null && string.IsNullOrWhiteSpace(targetName))
                         {
                             output = "uia action needs an element id or name";
                             actionLine = "UIA FAILED";
@@ -2615,11 +2633,12 @@ public sealed class AppState : INotifyPropertyChanged
                                 or UiaLocator.UiaOperationKind.Select or UiaLocator.UiaOperationKind.Expand
                                 or UiaLocator.UiaOperationKind.Collapse or UiaLocator.UiaOperationKind.Focus)
                             {
-                                var fallbackName = action.ElementName ?? (elementInfo == null ? action.Target : null);
+                                var fallbackName = action.ElementName ?? (candidate == null ? action.Target : null);
                                 var point = await ResolveAgentPointAsync(
                                     elements, action.Element, fallbackName, action.X, action.Y,
-                                    imgW, imgH, bounds, token);
+                                    imgW, imgH, bounds, imgB64, localGrounderConfig, token);
                                 if (point.UsedOcr) trace.Mark("ocr");
+                                if (point.UsedLocalGrounder) trace.Mark("grounder");
                                 if (point.Found)
                                 {
                                     await Task.Delay(16, token);
@@ -2629,11 +2648,12 @@ public sealed class AppState : INotifyPropertyChanged
                             }
                             else if (!ok && kind == UiaLocator.UiaOperationKind.SetValue)
                             {
-                                var fallbackName = action.ElementName ?? (elementInfo == null ? action.Target : null);
+                                var fallbackName = action.ElementName ?? (candidate == null ? action.Target : null);
                                 var point = await ResolveAgentPointAsync(
                                     elements, action.Element, fallbackName, action.X, action.Y,
-                                    imgW, imgH, bounds, token);
+                                    imgW, imgH, bounds, imgB64, localGrounderConfig, token);
                                 if (point.UsedOcr) trace.Mark("ocr");
+                                if (point.UsedLocalGrounder) trace.Mark("grounder");
                                 if (point.Found)
                                 {
                                     NativeInput.Click(point.X, point.Y);
@@ -2653,7 +2673,9 @@ public sealed class AppState : INotifyPropertyChanged
                                     : -360;
                                 var (wx, wy) = elementInfo != null
                                     ? (elementInfo.X + elementInfo.Width / 2, elementInfo.Y + elementInfo.Height / 2)
-                                    : (0, 0);
+                                    : candidate != null
+                                        ? (candidate.CenterX, candidate.CenterY)
+                                        : (0, 0);
                                 if (wx != 0 || wy != 0) NativeInput.MoveTo(wx, wy);
                                 ok = NativeInput.Scroll(delta, horizontal);
                                 if (ok) detail = $"scrolled {targetName}";
@@ -2705,6 +2727,24 @@ public sealed class AppState : INotifyPropertyChanged
                             actionLine = "WINDOW FAILED";
                         }
                     }
+                    else if (type == "wait_for")
+                    {
+                        WaitForPolicy.TryParseCondition(action.Condition, out var waitKind);
+                        var waitTarget = (action.Target ?? action.ElementName ?? action.Text ?? string.Empty).Trim();
+                        var waitTimeout = WaitForPolicy.NormalizeTimeout(action.TimeoutMs);
+                        var waitResult = await WaitForConditionAsync(
+                            waitKind, waitTarget, action.Element, elements, bounds, waitTimeout, token);
+                        if (waitResult.Met)
+                        {
+                            actionLine = $"WAIT {waitKind} {waitTarget}".Trim();
+                            output = waitResult.Detail;
+                        }
+                        else
+                        {
+                            actionLine = $"WAIT FAILED {waitKind} {waitTarget}".Trim();
+                            output = waitResult.Detail;
+                        }
+                    }
                     else if (type == "type")
                     {
                         var toType = action.Text ?? string.Empty;
@@ -2730,11 +2770,14 @@ public sealed class AppState : INotifyPropertyChanged
                             var targetFound = false;
                             if (targetRequested)
                             {
-                                var fieldInfo = action.Element is int fid
+                                var fieldCandidate = action.Element is int fid
                                     ? elements.FirstOrDefault(e => e.Id == fid)
                                     : null;
-                                var fieldName = action.ElementName ?? fieldInfo?.Name;
-                                typedViaUia = await Task.Run(() =>
+                                var fieldInfo = fieldCandidate is { Source: PerceptionMap.SourceUia }
+                                    ? fieldCandidate.ToUiaInfo()
+                                    : null;
+                                var fieldName = action.ElementName ?? fieldCandidate?.Name;
+                                typedViaUia = fieldInfo != null && await Task.Run(() =>
                                 {
                                     return UiaLocator.TryPerform(
                                         fieldInfo, fieldName, "set_value", toType, out _);
@@ -2744,8 +2787,9 @@ public sealed class AppState : INotifyPropertyChanged
                                 {
                                     var point = await ResolveAgentPointAsync(
                                         elements, action.Element, action.ElementName, null, null,
-                                        imgW, imgH, bounds, token);
+                                        imgW, imgH, bounds, imgB64, localGrounderConfig, token);
                                     if (point.UsedOcr) trace.Mark("ocr");
+                                    if (point.UsedLocalGrounder) trace.Mark("grounder");
                                     if (point.Found)
                                     {
                                         targetFound = true;
@@ -2992,9 +3036,13 @@ public sealed class AppState : INotifyPropertyChanged
                     PersistStory();
 
                     // Adaptive settle: continue as soon as the screen or the
-                    // foreground window changes instead of a fixed 900/1500 ms.
-                    var settleMs = failedStep ? 60 : (type == "open" ? 700 : 350);
-                    await WaitForScreenChangeAsync(bounds, beforeFp, beforeWindow, settleMs, token);
+                    // foreground window actually changes instead of sleeping.
+                    // wait_for already waited for its own condition.
+                    if (type != "wait_for")
+                    {
+                        var settleMs = failedStep ? 60 : (type == "open" ? 700 : 350);
+                        await WaitForScreenChangeAsync(bounds, beforeGrid, beforeWindow, settleMs, token);
+                    }
                     trace.Mark("settle");
                 }
             }
@@ -3073,7 +3121,7 @@ public sealed class AppState : INotifyPropertyChanged
     private long _voiceContextGeneration;
     private (string Window, long Fp, long Tick,
                     (string Base64, byte[] Raw, int Width, int Height) Frame,
-                    List<UiaElementInfo> Elements)? _speculativeContext;
+                    List<PerceptionElement> Elements)? _speculativeContext;
 
     private void InvalidateSpeculativeContext()
     {
@@ -3191,6 +3239,24 @@ public sealed class AppState : INotifyPropertyChanged
             // Timeout or cancellation: proceed without element hints.
         }
         return new List<UiaElementInfo>();
+    }
+
+    /// <summary>Collects on-device OCR lines, bounded so a slow OCR pass cannot stall a step.</summary>
+    private static async Task<List<OcrLineResult>> CollectOcrAsync(
+        global::Windows.Graphics.RectInt32 bounds,
+        CancellationToken token)
+    {
+        try
+        {
+            var task = Task.Run(() => LocalOcr.RecognizeLinesAsync(bounds, token), token);
+            var done = await Task.WhenAny(task, Task.Delay(260, token)).ConfigureAwait(false);
+            if (done == task) return await task.ConfigureAwait(false) ?? new List<OcrLineResult>();
+        }
+        catch
+        {
+            // Timeout or cancellation: proceed without OCR candidates.
+        }
+        return new List<OcrLineResult>();
     }
 
     private List<ConversationTurn> SnapshotConversation()
@@ -3441,7 +3507,7 @@ public sealed class AppState : INotifyPropertyChanged
         SendMemory();
     }
 
-    private static string SummarizeVisibleElements(IEnumerable<UiaElementInfo>? elements)
+    private static string SummarizeVisibleElements(IEnumerable<PerceptionElement>? elements)
     {
         if (elements == null) return string.Empty;
         var names = elements
@@ -3481,54 +3547,6 @@ public sealed class AppState : INotifyPropertyChanged
             .ToList();
     }
 
-    [System.Runtime.InteropServices.DllImport("user32.dll")]
-    private static extern IntPtr GetDC(IntPtr hWnd);
-
-    [System.Runtime.InteropServices.DllImport("user32.dll")]
-    private static extern int ReleaseDC(IntPtr hWnd, IntPtr hDC);
-
-    [System.Runtime.InteropServices.DllImport("gdi32.dll")]
-    private static extern IntPtr CreateCompatibleDC(IntPtr hdc);
-
-    [System.Runtime.InteropServices.DllImport("gdi32.dll")]
-    private static extern bool DeleteDC(IntPtr hdc);
-
-    [System.Runtime.InteropServices.DllImport("gdi32.dll")]
-    private static extern IntPtr SelectObject(IntPtr hdc, IntPtr hObject);
-
-    [System.Runtime.InteropServices.DllImport("gdi32.dll")]
-    private static extern bool DeleteObject(IntPtr hObject);
-
-    [System.Runtime.InteropServices.DllImport("gdi32.dll")]
-    private static extern bool StretchBlt(IntPtr hdcDest, int xDest, int yDest, int wDest, int hDest,
-        IntPtr hdcSrc, int xSrc, int ySrc, int wSrc, int hSrc, uint rop);
-
-    [System.Runtime.InteropServices.DllImport("gdi32.dll")]
-    private static extern int SetStretchBltMode(IntPtr hdc, int mode);
-
-    [System.Runtime.InteropServices.DllImport("gdi32.dll")]
-    private static extern bool GdiFlush();
-
-    [System.Runtime.InteropServices.DllImport("gdi32.dll")]
-    private static extern IntPtr CreateDIBSection(IntPtr hdc, ref BITMAPINFOHEADER pbmi, uint usage,
-        out IntPtr bits, IntPtr hSection, uint offset);
-
-    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
-    private struct BITMAPINFOHEADER
-    {
-        public uint biSize;
-        public int biWidth;
-        public int biHeight;
-        public ushort biPlanes;
-        public ushort biBitCount;
-        public uint biCompression;
-        public uint biSizeImage;
-        public int biXPelsPerMeter;
-        public int biYPelsPerMeter;
-        public uint biClrUsed;
-        public uint biClrImportant;
-    }
-
     /// <summary>
     /// Cheap screen fingerprint: scales the screen into a 32x18 DIB with one
     /// StretchBlt (~1–3 ms) and hashes the pixels. Used to detect when an
@@ -3536,103 +3554,152 @@ public sealed class AppState : INotifyPropertyChanged
     /// machine, so it must never be used here.)
     /// </summary>
     private static long ScreenFingerprint(global::Windows.Graphics.RectInt32 bounds)
-    {
-        const int cols = 32;
-        const int rows = 18;
-        const uint SrcCopy = 0x00CC0020;
-        var hdc = GetDC(IntPtr.Zero);
-        if (hdc == IntPtr.Zero) return 0;
-        var memDc = IntPtr.Zero;
-        var hBitmap = IntPtr.Zero;
-        try
-        {
-            memDc = CreateCompatibleDC(hdc);
-            if (memDc == IntPtr.Zero) return 0;
-            var bmi = new BITMAPINFOHEADER
-            {
-                biSize = (uint)System.Runtime.InteropServices.Marshal.SizeOf<BITMAPINFOHEADER>(),
-                biWidth = cols,
-                biHeight = -rows,
-                biPlanes = 1,
-                biBitCount = 32,
-                biCompression = 0,
-            };
-            hBitmap = CreateDIBSection(hdc, ref bmi, 0, out var bits, IntPtr.Zero, 0);
-            if (hBitmap == IntPtr.Zero || bits == IntPtr.Zero) return 0;
-            var old = SelectObject(memDc, hBitmap);
-            SetStretchBltMode(memDc, 3); // COLORONCOLOR: fastest, good enough for change detection
-            var ok = StretchBlt(memDc, 0, 0, cols, rows, hdc,
-                bounds.X, bounds.Y, Math.Max(1, bounds.Width), Math.Max(1, bounds.Height), SrcCopy);
-            GdiFlush();
-            SelectObject(memDc, old);
-            if (!ok) return 0;
-
-            var pixels = new byte[cols * rows * 4];
-            System.Runtime.InteropServices.Marshal.Copy(bits, pixels, 0, pixels.Length);
-            long hash = 1469598103934665603L;
-            for (var i = 0; i < pixels.Length; i += 4)
-            {
-                hash ^= pixels[i];
-                hash *= 1099511628211L;
-                hash ^= pixels[i + 1];
-                hash *= 1099511628211L;
-                hash ^= pixels[i + 2];
-                hash *= 1099511628211L;
-            }
-            return hash;
-        }
-        catch
-        {
-            return 0;
-        }
-        finally
-        {
-            if (hBitmap != IntPtr.Zero) DeleteObject(hBitmap);
-            if (memDc != IntPtr.Zero) DeleteDC(memDc);
-            ReleaseDC(IntPtr.Zero, hdc);
-        }
-    }
+        => ScreenDiff.CaptureHash(bounds);
 
     /// <summary>
-    /// Waits until the screen fingerprint or foreground window changes after an
-    /// action, or the cap elapses. Typical settle is 80–250 ms instead of a
-    /// fixed 900/1500 ms sleep.
+    /// Waits for the screen to actually differ from the pre-action grid or for
+    /// the foreground window to change, whichever happens first. The first
+    /// check runs immediately (no fixed sleep) and the cap ends the wait.
     /// </summary>
-    private static async Task WaitForScreenChangeAsync(
+    private static async Task<bool> WaitForScreenChangeAsync(
         global::Windows.Graphics.RectInt32 bounds,
-        long beforeFingerprint,
+        ScreenGrid? beforeGrid,
         string beforeWindow,
         int maxMs,
         CancellationToken token)
     {
-        await Task.Delay(20, token);
         var start = Environment.TickCount64;
-        while (Environment.TickCount64 - start < maxMs)
+        while (true)
         {
             token.ThrowIfCancellationRequested();
-            if (ScreenFingerprint(bounds) != beforeFingerprint) return;
-            if (!string.Equals(ActiveWindow.Describe(), beforeWindow, StringComparison.Ordinal)) return;
-            await Task.Delay(25, token);
+            if (!string.Equals(ActiveWindow.Describe(), beforeWindow, StringComparison.Ordinal)) return true;
+            var now = ScreenDiff.Capture(bounds);
+            if (beforeGrid != null ? ScreenDiff.IsChanged(beforeGrid, now) : now != null) return true;
+            if (Environment.TickCount64 - start >= maxMs) return false;
+            await Task.Delay(16, token);
         }
     }
 
-    private static string BuildElementsJson(List<UiaElementInfo> elements)
+    /// <summary>
+    /// Event-driven wait_for implementation. Window waits use the WinEvent
+    /// hook, screen waits use the cheap diff grid, and element/text waits poll
+    /// the fused map plus a bounded UIA/OCR fallback until the deadline.
+    /// </summary>
+    private static async Task<(bool Met, string Detail)> WaitForConditionAsync(
+        WaitConditionKind kind,
+        string? target,
+        int? elementId,
+        List<PerceptionElement> elements,
+        global::Windows.Graphics.RectInt32 bounds,
+        int timeoutMs,
+        CancellationToken token)
     {
-        if (elements.Count == 0) return string.Empty;
-        var compact = elements.Select(e => new
+        var wanted = (target ?? string.Empty).Trim();
+        if (WaitForPolicy.NeedsTarget(kind) && wanted.Length == 0 && elementId == null)
         {
-            id = e.Id,
-            name = e.Name,
-            role = e.Role,
-            @checked = e.Checked,
-            selected = e.Selected,
-            expanded = e.Expanded,
-            x = e.X,
-            y = e.Y,
-            w = e.Width,
-            h = e.Height,
-        });
-        return JsonSerializer.Serialize(compact);
+            return (false, "wait_for needs a target");
+        }
+
+        var deadline = Environment.TickCount64 + timeoutMs;
+        switch (kind)
+        {
+            case WaitConditionKind.Window:
+            {
+                var current = ActiveWindow.Describe();
+                if (WaitForPolicy.WindowMatches(current, wanted))
+                {
+                    return (true, $"window already matches \"{wanted}\"");
+                }
+                var met = await ForegroundWatcher.WaitAsync(
+                    current,
+                    null,
+                    window => WaitForPolicy.WindowMatches(window, wanted),
+                    timeoutMs,
+                    token).ConfigureAwait(false);
+                return met
+                    ? (true, $"window matched \"{wanted}\"")
+                    : (false, $"window did not match \"{wanted}\" within {timeoutMs} ms");
+            }
+            case WaitConditionKind.WindowChange:
+            {
+                var before = ActiveWindow.Describe();
+                var met = await ForegroundWatcher.WaitAsync(before, null, null, timeoutMs, token)
+                    .ConfigureAwait(false);
+                return met
+                    ? (true, $"window changed to {ActiveWindow.Describe()}")
+                    : (false, $"window did not change within {timeoutMs} ms");
+            }
+            case WaitConditionKind.ScreenChange:
+            {
+                var baseline = ScreenDiff.Capture(bounds);
+                if (baseline == null) return (false, "screen capture unavailable");
+                while (true)
+                {
+                    token.ThrowIfCancellationRequested();
+                    var now = ScreenDiff.Capture(bounds);
+                    if (ScreenDiff.IsChanged(baseline, now))
+                    {
+                        var fraction = ScreenDiff.ChangedFraction(baseline, now);
+                        return (true, $"screen changed ({fraction:P1} of cells)");
+                    }
+                    if (Environment.TickCount64 >= deadline)
+                    {
+                        return (false, $"screen did not change within {timeoutMs} ms");
+                    }
+                    await Task.Delay(16, token).ConfigureAwait(false);
+                }
+            }
+            case WaitConditionKind.Element:
+            {
+                while (true)
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (elementId is int id && elements.Any(e => e.Id == id))
+                    {
+                        return (true, $"element {id} appeared");
+                    }
+                    if (wanted.Length > 0 &&
+                        (PerceptionMap.FindByName(elements, wanted) != null ||
+                         PerceptionMap.MatchOcr(elements, wanted) != null))
+                    {
+                        return (true, $"element appeared: {wanted}");
+                    }
+                    if (wanted.Length > 0)
+                    {
+                        var located = await TryLocateWithTimeoutAsync(wanted, 80, token).ConfigureAwait(false);
+                        if (located.Found) return (true, $"element appeared: {wanted}");
+                    }
+                    if (Environment.TickCount64 >= deadline)
+                    {
+                        return (false, $"element did not appear: {wanted}");
+                    }
+                    await Task.Delay(50, token).ConfigureAwait(false);
+                }
+            }
+            case WaitConditionKind.Text:
+            {
+                while (true)
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (PerceptionMap.MatchOcr(elements, wanted) != null)
+                    {
+                        return (true, $"text appeared: {wanted}");
+                    }
+                    if (Environment.TickCount64 < deadline)
+                    {
+                        var match = await LocalOcr.TryFindAsync(wanted, bounds, token).ConfigureAwait(false);
+                        if (match != null) return (true, $"text appeared: {wanted}");
+                    }
+                    if (Environment.TickCount64 >= deadline)
+                    {
+                        return (false, $"text did not appear: {wanted}");
+                    }
+                    await Task.Delay(60, token).ConfigureAwait(false);
+                }
+            }
+            default:
+                return (false, "unsupported wait condition");
+        }
     }
 
     private bool TryHandlePendingConfirm(string text)
@@ -4671,8 +4738,8 @@ public sealed class AppState : INotifyPropertyChanged
         return (false, 0, 0, string.Empty);
     }
 
-    private static async Task<(bool Found, int X, int Y, bool UsedOcr)> ResolveAgentPointAsync(
-        List<UiaElementInfo> elements,
+    private static async Task<(bool Found, int X, int Y, bool UsedOcr, bool UsedLocalGrounder)> ResolveAgentPointAsync(
+        List<PerceptionElement> elements,
         int? elementId,
         string? elementName,
         int? imageX,
@@ -4680,6 +4747,8 @@ public sealed class AppState : INotifyPropertyChanged
         int imgW,
         int imgH,
         global::Windows.Graphics.RectInt32 bounds,
+        string? screenshotBase64,
+        LocalGrounderConfig grounderConfig,
         CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
@@ -4687,6 +4756,20 @@ public sealed class AppState : INotifyPropertyChanged
         var snapshot = elementId is int id
             ? elements.FirstOrDefault(e => e.Id == id)
             : null;
+        if (snapshot != null)
+        {
+            if (snapshot.Source == PerceptionMap.SourceOcr)
+            {
+                var inCandidate = PerceptionMap.MatchInCandidate(snapshot, elementName ?? snapshot.Name);
+                if (inCandidate != null)
+                {
+                    return (true, inCandidate.X, inCandidate.Y, true, false);
+                }
+                return (true, snapshot.CenterX, snapshot.CenterY, true, false);
+            }
+            return (true, snapshot.CenterX, snapshot.CenterY, false, false);
+        }
+
         var label = !string.IsNullOrWhiteSpace(elementName)
             ? elementName
             : snapshot?.Name;
@@ -4695,19 +4778,40 @@ public sealed class AppState : INotifyPropertyChanged
             var located = await TryLocateWithTimeoutAsync(label!, 120, token).ConfigureAwait(false);
             if (located.Found)
             {
-                return (true, located.X, located.Y, false);
+                return (true, located.X, located.Y, false, false);
             }
 
-            var ocr = await LocalOcr.TryFindAsync(label!, bounds, token).ConfigureAwait(false);
+            var ocr = PerceptionMap.MatchOcr(elements, label);
             if (ocr != null)
             {
-                return (true, ocr.X, ocr.Y, true);
+                return (true, ocr.X, ocr.Y, true, false);
+            }
+
+            var hadOcrCandidates = elements.Any(e => e.Source == PerceptionMap.SourceOcr);
+            if (!hadOcrCandidates)
+            {
+                var freshOcr = await LocalOcr.TryFindAsync(label!, bounds, token).ConfigureAwait(false);
+                if (freshOcr != null)
+                {
+                    return (true, freshOcr.X, freshOcr.Y, true, false);
+                }
+            }
+
+            if (grounderConfig.Enabled && !string.IsNullOrWhiteSpace(screenshotBase64))
+            {
+                var grounded = await LocalGrounder.TryGroundAsync(
+                    grounderConfig, label!, screenshotBase64, imgW, imgH, bounds, token).ConfigureAwait(false);
+                if (grounded is { Found: true })
+                {
+                    return (true, grounded.ScreenX, grounded.ScreenY, false, true);
+                }
             }
         }
 
         if (snapshot != null)
         {
-            return (true, snapshot.X + snapshot.Width / 2, snapshot.Y + snapshot.Height / 2, false);
+            return (true, snapshot.CenterX, snapshot.CenterY,
+                snapshot.Source == PerceptionMap.SourceOcr, false);
         }
 
         if (imageX is int rx && imageY is int ry)
@@ -4715,10 +4819,10 @@ public sealed class AppState : INotifyPropertyChanged
             var (gx, gy) = Grounding.ResolvePoint(
                 rx, ry, "pixel", imgW, imgH,
                 bounds.X, bounds.Y, bounds.Width, bounds.Height);
-            return (true, gx, gy, false);
+            return (true, gx, gy, false, false);
         }
 
-        return (false, 0, 0, false);
+        return (false, 0, 0, false, false);
     }
 
     private async Task<LocalOutcome> RunLocalScrollAsync(
