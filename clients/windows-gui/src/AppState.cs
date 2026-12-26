@@ -181,6 +181,7 @@ public sealed class AppState : INotifyPropertyChanged
     private sealed record LastOpenRecord(string Target, DestinationIntent Intent, DateTime AtUtc);
     private readonly StoryStore _story;
     private readonly RunHistoryStore _runHistoryStore;
+    private readonly AppHintStore _appHints;
     private readonly ObservableCollection<RunTrace> _runHistory = new();
     private CurrentTaskState? _currentTask;
     private bool _brainAwaitingReply;
@@ -271,6 +272,8 @@ public sealed class AppState : INotifyPropertyChanged
         _destinationPrefs = new DestinationPreferences();
         _story = new StoryStore();
         _storyMemoryEnabled = _settingsManager.GetBool("storyMemory", true);
+        _appHints = new AppHintStore();
+        if (!_storyMemoryEnabled) _appHints.Clear();
         LoadStory();
         _runHistoryStore = new RunHistoryStore();
         LoadRunHistory();
@@ -279,7 +282,10 @@ public sealed class AppState : INotifyPropertyChanged
         _speedFlags = SpeedFlags.FromEnvironment(settingsManager);
         _browser = new BrowserAutomation(enabled: _speedFlags.BrowserAutomation);
         _browserNavigator = new BrowserNavigator(_browser, _speedFlags.BrowserAutomation);
-        _actionScheduler = new ActionScheduler(ExecutePlanStepAsync, _speedFlags.ParallelScheduler);
+        _actionScheduler = new ActionScheduler(
+            ExecutePlanStepAsync,
+            _speedFlags.ParallelScheduler,
+            ReportPlanStepFailure);
         _speculativePlanner = new SpeculativePlanCoordinator(
             PlanSpeculativeModelAsync,
             SubmitSpeculativePlan,
@@ -1571,6 +1577,7 @@ public sealed class AppState : INotifyPropertyChanged
     private long _pillOwner;
 
     private enum LocalOutcome { Done, Failed, Cancelled }
+    private enum PlanStepResult { Succeeded, Failed, Aborted }
     private enum BrowserOpenOutcome { NotBrowserTarget, Opened, TimedOut, Failed }
 
     private long ClaimPillOwner() => Interlocked.Increment(ref _pillOwner);
@@ -1937,7 +1944,7 @@ public sealed class AppState : INotifyPropertyChanged
     /// </summary>
     private bool RunDynamicAiAction(string text, byte[]? audioWav) => StartDynamicAiAction(text, audioWav) != null;
 
-    private Task? StartDynamicAiAction(string text, byte[]? audioWav)
+    private Task<bool>? StartDynamicAiAction(string text, byte[]? audioWav)
     {
         var endpoint = CurrentModelEndpoint();
         if (!endpoint.Usable) return null;
@@ -1953,11 +1960,14 @@ public sealed class AppState : INotifyPropertyChanged
         {
             var trace = LatencyTrace.BeginChild("vision");
             VoiceOverlayWindow? statusPill = null;
-            // Per-run history only: a previous request's steps must never leak
-            // into the next one. Cross-turn continuity lives in ConversationContext.
-            var context = new List<string>();
+            // Per-run background state only: a previous request's steps must
+            // never leak into the next one. Cross-turn continuity lives in
+            // ConversationContext.
+            var agentState = new AgentRunState();
+            agentState.SetGoal(text);
             var runReplies = new List<string>();
             var runActions = new List<string>();
+            var hintSteps = new List<string>();
             var lastWindow = string.Empty;
             var lastVisible = string.Empty;
             var conversationTurns = SnapshotConversation();
@@ -1980,7 +1990,22 @@ public sealed class AppState : INotifyPropertyChanged
             var mode = Mode;
             var goal = (text ?? string.Empty).Trim();
             var typedRequest = audioWav == null;
+            agentState.SetGoal(goal);
             runTask.Goal = goal;
+            void SyncAgentTask()
+            {
+                var snapshot = agentState.ToTaskState();
+                lock (_conversationGate)
+                {
+                    runTask.Goal = snapshot.Goal;
+                    runTask.Status = snapshot.Status;
+                    runTask.StepsDone = snapshot.StepsDone;
+                    runTask.FailedSteps = snapshot.FailedSteps;
+                    runTask.Window = snapshot.Window;
+                    runTask.VisibleLabels = snapshot.VisibleLabels;
+                    runTask.UpdatedAt = snapshot.UpdatedAt;
+                }
+            }
             var conversationRecorded = false;
             ConversationTurn? recordedTurn = null;
             void RecordRunTurn()
@@ -2032,7 +2057,8 @@ public sealed class AppState : INotifyPropertyChanged
                     if (LocalSpeech.ShouldUseTranscript(local, hasGeminiKey: true, preferLocalOnly: true))
                     {
                         goal = local.Text.Trim();
-                        runTask.Goal = goal;
+                        agentState.SetGoal(goal);
+                        SyncAgentTask();
                         pendingAudio = null;
                     }
                 }
@@ -2041,11 +2067,9 @@ public sealed class AppState : INotifyPropertyChanged
                     // No local speech model ready: fall through with audio.
                 }
             }
-            string? lastSignature = null;
-            string? lastImageHash = null;
             var repairHint = string.Empty;
             var repairsUsed = 0;
-            var stuckRepeats = 0;
+            var stuckDetector = new AgentStuckDetector();
             // Fused UIA + OCR element map cache across the steps of this run.
             List<PerceptionElement>? cachedPerception = null;
             var cachedWindow = string.Empty;
@@ -2212,13 +2236,13 @@ public sealed class AppState : INotifyPropertyChanged
                     if (step == 0) trace.Mark("uia");
                     lastWindow = activeWindow;
                     lastVisible = SummarizeVisibleElements(elements);
-                    runTask.Window = lastWindow;
-                    runTask.VisibleLabels = lastVisible;
-                    runTask.UpdatedAt = DateTimeOffset.UtcNow;
+                    agentState.SetVisible(lastWindow, lastVisible);
+                    SyncAgentTask();
 
-                    var historyBlock = context.Count > 0
-                        ? "Recent steps:\n" + string.Join("\n", context) + "\n\n"
-                        : "";
+                    var backgroundBlock = agentState.CompilePrompt();
+                    var hintsBlock = _storyMemoryEnabled
+                        ? _appHints.FormatForWindow(activeWindow, goal)
+                        : string.Empty;
                     var repairBlock = repairHint.Length > 0
                         ? "Repair instruction: " + repairHint + "\n\n"
                         : "";
@@ -2231,7 +2255,6 @@ public sealed class AppState : INotifyPropertyChanged
                         ? "\nVisible UI element map (JSON; source uia=accessibility control, ocr=on-screen text): " + elementsJson +
                           "\nPrefer action.type='click' with 'element' set to an element id; use x/y only when no element matches. Use wait_for for loading or transitions.\n"
                         : "";
-                    var currentTaskBlock = ConversationContext.FormatCurrentTask(runTask);
                     var requestLine = pendingAudio != null
                         ? "User request: the user spoke the request in the attached audio. Transcribe it into 'transcript', then act on it."
                         : $"User request: {goal}";
@@ -2239,8 +2262,8 @@ public sealed class AppState : INotifyPropertyChanged
                         $"Step {step + 1}/{maxVisionSteps}. Active window: {activeWindow}. " +
                         $"The attached screenshot is {imgW}x{imgH} pixels (screen origin {bounds.X},{bounds.Y}).\n" +
                         conversationPrefix +
-                        currentTaskBlock + "\n" +
-                        historyBlock +
+                        backgroundBlock + "\n" +
+                        hintsBlock + "\n" +
                         repairBlock +
                         requestLine + "\n" +
                         "If this request refers to earlier conversation or visible items, use that context and act on the matching visible target now.\n" +
@@ -2346,14 +2369,18 @@ public sealed class AppState : INotifyPropertyChanged
                         if (repair.ShouldRepair)
                         {
                             repairsUsed++;
+                            agentState.RecordRepair();
+                            agentState.RecordFailed("previous reply was not valid JSON");
+                            SyncAgentTask();
                             repairHint = repair.Hint;
-                            context.Add("- previous reply was not valid JSON");
-                            if (context.Count > 4) context.RemoveAt(0);
                             trace.Mark("repair");
                             _dispatcher.TryEnqueue(() => statusPill?.ShowThinking("Fixing reply..."));
                             continue;
                         }
 
+                        agentState.Fail("the model returned an unreadable reply");
+                        SyncAgentTask();
+                        PersistStory();
                         _dispatcher.TryEnqueue(() => statusPill?.ShowError("The model returned an unreadable reply."));
                         break;
                     }
@@ -2364,8 +2391,8 @@ public sealed class AppState : INotifyPropertyChanged
                         if (!string.IsNullOrWhiteSpace(action.Transcript))
                         {
                             goal = action.Transcript;
-                            runTask.Goal = goal;
-                            runTask.UpdatedAt = DateTimeOffset.UtcNow;
+                            agentState.SetGoal(goal);
+                            SyncAgentTask();
                             PersistStory();
                             _dispatcher.TryEnqueue(() => statusPill?.ShowListening(action.Transcript));
                         }
@@ -2395,26 +2422,28 @@ public sealed class AppState : INotifyPropertyChanged
                     var type = (action.Type ?? string.Empty).Trim().ToLowerInvariant();
                     if (type.Length == 0 || type == "done") break;
 
-                    // Stuck detection: the same action on an unchanged screen is a no-op.
+                    // Stuck detection: the same action on an unchanged screen is a no-op,
+                    // even if another action happened in between (A -> B -> A loops).
                     var signature = DynamicAgent.ActionSignature(action);
-                    var sameVisualAction = signature.Length > 0 &&
-                                           signature == lastSignature &&
-                                           imageHash == lastImageHash;
-                    if (sameVisualAction)
+                    var stuck = stuckDetector.Record(signature, imageHash);
+                    if (stuck.IsStuck)
                     {
-                        stuckRepeats++;
-                        var stuckRepair = AgentRepairPolicy.StuckAction(type, stuckRepeats, repairsUsed);
+                        var stuckRepair = AgentRepairPolicy.StuckAction(type, stuck.RepeatCount, repairsUsed);
                         if (stuckRepair.ShouldRepair)
                         {
                             repairsUsed++;
+                            agentState.RecordRepair();
+                            agentState.RecordFailed($"repeated {type} with no screen change");
+                            SyncAgentTask();
                             repairHint = stuckRepair.Hint;
-                            context.Add("- repeated the same action with no screen change; choose a different action");
-                            if (context.Count > 4) context.RemoveAt(0);
                             trace.Mark("repair");
                             _dispatcher.TryEnqueue(() => statusPill?.ShowThinking("Trying another way..."));
                             continue;
                         }
 
+                        agentState.Fail($"repeated {type} with no screen change");
+                        SyncAgentTask();
+                        PersistStory();
                         _dispatcher.TryEnqueue(() =>
                         {
                             LabelText = "Stuck: repeating the same action";
@@ -2422,9 +2451,6 @@ public sealed class AppState : INotifyPropertyChanged
                         });
                         break;
                     }
-                    stuckRepeats = 0;
-                    lastSignature = signature;
-                    lastImageHash = imageHash;
 
                     LatencyTrace.MarkCurrentFirstAction();
                     trace.Mark("action");
@@ -2446,14 +2472,16 @@ public sealed class AppState : INotifyPropertyChanged
                         if (!target.Found)
                         {
                             var what = type.Replace('_', ' ');
-                            context.Add($"- {what}: no matching element or coordinates");
-                            if (context.Count > 4) context.RemoveAt(0);
+                            agentState.RecordFailed($"{what}: no matching element or coordinates");
+                            SyncAgentTask();
                             var clickRepair = AgentRepairPolicy.UnresolvedClick(
                                 action.ElementName ?? action.Target,
                                 repairsUsed);
                             if (clickRepair.ShouldRepair)
                             {
                                 repairsUsed++;
+                                agentState.RecordRepair();
+                                SyncAgentTask();
                                 repairHint = clickRepair.Hint;
                                 trace.Mark("repair");
                                 _dispatcher.TryEnqueue(() => statusPill?.ShowThinking("Finding the target..."));
@@ -2461,6 +2489,9 @@ public sealed class AppState : INotifyPropertyChanged
                                 continue;
                             }
 
+                            agentState.Fail("could not locate the click target");
+                            SyncAgentTask();
+                            PersistStory();
                             _dispatcher.TryEnqueue(() =>
                             {
                                 LabelText = "Could not locate the click target";
@@ -2997,7 +3028,10 @@ public sealed class AppState : INotifyPropertyChanged
                             var summary = cmd.Length > 260 ? cmd[..260] + "…" : cmd;
                             if (!await ConfirmActionAsync("run a PowerShell command", shellRisk, statusPill, token, detail: cmd))
                             {
-                                context.Add("The user denied running: " + summary);
+                                agentState.RecordFailed("user denied running: " + summary);
+                                agentState.Fail("the user denied running the command");
+                                SyncAgentTask();
+                                PersistStory();
                                 break;
                             }
                         }
@@ -3006,58 +3040,90 @@ public sealed class AppState : INotifyPropertyChanged
                         actionLine = "POWERSHELL";
                     }
 
-                    context.Add(output is { Length: > 0 }
-                        ? $"- {actionLine} -> {output}"
-                        : $"- {actionLine}");
-                    if (context.Count > 4) context.RemoveAt(0);
                     var stepSummary = output is { Length: > 0 }
                         ? $"{actionLine} -> {output}"
                         : actionLine;
                     runActions.Add(stepSummary);
                     var shortStep = stepSummary.Length > 220 ? stepSummary[..220] : stepSummary;
-                    var failedStep = IsFailedOutcome(actionLine, output);
-                    lock (_conversationGate)
-                    {
-                        runTask.StepsDone.Add(shortStep);
-                        if (failedStep) runTask.FailedSteps.Add(shortStep);
-                        runTask.UpdatedAt = DateTimeOffset.UtcNow;
-                    }
-                    if (failedStep)
-                    {
-                        var stepRepair = AgentRepairPolicy.FailedAction(type, output ?? actionLine, repairsUsed);
-                        if (stepRepair.ShouldRepair)
-                        {
-                            repairsUsed++;
-                            repairHint = stepRepair.Hint;
-                            trace.Mark("repair");
-                            _dispatcher.TryEnqueue(() => statusPill?.ShowThinking("Trying a fix..."));
-                        }
-                    }
-                    PersistStory();
 
                     // Adaptive settle: continue as soon as the screen or the
                     // foreground window actually changes instead of sleeping.
                     // wait_for already waited for its own condition.
+                    var visualChanged = type == "wait_for";
                     if (type != "wait_for")
                     {
-                        var settleMs = failedStep ? 60 : (type == "open" ? 700 : 350);
-                        await WaitForScreenChangeAsync(bounds, beforeGrid, beforeWindow, settleMs, token);
+                        var settleMs = type == "open" ? 700 : 350;
+                        visualChanged = await WaitForScreenChangeAsync(bounds, beforeGrid, beforeWindow, settleMs, token);
                     }
                     trace.Mark("settle");
+
+                    var verification = AgentVerifier.Verify(type, actionLine, output, visualChanged);
+                    if (!verification.Succeeded)
+                    {
+                        var failureLine = verification.NoOp
+                            ? $"{actionLine} -> no visible change"
+                            : stepSummary;
+                        agentState.RecordFailed(failureLine);
+                        SyncAgentTask();
+                        var repair = verification.NoOp
+                            ? AgentRepairPolicy.NoVisibleChange(type, repairsUsed)
+                            : AgentRepairPolicy.FailedAction(type, verification.Reason, repairsUsed);
+                        if (repair.ShouldRepair)
+                        {
+                            repairsUsed++;
+                            agentState.RecordRepair();
+                            SyncAgentTask();
+                            repairHint = repair.Hint;
+                            trace.Mark("repair");
+                            _dispatcher.TryEnqueue(() => statusPill?.ShowThinking("Trying a fix..."));
+                            PersistStory();
+                            continue;
+                        }
+
+                        agentState.Fail(verification.NoOp
+                            ? $"no visible change after {type}"
+                            : $"{type} failed: {verification.Reason}");
+                        SyncAgentTask();
+                        PersistStory();
+                        _dispatcher.TryEnqueue(() =>
+                        {
+                            LabelText = verification.NoOp
+                                ? $"No response: {type} did nothing"
+                                : $"{type} failed: {verification.Reason}";
+                            statusPill?.ShowError(verification.NoOp
+                                ? $"No visible change after {type}. Stopped."
+                                : $"{type} failed: {verification.Reason}");
+                        });
+                        break;
+                    }
+
+                    agentState.RecordCompleted(shortStep);
+                    var hintStep = AppHintStore.SafeStep(
+                        type,
+                        action.ElementName ?? action.Target,
+                        action.Key,
+                        action.Text?.Length ?? 0,
+                        action.Direction,
+                        action.Condition,
+                        action.Operation);
+                    if (hintStep.Length > 0 && hintSteps.Count < AppHintStore.MaxStepsPerHint)
+                    {
+                        hintSteps.Add(hintStep);
+                    }
+                    SyncAgentTask();
+                    PersistStory();
                 }
             }
             catch (OperationCanceledException)
             {
-                runTask.Status = "cancelled";
+                agentState.Cancel();
+                SyncAgentTask();
                 _dispatcher.TryEnqueue(() => LabelText = "Stopped");
             }
             catch (Exception ex)
             {
-                runTask.Status = "failed";
-                lock (_conversationGate)
-                {
-                    runTask.FailedSteps.Add(ex.Message.Length > 160 ? ex.Message[..160] : ex.Message);
-                }
+                agentState.Fail(ex.Message);
+                SyncAgentTask();
                 _dispatcher.TryEnqueue(() =>
                 {
                     Label = BuddyState.Done;
@@ -3074,13 +3140,23 @@ public sealed class AppState : INotifyPropertyChanged
             }
             finally
             {
-                if (runTask.Status == "running")
+                if (agentState.Status == "running")
                 {
-                    runTask.Status = runTask.FailedSteps.Count > 0 && runTask.StepsDone.Count <= runTask.FailedSteps.Count
-                        ? "failed"
-                        : "done";
+                    if (agentState.FailedAttempts.Count > 0 && agentState.CompletedSteps.Count == 0)
+                    {
+                        agentState.Fail("no action completed successfully");
+                    }
+                    else
+                    {
+                        agentState.Complete();
+                    }
+                    SyncAgentTask();
                 }
-                runTask.UpdatedAt = DateTimeOffset.UtcNow;
+                if (_storyMemoryEnabled && agentState.Status == "done" &&
+                    hintSteps.Count > 0 && !string.IsNullOrWhiteSpace(goal))
+                {
+                    _appHints.RecordSuccessfulRun(lastWindow, goal, hintSteps);
+                }
                 RecordRunTurn();
                 PersistStory();
                 trace.Log("vision");
@@ -3098,6 +3174,7 @@ public sealed class AppState : INotifyPropertyChanged
 
                 cts.Dispose();
             }
+            return string.Equals(agentState.Status, "done", StringComparison.OrdinalIgnoreCase);
         });
     }
 
@@ -3351,6 +3428,7 @@ public sealed class AppState : INotifyPropertyChanged
         }
         _memory.TryClear();
         _story.Clear();
+        _appHints.Clear();
         SendMemory();
         OnPropertyChanged(nameof(SavedMemorySummary));
     }
@@ -3390,9 +3468,6 @@ public sealed class AppState : INotifyPropertyChanged
     private static bool HasTaskStep(ActionPlan plan)
         => plan.Steps != null && plan.Steps.Any(s => s != null &&
             string.Equals(s.Action, "task", StringComparison.OrdinalIgnoreCase));
-
-    private static bool IsFailedOutcome(string actionLine, string? output)
-        => AgentRepairPolicy.IsFailureOutput(actionLine, output);
 
     /// <summary>
     /// Records one local or typed command in the story: user words, action,
@@ -4489,7 +4564,15 @@ public sealed class AppState : INotifyPropertyChanged
         LatencyTrace.MarkCurrent("step_start");
         try
         {
-            await ExecutePlanStepCoreAsync(step, token).ConfigureAwait(false);
+            var result = await ExecutePlanStepCoreAsync(step, token).ConfigureAwait(false);
+            if (result == PlanStepResult.Aborted)
+            {
+                throw new OperationCanceledException("plan step aborted", token);
+            }
+            if (result == PlanStepResult.Failed)
+            {
+                throw new PlanStepFailedException(DescribePlanStepFailure(step));
+            }
         }
         finally
         {
@@ -4497,16 +4580,55 @@ public sealed class AppState : INotifyPropertyChanged
         }
     }
 
-    private async Task ExecutePlanStepCoreAsync(PlanStep step, CancellationToken token)
+    private static string DescribePlanStepFailure(PlanStep step)
     {
-        if (step == null || _shutdown) return;
+        var what = AgentRepairPolicy.GoalForFailedStep(step);
+        if (string.IsNullOrWhiteSpace(what))
+        {
+            what = !string.IsNullOrWhiteSpace(step.Target) ? step.Target : step.Action;
+        }
+        what = (what ?? "step").Trim();
+        return what.Length > 160 ? what[..160] + "…" : what;
+    }
+
+    private void ReportPlanStepFailure(PlanStep step)
+    {
+        if (step == null) return;
+        var what = DescribePlanStepFailure(step);
+        var message = "Step failed: " + what;
+        _dispatcher.TryEnqueue(() =>
+        {
+            Label = BuddyState.Done;
+            LabelText = message;
+            Answer = message;
+            AnswerIsProblem = true;
+        });
+        if (!_storyMemoryEnabled) return;
+        lock (_conversationGate)
+        {
+            if (_currentTask == null) return;
+            var line = message.Length > 160 ? message[..160] + "…" : message;
+            _currentTask.FailedSteps.Add(line);
+            if (_currentTask.FailedSteps.Count > 12)
+            {
+                _currentTask.FailedSteps.RemoveAt(0);
+            }
+            _currentTask.Status = "failed";
+            _currentTask.UpdatedAt = DateTimeOffset.UtcNow;
+        }
+        PersistStory();
+    }
+
+    private async Task<PlanStepResult> ExecutePlanStepCoreAsync(PlanStep step, CancellationToken token)
+    {
+        if (step == null || _shutdown) return PlanStepResult.Succeeded;
         token.ThrowIfCancellationRequested();
         var action = (step.Action ?? string.Empty).Trim().ToLowerInvariant();
         switch (action)
         {
             case "done":
             case "":
-                return;
+                return PlanStepResult.Succeeded;
             case "task":
             {
                 var request = !string.IsNullOrWhiteSpace(step.Target)
@@ -4514,9 +4636,10 @@ public sealed class AppState : INotifyPropertyChanged
                     : (!string.IsNullOrWhiteSpace(step.Text) ? step.Text : step.Target);
                 if (!string.IsNullOrWhiteSpace(request))
                 {
-                    await RunModelFallbackAsync(request, token).ConfigureAwait(false);
+                    var ok = await RunModelFallbackAsync(request, token).ConfigureAwait(false);
+                    return ok ? PlanStepResult.Succeeded : PlanStepResult.Failed;
                 }
-                return;
+                return PlanStepResult.Succeeded;
             }
             case "say":
             {
@@ -4531,7 +4654,7 @@ public sealed class AppState : INotifyPropertyChanged
                         Speak(answer);
                     });
                 }
-                return;
+                return PlanStepResult.Succeeded;
             }
             case "shell":
             case "powershell":
@@ -4539,14 +4662,15 @@ public sealed class AppState : INotifyPropertyChanged
                 if (!CanActNow())
                 {
                     ReportLocalNoAct($"run {step.Command}");
-                    return;
+                    return PlanStepResult.Aborted;
                 }
                 if (!await ConfirmActionAsync($"run {step.Command}", ActionRisk.Risky, null, token).ConfigureAwait(false))
                 {
-                    return;
+                    return PlanStepResult.Aborted;
                 }
-                await RunPowerShellAsync(step.Command, 30000, token).ConfigureAwait(false);
-                return;
+                var shellOutput = await RunPowerShellAsync(step.Command, 30000, token).ConfigureAwait(false);
+                var shellCheck = AgentVerifier.Verify("powershell", "POWERSHELL", shellOutput, visualChanged: false);
+                return shellCheck.Succeeded ? PlanStepResult.Succeeded : PlanStepResult.Failed;
             }
         }
 
@@ -4573,9 +4697,10 @@ public sealed class AppState : INotifyPropertyChanged
             case "click" when step.X.HasValue && step.Y.HasValue:
             {
                 // Text plans have no screenshot grounding; ask the vision loop.
+                if (!step.AllowModelFallback) return PlanStepResult.Aborted;
                 var request = !string.IsNullOrWhiteSpace(step.Target) ? $"click {step.Target}" : "click";
-                if (step.AllowModelFallback) await RunModelFallbackAsync(request, token).ConfigureAwait(false);
-                return;
+                var ok = await RunModelFallbackAsync(request, token).ConfigureAwait(false);
+                return ok ? PlanStepResult.Succeeded : PlanStepResult.Failed;
             }
             case "navigate":
                 decision = new RouteDecision
@@ -4608,14 +4733,18 @@ public sealed class AppState : INotifyPropertyChanged
         }
 
         var outcome = await RunLocalStreamingDecisionAsync(decision, token).ConfigureAwait(false);
-        if (outcome == LocalOutcome.Failed && step.AllowModelFallback)
+        if (outcome == LocalOutcome.Done) return PlanStepResult.Succeeded;
+        if (outcome == LocalOutcome.Cancelled) return PlanStepResult.Aborted;
+        if (step.AllowModelFallback)
         {
             var original = AgentRepairPolicy.GoalForFailedStep(step);
             if (!string.IsNullOrWhiteSpace(original))
             {
-                await RunModelFallbackAsync(original, token).ConfigureAwait(false);
+                var ok = await RunModelFallbackAsync(original, token).ConfigureAwait(false);
+                return ok ? PlanStepResult.Succeeded : PlanStepResult.Failed;
             }
         }
+        return PlanStepResult.Failed;
     }
 
     /// <summary>Built-ins + local decision execution for one streamed segment.</summary>
@@ -4698,7 +4827,7 @@ public sealed class AppState : INotifyPropertyChanged
     /// Hands a request to the model once after a local route failed. Never
     /// re-routes through CommandRouter, so a failing local match cannot loop.
     /// </summary>
-    private async Task RunModelFallbackAsync(string originalCommand, CancellationToken token)
+    private async Task<bool> RunModelFallbackAsync(string originalCommand, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         if (!LooksLikeCloudTask(originalCommand))
@@ -4706,12 +4835,12 @@ public sealed class AppState : INotifyPropertyChanged
             var vision = StartDynamicAiAction(originalCommand, null);
             if (vision != null)
             {
-                await vision.ConfigureAwait(false);
-                return;
+                return await vision.ConfigureAwait(false);
             }
         }
 
         _dispatcher.TryEnqueue(() => SendBrainTask(originalCommand));
+        return true;
     }
 
     private static async Task<(bool Found, int X, int Y, string Name)> TryLocateWithTimeoutAsync(

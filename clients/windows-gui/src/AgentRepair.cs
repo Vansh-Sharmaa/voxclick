@@ -74,6 +74,20 @@ public static class AgentRepairPolicy
             "pick a different visible element, use new coordinates, or reply with action.type='done'.");
     }
 
+    public static AgentRepairDecision NoVisibleChange(
+        string? actionType,
+        int repairsUsed,
+        int maxRepairs = MaxRepairs)
+    {
+        if (repairsUsed >= maxRepairs) return AgentRepairDecision.None;
+        var action = string.IsNullOrWhiteSpace(actionType) ? "previous" : actionType.Trim().ToLowerInvariant();
+        return new AgentRepairDecision(
+            true,
+            $"The previous {action} action ran but the screen and window did not change. Re-read the current " +
+            "element list and screenshot, then choose a different visible element, target, or action; do not " +
+            "repeat the same action unchanged.");
+    }
+
     public static bool IsFailureOutput(string? actionLine, string? output)
     {
         if (!string.IsNullOrEmpty(actionLine) &&

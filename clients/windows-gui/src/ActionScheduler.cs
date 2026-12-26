@@ -7,6 +7,21 @@ using System.Threading.Tasks;
 namespace VoxClick.Windows;
 
 /// <summary>
+/// Raised by a step executor to mark the step as failed to the scheduler.
+/// Retryable failures may be tried again on the final plan; non-retryable
+/// failures abort dependent steps without repeating the action.
+/// </summary>
+public sealed class PlanStepFailedException : Exception
+{
+    public PlanStepFailedException(string message, bool retryable = true) : base(message)
+    {
+        Retryable = retryable;
+    }
+
+    public bool Retryable { get; }
+}
+
+/// <summary>
 /// Executes action plans without blocking the caller. Steps with no dependency
 /// run concurrently; dependent steps wait for their prerequisites. Newer
 /// revisions of the same utterance supersede older ones, and step fingerprints
@@ -17,9 +32,12 @@ public sealed class ActionScheduler : IDisposable
 {
     private sealed class StepExecution
     {
-        public Task<bool> Task = System.Threading.Tasks.Task.FromResult(false);
+        public Task<bool> WorkTask = System.Threading.Tasks.Task.FromResult(false);
         public CancellationTokenSource? Cts;
         public int Attempts;
+        public bool Retryable;
+        public bool ReportFailure;
+        public int FailureReported;
     }
 
     private sealed class UtteranceState
@@ -36,6 +54,7 @@ public sealed class ActionScheduler : IDisposable
 
     private readonly Func<PlanStep, CancellationToken, Task> _execute;
     private readonly bool _allowParallel;
+    private readonly Action<PlanStep>? _onFinalFailure;
     private readonly object _gate = new();
     private readonly Dictionary<string, UtteranceState> _utterances = new(StringComparer.Ordinal);
     private readonly CancellationTokenSource _disposed = new();
@@ -44,10 +63,14 @@ public sealed class ActionScheduler : IDisposable
     private int _skippedSteps;
     private bool _isDisposed;
 
-    public ActionScheduler(Func<PlanStep, CancellationToken, Task> execute, bool allowParallel = true)
+    public ActionScheduler(
+        Func<PlanStep, CancellationToken, Task> execute,
+        bool allowParallel = true,
+        Action<PlanStep>? onFinalFailure = null)
     {
         _execute = execute ?? throw new ArgumentNullException(nameof(execute));
         _allowParallel = allowParallel;
+        _onFinalFailure = onFinalFailure;
     }
 
     public int ExecutedSteps => Volatile.Read(ref _executedSteps);
@@ -69,7 +92,7 @@ public sealed class ActionScheduler : IDisposable
             .ToList();
         if (steps.Count == 0) return Task.CompletedTask;
 
-        List<Task<bool>> tasks = new();
+        List<(PlanStep Step, StepExecution Execution, Task<bool> WorkTask)> tasks = new();
         lock (_gate)
         {
             if (_isDisposed) return Task.CompletedTask;
@@ -118,19 +141,21 @@ public sealed class ActionScheduler : IDisposable
             {
                 var fingerprint = step.Fingerprint;
                 Task<bool> task;
+                StepExecution execution;
                 state.Started.TryGetValue(fingerprint, out var existing);
                 var samePlan = existing != null && ReferenceEquals(existing.Cts, planCts);
                 var completedOk = existing != null &&
-                                  existing.Task.IsCompletedSuccessfully &&
-                                  existing.Task.Result;
-                var runningSamePlan = samePlan && !existing!.Task.IsCompleted;
-                var failedSamePlan = samePlan && existing!.Task.IsCompleted && !completedOk;
-                var retryFinalStep = failedSamePlan && !plan.Speculative &&
+                                  existing.WorkTask.IsCompletedSuccessfully &&
+                                  existing.WorkTask.Result;
+                var runningSamePlan = samePlan && !existing!.WorkTask.IsCompleted;
+                var failedSamePlan = samePlan && existing!.WorkTask.IsCompleted && !completedOk;
+                var retryFinalStep = failedSamePlan && existing!.Retryable && !plan.Speculative &&
                                      existing!.Attempts < MaxStepAttempts;
 
                 if (completedOk || runningSamePlan || (failedSamePlan && !retryFinalStep))
                 {
-                    task = existing!.Task;
+                    task = existing!.WorkTask;
+                    execution = existing!;
                     Interlocked.Increment(ref _skippedSteps);
                 }
                 else
@@ -154,13 +179,14 @@ public sealed class ActionScheduler : IDisposable
                         // same revision and resolved through byId.
                     }
 
-                    task = RunStepAsync(step, deps, state, planCts);
-                    state.Started[fingerprint] = new StepExecution
+                    execution = new StepExecution
                     {
-                        Task = task,
                         Cts = planCts,
                         Attempts = retryFinalStep ? existing!.Attempts + 1 : 1,
                     };
+                    task = RunStepAsync(step, deps, state, planCts, execution);
+                    execution.WorkTask = task;
+                    state.Started[fingerprint] = execution;
                 }
 
                 if (!string.IsNullOrEmpty(step.Id))
@@ -168,11 +194,11 @@ public sealed class ActionScheduler : IDisposable
                     byId[step.Id] = task;
                     priorIds.Add(step.Id);
                 }
-                tasks.Add(task);
+                tasks.Add((step, execution, task));
             }
         }
 
-        return AwaitAllAsync(tasks);
+        return AwaitAllAsync(tasks, plan.Speculative);
     }
 
     /// <summary>
@@ -237,11 +263,18 @@ public sealed class ActionScheduler : IDisposable
         return targets.Count;
     }
 
-    private static async Task AwaitAllAsync(List<Task<bool>> tasks)
+    private async Task AwaitAllAsync(
+        List<(PlanStep Step, StepExecution Execution, Task<bool> WorkTask)> tasks,
+        bool speculative)
     {
-        foreach (var task in tasks)
+        foreach (var item in tasks)
         {
-            try { await task.ConfigureAwait(false); }
+            var ok = false;
+            try { ok = await item.WorkTask.ConfigureAwait(false); }
+            catch { }
+            if (ok || speculative || !item.Execution.ReportFailure) continue;
+            if (Interlocked.Exchange(ref item.Execution.FailureReported, 1) != 0) continue;
+            try { _onFinalFailure?.Invoke(item.Step); }
             catch { }
         }
     }
@@ -250,7 +283,8 @@ public sealed class ActionScheduler : IDisposable
         PlanStep step,
         List<Task<bool>> dependencies,
         UtteranceState state,
-        CancellationTokenSource planCts)
+        CancellationTokenSource planCts,
+        StepExecution execution)
     {
         try
         {
@@ -274,12 +308,22 @@ public sealed class ActionScheduler : IDisposable
             }
             return true;
         }
+        catch (PlanStepFailedException ex)
+        {
+            execution.Retryable = ex.Retryable;
+            execution.ReportFailure = true;
+            return false;
+        }
         catch (OperationCanceledException)
         {
+            execution.Retryable = false;
+            execution.ReportFailure = false;
             return false;
         }
         catch
         {
+            execution.Retryable = true;
+            execution.ReportFailure = true;
             return false;
         }
     }
