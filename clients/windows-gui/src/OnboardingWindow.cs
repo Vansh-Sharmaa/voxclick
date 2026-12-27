@@ -476,8 +476,29 @@ public sealed partial class ModelsStepPage : Page
             IsEditable = true,
         };
         UiKit.StyleSelect(_modelCombo);
+        _modelCombo.SelectionChanged += (_, _) =>
+        {
+            if (_modelCombo.SelectedItem is string m && !string.IsNullOrWhiteSpace(m) &&
+                App.Current.GetService<AppState>() is { } st)
+            {
+                st.Model = m.Trim();
+            }
+        };
+        _modelCombo.LostFocus += (_, _) =>
+        {
+            var text = (_modelCombo.Text ?? string.Empty).Trim();
+            if (text.Length > 0 && App.Current.GetService<AppState>() is { } st)
+            {
+                st.Model = text;
+            }
+        };
 
         _keyBox = UiKit.TextInput(Loc.Get("onboarding.apiKeyPlaceholder"));
+        _keyBox.LostFocus += (_, _) => SaveEnteredApiKey();
+        _keyBox.KeyDown += (_, e) =>
+        {
+            if (e.Key == global::Windows.System.VirtualKey.Enter) SaveEnteredApiKey();
+        };
 
         var providerCard = OnboardingUi.Card(
             null,
@@ -546,6 +567,20 @@ public sealed partial class ModelsStepPage : Page
             _liteSuggestionCard,
             OnboardingUi.Card(Loc.Get("onboarding.noKeyTry"), quickButtons));
         UpdateKeyHint();
+    }
+
+    private void SaveEnteredApiKey()
+    {
+        var key = (_keyBox.Text ?? string.Empty).Trim();
+        if (key.Length == 0) return;
+        var state = App.Current.GetService<AppState>();
+        if (state == null) return;
+        var providerInfo = BrainLaunch.ProviderForName(state.Provider);
+        if (providerInfo?.KeyAccount == null) return;
+        if (CredentialManager.Write(providerInfo.KeyAccount, key))
+        {
+            state.ApplyKeyChange();
+        }
     }
 
     private void ProviderCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)

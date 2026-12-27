@@ -52,6 +52,8 @@ public sealed partial class CommandBoxWindow : Window
     private Ellipse _connectionDot = null!;
     private readonly Dictionary<InputMode, Button> _modeButtons = new();
     private EventHandler<AppTheme>? _themeHandler;
+    private System.ComponentModel.PropertyChangedEventHandler? _stateChangedHandler;
+    private bool _closed;
 
     public CommandBoxWindow(AppState state)
     {
@@ -575,10 +577,16 @@ public sealed partial class CommandBoxWindow : Window
         ThemeManager.ThemeChanged += _themeHandler;
         Closed += (_, _) =>
         {
+            _closed = true;
             if (_themeHandler != null)
             {
                 ThemeManager.ThemeChanged -= _themeHandler;
                 _themeHandler = null;
+            }
+            if (_stateChangedHandler != null)
+            {
+                _state.PropertyChanged -= _stateChangedHandler;
+                _stateChangedHandler = null;
             }
         };
     }
@@ -597,13 +605,18 @@ public sealed partial class CommandBoxWindow : Window
 
     private void BindEvents()
     {
-        _state.PropertyChanged += (s, e) =>
+        _stateChangedHandler = (s, e) =>
         {
+            if (_closed) return;
             if (e.PropertyName is nameof(AppState.Status) or nameof(AppState.Label) or nameof(AppState.LabelText) or nameof(AppState.Listening) or nameof(AppState.Live) or nameof(AppState.Tasks) or nameof(AppState.Steps) or nameof(AppState.CurrentConfirm) or nameof(AppState.CurrentRecovery) or nameof(AppState.ContextNote) or nameof(AppState.ApprovalMode) or nameof(AppState.Answer) or nameof(AppState.AnswerNote) or nameof(AppState.AnswerIsProblem) or nameof(AppState.ActiveGuide))
             {
-                _ = Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread().TryEnqueue(UpdateUI);
+                _ = DispatcherQueue.TryEnqueue(() =>
+                {
+                    if (!_closed) UpdateUI();
+                });
             }
         };
+        _state.PropertyChanged += _stateChangedHandler;
     }
 
     private void UpdateUI()
@@ -1396,14 +1409,18 @@ public sealed partial class CommandBoxWindow : Window
         try
         {
             overlay = new VoiceOverlayWindow();
-            overlay.SetModeLabel(_state?.Mode switch
-            {
-                InputMode.Drive => "Command",
-                InputMode.Guide => "Guide",
-                InputMode.Background => "Auto",
-                InputMode.DryRun => "Dry Run",
-                _ => null,
-            });
+            var notchMode = NotchTaskStore.Load().CoreMode;
+            overlay.SetModeLabel(notchMode is "Dictate" or "Write"
+                ? notchMode
+                : _state?.Mode switch
+                {
+                    InputMode.Drive => "Command",
+                    InputMode.Guide => "Guide",
+                    InputMode.Background => "Auto",
+                    InputMode.DryRun => "Dry Run",
+                    _ => null,
+                });
+            _state?.Overlay?.AdoptHud(overlay);
         }
         catch { }
 
@@ -1425,7 +1442,7 @@ public sealed partial class CommandBoxWindow : Window
                 StartupLog.Write("voice task", ex);
                 DispatcherQueue.TryEnqueue(() =>
                 {
-                    try { overlay?.Close(); } catch { }
+                    try { overlay?.CloseSmoothly(onlyIfNotAnswer: true); } catch { }
                     _inputBox.PlaceholderText = Loc.Get("commandbox.placeholder");
                     _buddyText.Text = Loc.Format("commandbox.micError", ex.Message);
                 });
@@ -1449,6 +1466,10 @@ public sealed partial class CommandBoxWindow : Window
     private async Task<bool> RunStreamingVoiceAsync(VoiceOverlayWindow? overlay, LatencyTrace trace, bool fromWake, bool fromFollowUp = false)
     {
         var cts = new System.Threading.CancellationTokenSource();
+        var windowLock = TargetWindowLock.CaptureForeground();
+        var notchSettings = NotchTaskStore.Load();
+        var coreMode = notchSettings.CoreMode;
+        var dictationStyle = notchSettings.DictationStyle;
         var queue = System.Threading.Channels.Channel.CreateUnbounded<VoicePlanSignal>(
             new System.Threading.Channels.UnboundedChannelOptions { SingleReader = true });
         var inFlight = new List<System.Threading.Tasks.Task>();
@@ -1519,6 +1540,7 @@ public sealed partial class CommandBoxWindow : Window
                             }
                             trace.Mark("cmd");
                             StartupLog.Transcript("voice exec", text);
+                            VectorNotchWindow.RecordHistory(text);
                             var lower = text.Trim().TrimEnd('.', '!', '?', ',', ';').ToLowerInvariant();
                             if (lower is "stop" or "cancel" or "stop everything")
                             {
@@ -1529,6 +1551,69 @@ public sealed partial class CommandBoxWindow : Window
                                 try { cts.Cancel(); } catch { }
                                 try { session?.Abort(); } catch { }
                                 break;
+                            }
+
+                            var timerMatch = System.Text.RegularExpressions.Regex.Match(
+                                lower,
+                                @"(?:set\s+(?:a\s+)?)?timer\s+(?:for\s+)?(\d+)\s*(second|seconds|sec|minute|minutes|min|hour|hours|hr)");
+                            if (timerMatch.Success && int.TryParse(timerMatch.Groups[1].Value, out var tVal) && tVal > 0)
+                            {
+                                var unit = timerMatch.Groups[2].Value;
+                                var secs = unit.StartsWith("h") ? tVal * 3600 : (unit.StartsWith("m") ? tVal * 60 : tVal);
+                                DispatcherQueue.TryEnqueue(() =>
+                                {
+                                    VectorNotchWindow.StartCountdown(secs, $"{tVal} {unit}");
+                                    overlay?.ShowDone($"Timer set: {tVal} {unit}");
+                                });
+                                continue;
+                            }
+
+                            if (NotchReminderParser.TryParse(text, DateTimeOffset.Now, out var parsedRem))
+                            {
+                                DispatcherQueue.TryEnqueue(() =>
+                                {
+                                    VectorNotchWindow.AddReminder(parsedRem.DueAt, parsedRem.Title);
+                                    overlay?.ShowDone($"Reminder: {parsedRem.Title}");
+                                });
+                                continue;
+                            }
+
+                            if (string.Equals(coreMode, "Dictate", StringComparison.OrdinalIgnoreCase))
+                            {
+                                if (!windowLock.IsSameActiveWindow())
+                                {
+                                    DispatcherQueue.TryEnqueue(() => overlay?.ShowError("Focus changed — dictation stopped"));
+                                    break;
+                                }
+                                if (DictationFormatter.IsScratchThat(text))
+                                {
+                                    NativeInput.SendKey("ctrl+z");
+                                    DispatcherQueue.TryEnqueue(() => overlay?.ShowDone("Undid last dictation"));
+                                    continue;
+                                }
+                                var formatted = DictationFormatter.Format(text, dictationStyle);
+                                if (!string.IsNullOrWhiteSpace(formatted))
+                                {
+                                    NativeInput.SendText(formatted + " ");
+                                    DispatcherQueue.TryEnqueue(() => overlay?.ShowDone($"Dictated: {display}"));
+                                }
+                                continue;
+                            }
+
+                            if (string.Equals(coreMode, "Write", StringComparison.OrdinalIgnoreCase))
+                            {
+                                if (!windowLock.IsSameActiveWindow())
+                                {
+                                    DispatcherQueue.TryEnqueue(() => overlay?.ShowError("Focus changed — write stopped"));
+                                    break;
+                                }
+                                if (!string.IsNullOrWhiteSpace(text) && _state != null)
+                                {
+                                    await _state.ExecuteVoiceSegmentAsync(
+                                        $"Write or rewrite the selected text directly in the focused app without switching windows: {text}",
+                                        cts.Token);
+                                }
+                                continue;
                             }
                         }
 
@@ -1692,7 +1777,7 @@ public sealed partial class CommandBoxWindow : Window
             DispatcherQueue.TryEnqueue(() =>
             {
                 _inputBox.PlaceholderText = Loc.Get("commandbox.placeholder");
-                try { overlay?.Close(); } catch { }
+                try { overlay?.CloseSmoothly(onlyIfNotAnswer: true); } catch { }
             });
             return true;
         }
@@ -1767,7 +1852,7 @@ public sealed partial class CommandBoxWindow : Window
                     DispatcherQueue.TryEnqueue(() =>
                     {
                         _inputBox.PlaceholderText = Loc.Get("commandbox.placeholder");
-                        try { overlay?.Close(); } catch { }
+                        try { overlay?.CloseSmoothly(onlyIfNotAnswer: true); } catch { }
                         _buddyText.Text = Loc.Get("commandbox.micUnavailable");
                     });
                     return;
@@ -1828,7 +1913,7 @@ public sealed partial class CommandBoxWindow : Window
                 DispatcherQueue.TryEnqueue(() =>
                 {
                     _inputBox.PlaceholderText = Loc.Get("commandbox.placeholder");
-                    try { overlay?.Close(); } catch { }
+                    try { overlay?.CloseSmoothly(onlyIfNotAnswer: true); } catch { }
                     _buddyText.Text = Loc.Get("commandbox.didntCatch");
                 });
                 return;
@@ -1862,7 +1947,7 @@ public sealed partial class CommandBoxWindow : Window
                 {
                     _inputBox.PlaceholderText = Loc.Get("commandbox.placeholder");
                     _buddyText.Text = transcript;
-                    try { overlay?.Close(); } catch { }
+                    try { overlay?.CloseSmoothly(onlyIfNotAnswer: true); } catch { }
                     _state?.Ask(transcript);
                 });
                 trace.Mark("route");
@@ -1878,7 +1963,7 @@ public sealed partial class CommandBoxWindow : Window
                 {
                     _inputBox.PlaceholderText = Loc.Get("commandbox.placeholder");
                     _buddyText.Text = Loc.Get("commandbox.working");
-                    try { overlay?.Close(); } catch { }
+                    try { overlay?.CloseSmoothly(onlyIfNotAnswer: true); } catch { }
                     _state?.AskVoice(wavBytes);
                 });
                 trace.Mark("fallback");
@@ -1891,7 +1976,7 @@ public sealed partial class CommandBoxWindow : Window
                 DispatcherQueue.TryEnqueue(() =>
                 {
                     _inputBox.PlaceholderText = Loc.Get("commandbox.placeholder");
-                    try { overlay?.Close(); } catch { }
+                    try { overlay?.CloseSmoothly(onlyIfNotAnswer: true); } catch { }
                     _state?.Ask(transcript);
                 });
                 trace.Log("voice-local");
@@ -1901,7 +1986,7 @@ public sealed partial class CommandBoxWindow : Window
             DispatcherQueue.TryEnqueue(() =>
             {
                 _inputBox.PlaceholderText = Loc.Get("commandbox.placeholder");
-                try { overlay?.Close(); } catch { }
+                try { overlay?.CloseSmoothly(onlyIfNotAnswer: true); } catch { }
                 _buddyText.Text = Loc.Get("commandbox.didntCatch");
             });
         }
@@ -1909,7 +1994,7 @@ public sealed partial class CommandBoxWindow : Window
         {
             DispatcherQueue.TryEnqueue(() =>
             {
-                try { overlay?.Close(); } catch { }
+                try { overlay?.CloseSmoothly(onlyIfNotAnswer: true); } catch { }
                 _inputBox.PlaceholderText = Loc.Get("commandbox.placeholder");
                 _buddyText.Text = Loc.Format("commandbox.micError", ex.Message);
             });

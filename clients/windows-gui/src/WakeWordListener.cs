@@ -171,28 +171,29 @@ public sealed class WakeWordListener : IDisposable
 
     private bool StartListening()
     {
-        var engine = _engine;
-        if (engine == null || _paused || _disposed) return false;
-        try
+        lock (_gate)
         {
-            engine.SetInputToDefaultAudioDevice();
-            engine.RecognizeAsync(RecognizeMode.Multiple);
-            // Pause() may have arrived while we were starting the recognizer:
-            // release the microphone again so it never competes with recording.
-            if (_paused || _disposed)
+            var engine = _engine;
+            if (engine == null || _paused || _disposed) return false;
+            try
             {
-                try { engine.RecognizeAsyncCancel(); } catch { }
+                engine.SetInputToDefaultAudioDevice();
+                engine.RecognizeAsync(RecognizeMode.Multiple);
+                if (_paused || _disposed)
+                {
+                    try { engine.RecognizeAsyncCancel(); } catch { }
+                    _listening = false;
+                    return false;
+                }
+                _listening = true;
+                return true;
+            }
+            catch (Exception ex)
+            {
+                StartupLog.Write("wake word listen", ex);
                 _listening = false;
                 return false;
             }
-            _listening = true;
-            return true;
-        }
-        catch (Exception ex)
-        {
-            StartupLog.Write("wake word listen", ex);
-            _listening = false;
-            return false;
         }
     }
 
@@ -224,14 +225,20 @@ public sealed class WakeWordListener : IDisposable
     public void Pause(int waitMs = 250)
     {
         if (_disposed) return;
-        var wasListening = _listening;
-        _cancelDone.Reset();
-        _paused = true;
-        _listening = false;
-        var engine = _engine;
-        if (engine == null) return;
-        try { engine.RecognizeAsyncCancel(); }
-        catch { _cancelDone.Set(); return; }
+        bool wasListening;
+        SpeechRecognitionEngine? engine;
+        lock (_gate)
+        {
+            if (_disposed) return;
+            wasListening = _listening;
+            _cancelDone.Reset();
+            _paused = true;
+            _listening = false;
+            engine = _engine;
+            if (engine == null) return;
+            try { engine.RecognizeAsyncCancel(); }
+            catch { _cancelDone.Set(); return; }
+        }
         if (wasListening && waitMs > 0)
         {
             try { _cancelDone.Wait(waitMs); } catch { }
@@ -248,13 +255,16 @@ public sealed class WakeWordListener : IDisposable
 
     public void Dispose()
     {
-        if (_disposed) return;
-        _disposed = true;
-        _paused = true;
-        _listening = false;
-
-        var engine = _engine;
-        _engine = null;
+        SpeechRecognitionEngine? engine;
+        lock (_gate)
+        {
+            if (_disposed) return;
+            _disposed = true;
+            _paused = true;
+            _listening = false;
+            engine = _engine;
+            _engine = null;
+        }
         if (engine != null)
         {
             try { engine.SpeechRecognized -= OnSpeechRecognized; } catch { }

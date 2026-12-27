@@ -185,7 +185,8 @@ public static class AndroidBridge
             return "";
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri))
             return "";
-        return $"http://{uri.Host}:{uri.Port}";
+        var scheme = uri.Scheme.Equals("wss", StringComparison.OrdinalIgnoreCase) ? "https" : "http";
+        return $"{scheme}://{uri.Host}:{uri.Port}";
     }
 
     /// <summary>The base URL with a scheme and without a trailing slash, or "" when blank.</summary>

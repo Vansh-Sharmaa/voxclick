@@ -276,12 +276,13 @@ public sealed class SystemTrayManager : IDisposable
     {
         _wndProc = WndProc;
         
+        var hInstance = GetModuleHandle(null);
         var wc = new WNDCLASSEX
         {
             cbSize = (uint)Marshal.SizeOf<WNDCLASSEX>(),
             style = CS_HREDRAW | CS_VREDRAW,
             lpfnWndProc = Marshal.GetFunctionPointerForDelegate(_wndProc),
-            hInstance = Process.GetCurrentProcess().Handle,
+            hInstance = hInstance,
             lpszClassName = "VoxClickTrayWindow",
             hCursor = LoadCursor(IntPtr.Zero, (IntPtr)32512), // IDC_ARROW
             hbrBackground = (IntPtr)5, // COLOR_WINDOW
@@ -297,7 +298,7 @@ public sealed class SystemTrayManager : IDisposable
             0, 0, 0, 0,
             IntPtr.Zero,
             IntPtr.Zero,
-            Process.GetCurrentProcess().Handle,
+            hInstance,
             IntPtr.Zero
         );
 
@@ -388,10 +389,14 @@ public sealed class SystemTrayManager : IDisposable
             }
             else if (e.PropertyName is nameof(AppState.Companion) or nameof(AppState.WorkingOpenShortcut))
             {
-                // Settings and onboarding replace Companion on the UI thread,
-                // so re-registering here is synchronous and conflict notes are
-                // ready as soon as the property assignment returns.
-                RefreshShortcuts();
+                if (_dispatcher.HasThreadAccess)
+                {
+                    RefreshShortcuts();
+                }
+                else
+                {
+                    _dispatcher.TryEnqueue(RefreshShortcuts);
+                }
             }
         };
     }
@@ -603,7 +608,7 @@ public sealed class SystemTrayManager : IDisposable
 
         if (_wndProc != null)
         {
-            UnregisterClass("VoxClickTrayWindow", Process.GetCurrentProcess().Handle);
+            UnregisterClass("VoxClickTrayWindow", GetModuleHandle(null));
         }
     }
 
@@ -656,6 +661,9 @@ public sealed class SystemTrayManager : IDisposable
         public int x;
         public int y;
     }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr GetModuleHandle(string? lpModuleName);
 
     [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
     private static extern ushort RegisterClassEx([In] ref WNDCLASSEX lpwcx);

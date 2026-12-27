@@ -204,6 +204,7 @@ internal sealed class Program
                         var overlayManager = host.Services.GetRequiredService<OverlayManager>();
                         overlayManager.Initialize(appState);
                         appState.AttachOverlay(overlayManager);
+                        try { _ = new NotchDockWindow(appState); } catch (Exception ex) { StartupLog.Write("notch-dock", ex); }
                     }
 
                     step = "onboarding";
@@ -226,6 +227,8 @@ internal sealed class Program
                     {
                         app.GetOrCreateWindow("commandBox", () => new CommandBoxWindow(appState));
                     }
+
+                    RegisterShowSignal(uiDispatcher, app, appState);
 
                     step = "running";
                     StartupLog.Write(step);
@@ -304,8 +307,38 @@ internal sealed class Program
         return endpoint.Usable && engineBinary != null && python != null ? 0 : 1;
     }
 
+    private const string ShowSignalName = "Local\\VoxClick-ShowCommandBox";
+    private static EventWaitHandle? _showSignal;
+    private static RegisteredWaitHandle? _showWait;
+
+    private static void RegisterShowSignal(DispatcherQueue dispatcher, App app, AppState state)
+    {
+        try
+        {
+            _showSignal = new EventWaitHandle(false, EventResetMode.AutoReset, ShowSignalName);
+            _showWait = ThreadPool.RegisterWaitForSingleObject(
+                _showSignal,
+                (_, _) => dispatcher.TryEnqueue(() =>
+                    app.GetOrCreateWindow("commandBox", () => new CommandBoxWindow(state))),
+                null,
+                Timeout.Infinite,
+                executeOnlyOnce: false);
+        }
+        catch { }
+    }
+
     private static void BringExistingInstanceToForeground()
     {
+        try
+        {
+            if (EventWaitHandle.TryOpenExisting(ShowSignalName, out var signal))
+            {
+                using (signal) { signal.Set(); }
+                return;
+            }
+        }
+        catch { }
+
         // Find existing VoxClick window and activate it
         var processes = Process.GetProcessesByName("VoxClick");
         foreach (var proc in processes)

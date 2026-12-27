@@ -227,7 +227,7 @@ public sealed class ActionConfirmWindow : Window
                 return;
             }
 
-            _countdownText.Text = $"Automatically cancels in {_remaining} seconds.";
+            _countdownText.Text = Loc.Format("actionconfirm.countdown", _remaining);
         };
         _timer.Start();
     }

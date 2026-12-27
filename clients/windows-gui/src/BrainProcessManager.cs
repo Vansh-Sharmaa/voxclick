@@ -22,6 +22,7 @@ public sealed class BrainProcessManager : IDisposable
     private const int MessageLines = 8;
 
     private readonly object _lock = new();
+    private readonly System.Threading.SemaphoreSlim _startGate = new(1, 1);
     private readonly List<string> _output = new();
     private AppState? _state;
     private Process? _brainProcess;
@@ -38,30 +39,38 @@ public sealed class BrainProcessManager : IDisposable
     {
         if (_state == null) return false;
 
-        lock (_lock)
+        await _startGate.WaitAsync().ConfigureAwait(false);
+        try
         {
-            if (_brainProcess is { HasExited: false })
+            lock (_lock)
             {
-                return true; // Already running
+                if (_brainProcess is { HasExited: false })
+                {
+                    return true; // Already running
+                }
             }
-        }
 
-        if (!_state.AutoStartBrain)
-        {
-            return false; // User will start brain manually
-        }
-
-        var (checkHost, checkPort) = BrainEndpoint(_state.BrainUrl);
-        if (await CanConnectAsync(checkHost, checkPort))
-        {
-            if (!await ReplaceStaleBrainAsync())
+            if (!_state.AutoStartBrain)
             {
-                return false; // a brain VoxClick does not own already listens here
+                return false; // User will start brain manually
             }
-        }
 
-        await StartBrainAsync();
-        return true;
+            var (checkHost, checkPort) = BrainEndpoint(_state.BrainUrl);
+            if (await CanConnectAsync(checkHost, checkPort))
+            {
+                if (!await ReplaceStaleBrainAsync())
+                {
+                    return false; // a brain VoxClick does not own already listens here
+                }
+            }
+
+            await StartBrainAsync();
+            return true;
+        }
+        finally
+        {
+            _startGate.Release();
+        }
     }
 
     /// <summary>

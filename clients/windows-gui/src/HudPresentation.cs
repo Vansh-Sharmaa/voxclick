@@ -29,10 +29,10 @@ public readonly record struct HudStateSpec(
 public static class HudPresentation
 {
     public const int WindowWidthDip = 560;
-    public const int CapsuleMaxWidthDip = 520;
+    public const int CapsuleMaxWidthDip = 540;
     public const int CapsuleMinWidthDip = 236;
     public const int MinHeightDip = 38;
-    public const int MaxHeightDip = 330;
+    public const int MaxHeightDip = 360;
     public const int TopOffsetDip = 0;
 
     public const int DoneLingerMs = 1600;

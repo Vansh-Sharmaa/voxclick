@@ -23,29 +23,42 @@ public sealed class VoiceOverlayWindow : Window
     private const int MaxHeightDip = HudPresentation.MaxHeightDip;
 
     private readonly Border _capsule;
+    private readonly Grid _topRow;
     private readonly Border _markBadge;
-    private readonly Border _leftEye;
-    private readonly Border _rightEye;
+    private readonly CuteNixiFace _face;
+    private readonly Border _voiceSheen;
+    private readonly Border _activityBar;
     private readonly Border _modeBadge;
     private readonly TextBlock _modeText;
     private readonly TextBlock _stateText;
+    private readonly TextBlock _timerText;
+    private readonly StackPanel _answerActions;
+    private readonly Button _copyBtn;
+    private readonly TextBlock _copyBtnText;
+    private readonly Button _closeBtn;
     private readonly TextBlock _hintText;
     private readonly Grid _glyphHost;
     private readonly StackPanel _wavePanel;
-    private readonly Border[] _waveBars = new Border[9];
+    private readonly Border[] _waveBars = new Border[11];
+    private readonly Border _bodyDivider;
     private readonly ScrollViewer _bodyScroller;
+    private readonly TextBlock _questionText;
     private readonly TextBlock _bodyText;
-    private readonly DispatcherQueueTimer _animTimer;
+    private readonly StackPanel _chartPanel;
     private readonly DispatcherQueueTimer _waveTimer;
+    private EventHandler<object>? _renderHandler;
     private EventHandler<AppTheme>? _themeHandler;
     private HudState _state = HudState.Listening;
     private int _stateToken;
     private double _level;
     private double _smoothedLevel;
     private int _wavePhase;
+    private long _listenStartTick;
     private long _nextBlinkTick;
     private long _blinkEndTick;
     private bool _bodyInterim;
+    private bool _interactive;
+    private string? _lastQuestion;
     private bool _closed;
 
     // Window geometry/alpha state, in physical pixels.
@@ -60,7 +73,11 @@ public sealed class VoiceOverlayWindow : Window
     private int _animDurationMs;
     private bool _animating;
     private bool _hideAfterAnim;
+    private bool _enteringAnim;
     private int _currentHeightDip = MinHeightDip;
+    private double _capW = 104, _fromCapW = 104, _toCapW = 276;
+    private double _capH = 8, _fromCapH = 8, _toCapH = MinHeightDip;
+    private bool _hasBodyNow;
 
     public VoiceOverlayWindow()
     {
@@ -68,49 +85,21 @@ public sealed class VoiceOverlayWindow : Window
 
         var root = new Grid
         {
-            Background = new SolidColorBrush(global::Windows.UI.Color.FromArgb(0, 0, 0, 0)),
+            Background = NotchSurfaceBrush(),
             HorizontalAlignment = HorizontalAlignment.Stretch,
             VerticalAlignment = VerticalAlignment.Stretch,
         };
 
-        var leftEye = new Border
-        {
-            Width = 4.5,
-            Height = 7,
-            CornerRadius = new CornerRadius(2.25),
-            Background = NotchBrush(0xFF, 0x60, 0xA5, 0xFA),
-            VerticalAlignment = VerticalAlignment.Center,
-        };
-        var rightEye = new Border
-        {
-            Width = 4.5,
-            Height = 7,
-            CornerRadius = new CornerRadius(2.25),
-            Background = NotchBrush(0xFF, 0x60, 0xA5, 0xFA),
-            VerticalAlignment = VerticalAlignment.Center,
-        };
-        _leftEye = leftEye;
-        _rightEye = rightEye;
-
-        var faceEyes = new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            Spacing = 4.5,
-            HorizontalAlignment = HorizontalAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Center,
-        };
-        faceEyes.Children.Add(_leftEye);
-        faceEyes.Children.Add(_rightEye);
-
+        _face = new CuteNixiFace(1.0);
         _markBadge = new Border
         {
-            Width = 26,
-            Height = 22,
-            CornerRadius = new CornerRadius(8),
+            Width = 30,
+            Height = 26,
+            CornerRadius = new CornerRadius(10),
             Background = NotchBrush(0x00, 0x00, 0x00, 0x00),
             BorderThickness = new Thickness(0),
             VerticalAlignment = VerticalAlignment.Center,
-            Child = faceEyes,
+            Child = _face.Root,
         };
 
         _glyphHost = new Grid
@@ -123,7 +112,7 @@ public sealed class VoiceOverlayWindow : Window
         _wavePanel = new StackPanel
         {
             Orientation = Orientation.Horizontal,
-            Spacing = 2.5,
+            Spacing = 2.2,
             Height = 20,
             VerticalAlignment = VerticalAlignment.Center,
             Visibility = Visibility.Collapsed,
@@ -132,9 +121,9 @@ public sealed class VoiceOverlayWindow : Window
         {
             var bar = new Border
             {
-                Width = 2.5,
-                Height = 4,
-                CornerRadius = new CornerRadius(1.5),
+                Width = 2.2,
+                Height = 3.5,
+                CornerRadius = new CornerRadius(1.25),
                 Background = WaveBarBrush(i, _waveBars.Length),
                 VerticalAlignment = VerticalAlignment.Center,
             };
@@ -144,7 +133,7 @@ public sealed class VoiceOverlayWindow : Window
 
         var activityHost = new Grid
         {
-            Width = 46,
+            Width = 48,
             Height = 20,
             VerticalAlignment = VerticalAlignment.Center,
         };
@@ -160,15 +149,15 @@ public sealed class VoiceOverlayWindow : Window
             FontFamily = new FontFamily(UiTokens.FontTextFamily),
             FontSize = 10,
             FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
-            Foreground = NotchBrush(0xFF, 0x60, 0xA5, 0xFA),
+            Foreground = NotchBrush(0xFF, 0xD4, 0xD4, 0xD8),
             VerticalAlignment = VerticalAlignment.Center,
         };
         _modeBadge = new Border
         {
-            Background = NotchBrush(0x2E, 0x38, 0x82, 0xF6),
-            BorderBrush = NotchBrush(0x4D, 0x38, 0x82, 0xF6),
+            Background = NotchBrush(0x17, 0xFF, 0xFF, 0xFF),
+            BorderBrush = NotchBrush(0x24, 0xFF, 0xFF, 0xFF),
             BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(8),
+            CornerRadius = new CornerRadius(7),
             Padding = new Thickness(6, 2, 6, 2),
             VerticalAlignment = VerticalAlignment.Center,
             Visibility = Visibility.Collapsed,
@@ -191,6 +180,76 @@ public sealed class VoiceOverlayWindow : Window
         _hintText.HorizontalAlignment = HorizontalAlignment.Right;
         _hintText.Margin = new Thickness(8, 0, 0, 0);
 
+        _timerText = new TextBlock
+        {
+            Text = "0:00",
+            FontFamily = new FontFamily(UiTokens.FontMonoFamily),
+            FontSize = 10.5,
+            Foreground = NotchBrush(0x99, 0x94, 0xA3, 0xB8),
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(4, 0, 0, 0),
+            Visibility = Visibility.Collapsed,
+        };
+
+        _copyBtnText = new TextBlock
+        {
+            Text = "Copy",
+            FontFamily = new FontFamily(UiTokens.FontTextFamily),
+            FontSize = 10.5,
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            Foreground = NotchBrush(0xFF, 0xE2, 0xE8, 0xF0),
+        };
+        _copyBtn = new Button
+        {
+            Content = _copyBtnText,
+            Background = NotchBrush(0x16, 0xFF, 0xFF, 0xFF),
+            BorderThickness = new Thickness(0),
+            CornerRadius = new CornerRadius(12),
+            Padding = new Thickness(10, 3, 10, 3),
+            MinHeight = 24,
+            MinWidth = 0,
+        };
+        _copyBtn.Click += (_, _) => CopyBodyToClipboard();
+
+        _closeBtn = new Button
+        {
+            Content = new FontIcon
+            {
+                Glyph = "\uE711",
+                FontSize = 10,
+                Foreground = NotchBrush(0xCC, 0xD4, 0xD4, 0xD8),
+            },
+            Background = NotchBrush(0x16, 0xFF, 0xFF, 0xFF),
+            BorderThickness = new Thickness(0),
+            CornerRadius = new CornerRadius(12),
+            Padding = new Thickness(0),
+            Width = 24,
+            Height = 24,
+        };
+        _closeBtn.Click += (_, _) => HidePill();
+
+        _answerActions = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 5,
+            VerticalAlignment = VerticalAlignment.Center,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            Visibility = Visibility.Collapsed,
+        };
+        _answerActions.Children.Add(_copyBtn);
+        _answerActions.Children.Add(_closeBtn);
+
+        var rightHost = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 6,
+            VerticalAlignment = VerticalAlignment.Center,
+            HorizontalAlignment = HorizontalAlignment.Right,
+        };
+        rightHost.Children.Add(_timerText);
+        rightHost.Children.Add(_hintText);
+        rightHost.Children.Add(_answerActions);
+
         var topRow = new Grid
         {
             ColumnSpacing = 9,
@@ -202,14 +261,27 @@ public sealed class VoiceOverlayWindow : Window
                 new ColumnDefinition { Width = GridLength.Auto },
             },
         };
+        _topRow = topRow;
         Grid.SetColumn(_markBadge, 0);
         topRow.Children.Add(_markBadge);
         Grid.SetColumn(activityHost, 1);
         topRow.Children.Add(activityHost);
         Grid.SetColumn(labelRow, 2);
         topRow.Children.Add(labelRow);
-        Grid.SetColumn(_hintText, 3);
-        topRow.Children.Add(_hintText);
+        Grid.SetColumn(rightHost, 3);
+        topRow.Children.Add(rightHost);
+
+        _questionText = new TextBlock
+        {
+            TextWrapping = TextWrapping.Wrap,
+            FontFamily = new FontFamily(UiTokens.FontTextFamily),
+            FontSize = 11,
+            Foreground = NotchBrush(0xCC, 0x94, 0xA3, 0xB8),
+            MaxWidth = 488,
+            HorizontalAlignment = HorizontalAlignment.Left,
+            Margin = new Thickness(0, 0, 0, 4),
+            Visibility = Visibility.Collapsed,
+        };
 
         _bodyText = new TextBlock
         {
@@ -219,20 +291,69 @@ public sealed class VoiceOverlayWindow : Window
             FontSize = UiTokens.FontBody,
             LineHeight = UiTokens.LineBody,
             Foreground = NotchBrush(0xFF, 0xF4, 0xF4, 0xF6),
-            MaxWidth = 448,
+            MaxWidth = 488,
             HorizontalAlignment = HorizontalAlignment.Left,
             TextAlignment = TextAlignment.Left,
         };
 
+        _chartPanel = new StackPanel
+        {
+            Orientation = Orientation.Vertical,
+            Spacing = 4,
+            Margin = new Thickness(0, 6, 0, 2),
+            Visibility = Visibility.Collapsed,
+        };
+
+        var bodyStack = new StackPanel
+        {
+            Orientation = Orientation.Vertical,
+        };
+        bodyStack.Children.Add(_questionText);
+        bodyStack.Children.Add(_bodyText);
+        bodyStack.Children.Add(_chartPanel);
+
+        _bodyDivider = new Border
+        {
+            Height = 1,
+            Background = NotchBrush(0x1E, 0xFF, 0xFF, 0xFF),
+            Margin = new Thickness(0, 7, 0, 0),
+            Visibility = Visibility.Collapsed,
+        };
+
         _bodyScroller = new ScrollViewer
         {
-            Content = _bodyText,
+            Content = bodyStack,
             VerticalScrollBarVisibility = ScrollBarVisibility.Hidden,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
             IsHitTestVisible = false,
-            MaxHeight = 232,
+            MaxHeight = 264,
             Visibility = Visibility.Collapsed,
-            Margin = new Thickness(0, 8, 0, 0),
+            Margin = new Thickness(0, 7, 0, 0),
+        };
+
+        _voiceSheen = new Border
+        {
+            Height = 1.5,
+            CornerRadius = new CornerRadius(1),
+            Background = NotchBrush(0xFF, 0xFF, 0xFF, 0xFF),
+            Opacity = 0.0,
+            Margin = new Thickness(24, 0, 24, 3),
+            VerticalAlignment = VerticalAlignment.Top,
+            IsHitTestVisible = false,
+            Visibility = Visibility.Collapsed,
+        };
+
+        _activityBar = new Border
+        {
+            Width = 56,
+            Height = 2,
+            CornerRadius = new CornerRadius(1),
+            Background = NotchBrush(0xCC, 0xFA, 0xFA, 0xFA),
+            HorizontalAlignment = HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Bottom,
+            Visibility = Visibility.Collapsed,
+            RenderTransform = new TranslateTransform(),
+            IsHitTestVisible = false,
         };
 
         var capsuleGrid = new Grid
@@ -241,24 +362,28 @@ public sealed class VoiceOverlayWindow : Window
             {
                 new RowDefinition { Height = GridLength.Auto },
                 new RowDefinition { Height = GridLength.Auto },
+                new RowDefinition { Height = GridLength.Auto },
             },
         };
+        Grid.SetRow(_voiceSheen, 0);
+        capsuleGrid.Children.Add(_voiceSheen);
         Grid.SetRow(topRow, 0);
         capsuleGrid.Children.Add(topRow);
-        Grid.SetRow(_bodyScroller, 1);
+        Grid.SetRow(_activityBar, 0);
+        capsuleGrid.Children.Add(_activityBar);
+        Grid.SetRow(_bodyDivider, 1);
+        capsuleGrid.Children.Add(_bodyDivider);
+        Grid.SetRow(_bodyScroller, 2);
         capsuleGrid.Children.Add(_bodyScroller);
 
         _capsule = new Border
         {
-            Background = NotchBrush(0xFA, 0x05, 0x05, 0x07),
-            BorderBrush = NotchRimBrush(HudState.Listening),
-            BorderThickness = new Thickness(1, 0, 1, 1),
+            Background = NotchSurfaceBrush(),
+            BorderThickness = new Thickness(0),
             CornerRadius = new CornerRadius(0, 0, 20, 20),
             Padding = new Thickness(14, 5, 14, 7),
-            MinWidth = HudPresentation.CapsuleMinWidthDip,
-            MaxWidth = 340,
-            HorizontalAlignment = HorizontalAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Top,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            VerticalAlignment = VerticalAlignment.Stretch,
             Child = capsuleGrid,
         };
         root.Children.Add(_capsule);
@@ -284,45 +409,50 @@ public sealed class VoiceOverlayWindow : Window
         };
         ThemeManager.ThemeChanged += _themeHandler;
 
-        _animTimer = DispatcherQueue.CreateTimer();
-        _animTimer.Interval = TimeSpan.FromMilliseconds(HudMotion.PillFrameMs);
-        _animTimer.IsRepeating = true;
-        _animTimer.Tick += (_, _) => OnAnimTick();
-
         _waveTimer = DispatcherQueue.CreateTimer();
-        _waveTimer.Interval = TimeSpan.FromMilliseconds(33);
+        _waveTimer.Interval = TimeSpan.FromMilliseconds(24);
         _waveTimer.IsRepeating = true;
         _waveTimer.Tick += (_, _) => OnWaveTick();
+        _listenStartTick = Environment.TickCount64;
         _nextBlinkTick = Environment.TickCount64 + 2400;
 
         RenderState(HudState.Listening, null, interim: false, header: "Listening", animate: false);
 
-        // Start transparent just above the resting spot, then glide/fade in.
-        var start = TargetRect(MinHeightDip);
-        var slide = (int)Math.Round(HudMotion.PillSlideDip * DpiScale());
+        // Seed from the resting notch size when visible so Ctrl+Space morphs seamlessly.
+        var dock = NotchDockWindow.Current;
+        var (seedW, seedH) = (dock != null && dock.IsDockVisible) ? dock.CurrentSizeDip : (104.0, 8.0);
+        var start = TargetRect(MinHeightDip + 8);
+        var (targetCapW, targetCapH) = TargetCapsuleSize(HudState.Listening, hasBody: false);
         _x = _fromX = start.X;
-        _y = _fromY = start.Y - slide;
+        _y = _fromY = start.Y;
         _w = _fromW = start.W;
         _h = _fromH = start.H;
-        _alpha = 0;
+        _capW = _fromCapW = seedW;
+        _capH = _fromCapH = seedH;
+        _toCapW = targetCapW;
+        _toCapH = targetCapH;
+        _capsule.Width = _capW;
+        _capsule.Height = _capH;
+        _topRow.Opacity = 0;
+        _alpha = 200;
         ApplyGeometry(_x, _y, _w, _h, _alpha);
 
-        // Show without activating: the HUD must never take focus away from the
-        // app the user is working in (or that the agent is about to type into).
-        ShowWindowNoActivate(WinRT.Interop.WindowNative.GetWindowHandle(this), SW_SHOWNOACTIVATE);
-        _visible = true;
-        if (_state == HudState.Listening) StartWaveTimer();
-        BeginAnimation(start, targetAlpha: 255, HudMotion.PillEnterMs, hidingAfter: false, fromAlpha: 0);
+        // Delegate initial Listening pill to the unified anti-aliased VectorNotchWindow
+        NotchDockWindow.Current?.SetSuppressedByVoice(true);
+        VectorNotchWindow.ShowVoiceState(HudState.Listening, "Listening", null);
+        _visible = false;
 
         Closed += (_, _) =>
         {
             _closed = true;
+            VectorNotchWindow.EndVoiceToResting();
+            NotchDockWindow.Current?.SetSuppressedByVoice(false);
             if (_themeHandler != null)
             {
                 ThemeManager.ThemeChanged -= _themeHandler;
                 _themeHandler = null;
             }
-            try { _animTimer.Stop(); } catch { }
+            StopRenderLoop();
             try { _waveTimer.Stop(); } catch { }
         };
     }
@@ -348,12 +478,7 @@ public sealed class VoiceOverlayWindow : Window
         SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
 
         try { AppWindow.IsShownInSwitchers = false; } catch { }
-        try
-        {
-            uint noBorder = 0xFFFFFFFE; // DWMWA_COLOR_NONE
-            DwmSetWindowAttribute(hwnd, 34, ref noBorder, sizeof(uint));
-        }
-        catch { }
+        NotchWindowShape.DisableDwmBorder(hwnd);
         CaptureExclusion.Apply(hwnd);
         SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     }
@@ -388,6 +513,15 @@ public sealed class VoiceOverlayWindow : Window
             area = null;
         }
         var bounds = area?.OuterBounds ?? DisplayArea.Primary?.OuterBounds ?? new RectInt32(0, 0, 1920, 1080);
+        if (_state == HudState.Answer && string.Equals(_replyPlacement, "Cursor", StringComparison.OrdinalIgnoreCase))
+        {
+            if (GetCursorPos(out var pt))
+            {
+                var cx = Math.Clamp(pt.X + 18, bounds.X + 8, bounds.X + Math.Max(8, bounds.Width - physW - 8));
+                var cy = Math.Clamp(pt.Y + 18, bounds.Y + 8, bounds.Y + Math.Max(8, bounds.Height - physH - 8));
+                return (cx, cy, physW, physH);
+            }
+        }
         return (
             bounds.X + Math.Max(0, (bounds.Width - physW) / 2),
             bounds.Y + (int)Math.Round(HudPresentation.TopOffsetDip * scale),
@@ -400,7 +534,13 @@ public sealed class VoiceOverlayWindow : Window
         if (_closed) return;
         var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
         if (hwnd == IntPtr.Zero) return;
-        try { AppWindow.MoveAndResize(new RectInt32(x, y, w, h)); } catch { }
+        var scale = DpiScale();
+        var notchPhysW = Math.Max(1, (int)Math.Ceiling(_capW * scale));
+        var notchPhysH = Math.Max(1, (int)Math.Ceiling(_capH * scale));
+        var notchX = x + (w - notchPhysW) / 2;
+        var radiusDip = _orbMode ? 24 : (_hasBodyNow ? 22 : 20);
+        var radiusPx = (int)Math.Round(radiusDip * scale);
+        NotchWindowShape.ApplyTopNotchGeometry(hwnd, notchX, y, notchPhysW, notchPhysH, radiusPx);
         SetLayeredWindowAttributes(hwnd, 0, alpha, LWA_ALPHA);
     }
 
@@ -410,8 +550,30 @@ public sealed class VoiceOverlayWindow : Window
         var spec = HudPresentation.Spec(state);
         _stateText.Text = HudPresentation.ResolveLabel(state, header);
         var hasBody = !string.IsNullOrWhiteSpace(body);
+        _hasBodyNow = hasBody;
+        var isAnswer = state == HudState.Answer && hasBody;
+
+        if (state == HudState.Listening && !hasBody)
+        {
+            _listenStartTick = Environment.TickCount64;
+        }
+        _timerText.Visibility = state == HudState.Listening && !hasBody ? Visibility.Visible : Visibility.Collapsed;
+        _answerActions.Visibility = isAnswer ? Visibility.Visible : Visibility.Collapsed;
         _hintText.Text = spec.Hint;
-        _hintText.Visibility = hasBody && spec.Hint.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        _hintText.Visibility = !isAnswer && hasBody && spec.Hint.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+
+        SetInteractive(isAnswer);
+        _bodyScroller.IsHitTestVisible = isAnswer;
+        _bodyScroller.VerticalScrollBarVisibility = isAnswer ? ScrollBarVisibility.Auto : ScrollBarVisibility.Hidden;
+        if (isAnswer && !string.IsNullOrWhiteSpace(_lastQuestion))
+        {
+            _questionText.Text = $"You asked: {_lastQuestion}";
+            _questionText.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            _questionText.Visibility = Visibility.Collapsed;
+        }
 
         _wavePanel.Visibility = spec.ShowWaveform ? Visibility.Visible : Visibility.Collapsed;
         _glyphHost.Visibility = spec.ShowWaveform ? Visibility.Collapsed : Visibility.Visible;
@@ -420,24 +582,40 @@ public sealed class VoiceOverlayWindow : Window
             UpdateGlyph();
         }
 
+        _bodyDivider.Visibility = hasBody ? Visibility.Visible : Visibility.Collapsed;
         _bodyScroller.Visibility = hasBody ? Visibility.Visible : Visibility.Collapsed;
         _bodyText.Text = hasBody ? body!.Trim() : string.Empty;
         _bodyInterim = interim;
         _bodyText.Foreground = BodyBrush();
+        if (isAnswer) TryRenderChart(_bodyText.Text);
+        else _chartPanel.Visibility = Visibility.Collapsed;
         _capsule.BorderBrush = NotchRimBrush(state);
+        _capsule.BorderThickness = state is HudState.Error ? new Thickness(1, 0, 1, 1) : new Thickness(0);
         _capsule.CornerRadius = new CornerRadius(0, 0, hasBody ? 22 : 20, hasBody ? 22 : 20);
         if (!_orbMode)
         {
-            _capsule.MinWidth = hasBody ? 360 : HudPresentation.CapsuleMinWidthDip;
-            _capsule.MaxWidth = hasBody ? HudPresentation.CapsuleMaxWidthDip : 340;
+            _capsule.MinWidth = 64;
+            _capsule.MaxWidth = HudPresentation.CapsuleMaxWidthDip;
             _capsule.Padding = hasBody
                 ? new Thickness(16, 6, 16, 12)
                 : new Thickness(14, 5, 14, 7);
         }
 
+        if (state != HudState.Answer)
+        {
+            if (_visible)
+            {
+                _visible = false;
+                var hwndHide = WinRT.Interop.WindowNative.GetWindowHandle(this);
+                if (hwndHide != IntPtr.Zero) ShowWindowNoActivate(hwndHide, SW_HIDE);
+            }
+            VectorNotchWindow.ShowVoiceState(state, HudPresentation.ResolveLabel(state, header), body);
+            return;
+        }
+        VectorNotchWindow.EndVoiceToResting();
         UpdateFaceExpression(state);
 
-        if ((state == HudState.Listening || state == HudState.Thinking) && _visible) StartWaveTimer();
+        if ((state == HudState.Listening || state == HudState.Thinking || state == HudState.Acting) && _visible) StartWaveTimer();
         else StopWaveTimer();
         if (spec.ShowWaveform)
         {
@@ -459,6 +637,10 @@ public sealed class VoiceOverlayWindow : Window
 
         if (animate)
         {
+            if (state == HudState.Answer)
+            {
+                _replyPlacement = NotchTaskStore.Load().ReplyPlacement;
+            }
             AnimateTo(HudPresentation.EstimateHeightDip(state, body), ensureVisible: true);
         }
     }
@@ -477,15 +659,22 @@ public sealed class VoiceOverlayWindow : Window
     private static SolidColorBrush NotchBrush(byte a, byte r, byte g, byte b) =>
         new(global::Windows.UI.Color.FromArgb(a, r, g, b));
 
-    private static SolidColorBrush NotchRimBrush(HudState state) => state switch
+    private static LinearGradientBrush NotchSurfaceBrush()
     {
-        HudState.Listening => NotchBrush(0x73, 0x38, 0x82, 0xF6),
-        HudState.Thinking => NotchBrush(0x73, 0x03, 0x8B, 0xB8),
-        HudState.Acting => NotchBrush(0x66, 0x38, 0x82, 0xF6),
-        HudState.Done => NotchBrush(0x73, 0x34, 0xC7, 0x59),
-        HudState.NeedsPermission => NotchBrush(0x80, 0xF5, 0x9E, 0x0B),
-        HudState.Error => NotchBrush(0x8C, 0xFF, 0x3B, 0x30),
-        _ => NotchBrush(0x38, 0xFF, 0xFF, 0xFF),
+        var brush = new LinearGradientBrush
+        {
+            StartPoint = new global::Windows.Foundation.Point(0.5, 0),
+            EndPoint = new global::Windows.Foundation.Point(0.5, 1),
+        };
+        brush.GradientStops.Add(new GradientStop { Color = global::Windows.UI.Color.FromArgb(0xFC, 0x05, 0x05, 0x06), Offset = 0.0 });
+        brush.GradientStops.Add(new GradientStop { Color = global::Windows.UI.Color.FromArgb(0xFE, 0x00, 0x00, 0x00), Offset = 1.0 });
+        return brush;
+    }
+
+    private static Brush NotchRimBrush(HudState state) => state switch
+    {
+        HudState.Error => NotchBrush(0x66, 0xFF, 0x45, 0x3A),
+        _ => NotchBrush(0x00, 0x00, 0x00, 0x00),
     };
 
     private static SolidColorBrush WaveBarBrush(int index, int total)
@@ -494,19 +683,19 @@ public sealed class VoiceOverlayWindow : Window
         var dist = Math.Abs(index - mid) / Math.Max(1.0, mid);
         return dist switch
         {
-            <= 0.25 => NotchBrush(0xFF, 0x38, 0x82, 0xF6), // #3882F6 primary blue center
-            <= 0.60 => NotchBrush(0xFF, 0x38, 0xBD, 0xF8), // sky cyan mid
-            _ => NotchBrush(0xEB, 0x03, 0x8B, 0xB8),       // #038BB8 teal outer
+            <= 0.28 => NotchBrush(0xFF, 0xFF, 0xFF, 0xFF), // pure white center
+            <= 0.62 => NotchBrush(0xE8, 0xD4, 0xD4, 0xD8), // soft silver mid
+            _ => NotchBrush(0xC8, 0x71, 0x71, 0x7A),       // muted zinc outer
         };
     }
 
     private SolidColorBrush StateGlyphBrush() => _state switch
     {
-        HudState.Thinking => NotchBrush(0xFF, 0x38, 0xBD, 0xF8),
-        HudState.Acting => NotchBrush(0xFF, 0x60, 0xA5, 0xFA),
-        HudState.Done => NotchBrush(0xFF, 0x34, 0xC7, 0x59),
-        HudState.NeedsPermission => NotchBrush(0xFF, 0xF5, 0x9E, 0x0B),
-        HudState.Error => NotchBrush(0xFF, 0xFF, 0x3B, 0x30),
+        HudState.Thinking => NotchBrush(0xFF, 0xD4, 0xD4, 0xD8),
+        HudState.Acting => NotchBrush(0xFF, 0xFA, 0xFA, 0xFA),
+        HudState.Done => NotchBrush(0xFF, 0x30, 0xD1, 0x58),
+        HudState.NeedsPermission => NotchBrush(0xFF, 0xFF, 0xD6, 0x0A),
+        HudState.Error => NotchBrush(0xFF, 0xFF, 0x45, 0x3A),
         _ => NotchBrush(0xFF, 0xFA, 0xFA, 0xFC),
     };
 
@@ -519,77 +708,15 @@ public sealed class VoiceOverlayWindow : Window
     private void UpdateFaceExpression(HudState state, bool blinking = false)
     {
         if (_closed) return;
-        SolidColorBrush eyeBrush = state switch
+        var showActivity = state is HudState.Thinking or HudState.Acting;
+        _activityBar.Visibility = showActivity ? Visibility.Visible : Visibility.Collapsed;
+        if (showActivity && _activityBar.RenderTransform is TranslateTransform barTx)
         {
-            HudState.Listening => NotchBrush(0xFF, 0x60, 0xA5, 0xFA),
-            HudState.Thinking => NotchBrush(0xFF, 0x22, 0xD3, 0xEE),
-            HudState.Acting => NotchBrush(0xFF, 0x38, 0x82, 0xF6),
-            HudState.Done => NotchBrush(0xFF, 0x34, 0xC7, 0x59),
-            HudState.NeedsPermission => NotchBrush(0xFF, 0xF5, 0x9E, 0x0B),
-            HudState.Error => NotchBrush(0xFF, 0xFF, 0x3B, 0x30),
-            _ => NotchBrush(0xFF, 0xE5, 0xE7, 0xEB),
-        };
-
-        _leftEye.Background = eyeBrush;
-        _rightEye.Background = eyeBrush;
-        _markBadge.BorderBrush = NotchRimBrush(state);
-
-        if (blinking)
-        {
-            _leftEye.Width = 5.5;
-            _rightEye.Width = 5.5;
-            _leftEye.Height = 1.8;
-            _rightEye.Height = 1.8;
-            _leftEye.CornerRadius = new CornerRadius(1);
-            _rightEye.CornerRadius = new CornerRadius(1);
-            return;
+            var travel = Math.Max(40, _capW - 90);
+            barTx.X = (0.5 + 0.5 * Math.Sin(_wavePhase * 0.14)) * travel;
+            _activityBar.Opacity = 0.45 + 0.45 * Math.Abs(Math.Cos(_wavePhase * 0.14));
         }
-
-        switch (state)
-        {
-            case HudState.Listening:
-                var boost = Math.Clamp(_smoothedLevel, 0, 1) * 2.5;
-                _leftEye.Width = 4.5;
-                _rightEye.Width = 4.5;
-                _leftEye.Height = 7.0 + boost;
-                _rightEye.Height = 7.0 + boost;
-                _leftEye.CornerRadius = new CornerRadius(2.25);
-                _rightEye.CornerRadius = new CornerRadius(2.25);
-                break;
-            case HudState.Thinking:
-                var pulse = Math.Sin(_wavePhase * 0.25) * 1.5;
-                _leftEye.Width = 4.5;
-                _rightEye.Width = 4.5;
-                _leftEye.Height = 5.5 + Math.Max(0, pulse);
-                _rightEye.Height = 5.5 + Math.Max(0, -pulse);
-                _leftEye.CornerRadius = new CornerRadius(2.25);
-                _rightEye.CornerRadius = new CornerRadius(2.25);
-                break;
-            case HudState.Done:
-                _leftEye.Width = 5.5;
-                _rightEye.Width = 5.5;
-                _leftEye.Height = 3.2;
-                _rightEye.Height = 3.2;
-                _leftEye.CornerRadius = new CornerRadius(2);
-                _rightEye.CornerRadius = new CornerRadius(2);
-                break;
-            case HudState.Error:
-                _leftEye.Width = 5.0;
-                _rightEye.Width = 5.0;
-                _leftEye.Height = 4.0;
-                _rightEye.Height = 4.0;
-                _leftEye.CornerRadius = new CornerRadius(1.5);
-                _rightEye.CornerRadius = new CornerRadius(1.5);
-                break;
-            default:
-                _leftEye.Width = 4.5;
-                _rightEye.Width = 4.5;
-                _leftEye.Height = 6.5;
-                _rightEye.Height = 6.5;
-                _leftEye.CornerRadius = new CornerRadius(2.25);
-                _rightEye.CornerRadius = new CornerRadius(2.25);
-                break;
-        }
+        _face.Update(state, _wavePhase, _smoothedLevel, blinking);
     }
 
     private SolidColorBrush BodyBrush() =>
@@ -600,7 +727,7 @@ public sealed class VoiceOverlayWindow : Window
     private void ApplyTheme()
     {
         if (_closed) return;
-        _capsule.Background = NotchBrush(0xFA, 0x05, 0x05, 0x07);
+        _capsule.Background = NotchSurfaceBrush();
         _capsule.BorderBrush = NotchRimBrush(_state);
         _stateText.Foreground = NotchBrush(0xFF, 0xFA, 0xFA, 0xFC);
         _hintText.Foreground = NotchBrush(0xB8, 0xD1, 0xD5, 0xDB);
@@ -657,6 +784,11 @@ public sealed class VoiceOverlayWindow : Window
                 _nextBlinkTick = now + 3100;
             }
             blinking = now < _blinkEndTick;
+            if (_timerText.Visibility == Visibility.Visible)
+            {
+                var secs = Math.Max(0, (int)((now - _listenStartTick) / 1000));
+                _timerText.Text = $"{secs / 60}:{secs % 60:D2}";
+            }
         }
 
         UpdateFaceExpression(_state, blinking);
@@ -674,10 +806,11 @@ public sealed class VoiceOverlayWindow : Window
         var mid = (_waveBars.Length - 1) / 2.0;
         for (var i = 0; i < _waveBars.Length; i++)
         {
-            var centerWeight = 1.0 - 0.42 * (Math.Abs(i - mid) / Math.Max(1.0, mid));
-            var shape = 0.22 + 0.78 * Math.Abs(Math.Sin(_wavePhase * 0.38 + i * 0.95) * Math.Cos(_wavePhase * 0.22 + 0.6 + i * 0.3));
-            var height = 3.5 + 16.5 * shape * amplitude * centerWeight;
-            _waveBars[i].Height = Math.Clamp(height, 3, 20);
+            var centerWeight = 1.0 - 0.44 * (Math.Abs(i - mid) / Math.Max(1.0, mid));
+            var shape = 0.22 + 0.78 * Math.Abs(Math.Sin(_wavePhase * 0.34 + i * 0.85) * Math.Cos(_wavePhase * 0.20 + 0.5 + i * 0.26));
+            var height = Math.Clamp(3.2 + 16.8 * shape * amplitude * centerWeight, 3, 20);
+            _waveBars[i].Height = height;
+            _waveBars[i].Opacity = 0.52 + 0.48 * ((height - 3.0) / 17.0);
         }
     }
 
@@ -695,6 +828,17 @@ public sealed class VoiceOverlayWindow : Window
             }
             _modeText.Text = clean.ToUpperInvariant();
             _modeBadge.Visibility = Visibility.Visible;
+            VectorNotchWindow.ShowVoiceState(_state, _stateText.Text, _bodyText.Text, clean);
+            if (_visible && !_hideAfterAnim)
+            {
+                var (w, _) = TargetCapsuleSize(_state, _hasBodyNow);
+                _toCapW = w;
+                if (!_animating)
+                {
+                    _capW = w;
+                    _capsule.Width = w;
+                }
+            }
         });
     }
 
@@ -702,6 +846,7 @@ public sealed class VoiceOverlayWindow : Window
     public void SetLevel(double level)
     {
         if (_closed) return;
+        VectorNotchWindow.SetLevel(level);
         if (!DispatcherQueue.HasThreadAccess)
         {
             DispatcherQueue.TryEnqueue(() => SetLevel(level));
@@ -731,27 +876,135 @@ public sealed class VoiceOverlayWindow : Window
         });
     }
 
+    private void SetInteractive(bool interactive)
+    {
+        if (_interactive == interactive || _closed) return;
+        _interactive = interactive;
+        var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
+        if (hwnd == IntPtr.Zero) return;
+        const int GWL_EXSTYLE = -20;
+        const int WS_EX_TRANSPARENT = 0x00000020;
+        var ex = GetWindowLong(hwnd, GWL_EXSTYLE);
+        var next = interactive ? (ex & ~WS_EX_TRANSPARENT) : (ex | WS_EX_TRANSPARENT);
+        SetWindowLong(hwnd, GWL_EXSTYLE, next);
+    }
+
+    private async void CopyBodyToClipboard()
+    {
+        try
+        {
+            var text = _bodyText.Text;
+            if (string.IsNullOrWhiteSpace(text)) return;
+            var pkg = new global::Windows.ApplicationModel.DataTransfer.DataPackage();
+            pkg.SetText(text);
+            global::Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(pkg);
+            _copyBtnText.Text = "Copied";
+            await Task.Delay(1400);
+            if (!_closed) _copyBtnText.Text = "Copy";
+        }
+        catch { }
+    }
+
+    private void TryRenderChart(string text)
+    {
+        _chartPanel.Children.Clear();
+        _chartPanel.Visibility = Visibility.Collapsed;
+        if (string.IsNullOrWhiteSpace(text)) return;
+
+        var items = new System.Collections.Generic.List<(string Label, double Value)>();
+        foreach (var raw in text.Split('\n'))
+        {
+            var line = raw.Trim().TrimStart('-', '*', '•', ' ');
+            var idx = line.IndexOf(':');
+            if (idx <= 0 || idx >= line.Length - 1) continue;
+            var label = line[..idx].Trim();
+            var rest = line[(idx + 1)..].Trim().Split(' ')[0].TrimEnd('%');
+            if (label.Length is > 0 and <= 24 && double.TryParse(rest, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var val) && val >= 0)
+            {
+                items.Add((label, val));
+            }
+        }
+        if (items.Count < 3 || items.Count > 8) return;
+
+        double max = 0;
+        foreach (var it in items) if (it.Value > max) max = it.Value;
+        if (max <= 0) return;
+
+        foreach (var (label, val) in items)
+        {
+            var row = new Grid
+            {
+                ColumnSpacing = 8,
+                ColumnDefinitions =
+                {
+                    new ColumnDefinition { Width = new GridLength(88) },
+                    new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) },
+                    new ColumnDefinition { Width = new GridLength(42) },
+                },
+            };
+            var lbl = new TextBlock { Text = label, FontSize = 11, Foreground = NotchBrush(0xCC, 0xD4, 0xD4, 0xD8), TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
+            var bar = new Border { Height = 7, Width = Math.Max(8, (val / max) * 240), CornerRadius = new CornerRadius(3.5), Background = NotchBrush(0xFF, 0x30, 0xD1, 0x58), HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center };
+            var num = new TextBlock { Text = val.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture), FontSize = 10.5, FontFamily = new FontFamily(UiTokens.FontMonoFamily), Foreground = NotchBrush(0xAA, 0xA1, 0xA1, 0xAA), HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
+            Grid.SetColumn(lbl, 0); row.Children.Add(lbl);
+            Grid.SetColumn(bar, 1); row.Children.Add(bar);
+            Grid.SetColumn(num, 2); row.Children.Add(num);
+            _chartPanel.Children.Add(row);
+        }
+        _chartPanel.Visibility = Visibility.Visible;
+    }
+
+    public void SetQuestion(string? question)
+    {
+        var q = (question ?? string.Empty).Trim();
+        if (q.Length > 0) _lastQuestion = q;
+    }
+
+    private (double W, double H) TargetCapsuleSize(HudState state, bool hasBody)
+    {
+        if (_orbMode) return (48, 48);
+        var hasMode = _modeBadge.Visibility == Visibility.Visible;
+        if (!hasBody)
+        {
+            return (hasMode ? 326 : 284, MinHeightDip);
+        }
+        var w = state == HudState.Answer ? 520 : 468;
+        var h = HudPresentation.EstimateHeightDip(state, _bodyText.Text);
+        if (state == HudState.Answer && _questionText.Visibility == Visibility.Visible)
+        {
+            h = Math.Min(MaxHeightDip, h + 22);
+        }
+        return (w, h);
+    }
+
     private void AnimateTo(int heightDip, bool ensureVisible)
     {
         if (_closed) return;
         _currentHeightDip = Math.Clamp(heightDip, MinHeightDip, MaxHeightDip);
-        var target = TargetRect(_currentHeightDip);
+        var (targetCapW, targetCapH) = TargetCapsuleSize(_state, _hasBodyNow);
+        var winHeightDip = Math.Max(_currentHeightDip, (int)Math.Ceiling(Math.Max(_capH, targetCapH))) + 10;
+        var target = TargetRect(winHeightDip);
         var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
 
         if (!_visible && ensureVisible)
         {
-            var slide = (int)Math.Round(HudMotion.PillSlideDip * DpiScale());
             _visible = true;
+            _enteringAnim = true;
             _x = _fromX = target.X;
-            _y = _fromY = target.Y - slide;
+            _y = _fromY = target.Y;
             _w = _fromW = target.W;
             _h = _fromH = target.H;
-            _alpha = 0;
-            _fromAlpha = 0;
-            ApplyGeometry(_x, _y, _w, _h, 0);
+            _capW = _fromCapW = 104;
+            _capH = _fromCapH = 8;
+            _capsule.Width = _capW;
+            _capsule.Height = _capH;
+            _topRow.Opacity = 0;
+            _alpha = 200;
+            _fromAlpha = 200;
+            ApplyGeometry(_x, _y, _w, _h, _alpha);
+            NotchDockWindow.Current?.SetSuppressedByVoice(true);
             ShowWindowNoActivate(hwnd, SW_SHOWNOACTIVATE);
             if (_state == HudState.Listening) StartWaveTimer();
-            BeginAnimation(target, targetAlpha: 255, HudMotion.PillEnterMs, hidingAfter: false, fromAlpha: 0);
+            BeginAnimation(target, targetAlpha: 255, HudMotion.PillEnterMs, hidingAfter: false, fromAlpha: 200, targetCapW: targetCapW, targetCapH: targetCapH);
             return;
         }
 
@@ -760,70 +1013,128 @@ public sealed class VoiceOverlayWindow : Window
             return;
         }
 
+        _enteringAnim = false;
         _fromX = _x;
         _fromY = _y;
         _fromW = _w;
         _fromH = _h;
         _fromAlpha = _alpha;
-        BeginAnimation(target, targetAlpha: 255, HudMotion.PillResizeMs, hidingAfter: false, fromAlpha: _alpha);
+        _fromCapW = _capW;
+        _fromCapH = _capH;
+        // Keep outer window tall enough immediately so spring overshoot never clips.
+        if (target.H > _h)
+        {
+            _h = _fromH = target.H;
+            ApplyGeometry(_x, _y, _w, _h, _alpha);
+        }
+        BeginAnimation(target, targetAlpha: 255, HudMotion.PillResizeMs, hidingAfter: false, fromAlpha: _alpha, targetCapW: targetCapW, targetCapH: targetCapH);
     }
 
-    private void BeginAnimation((int X, int Y, int W, int H) target, byte targetAlpha, int durationMs, bool hidingAfter, byte fromAlpha)
+    private void StartRenderLoop()
+    {
+        if (_closed || _renderHandler != null) return;
+        _renderHandler = (_, _) => OnAnimTick();
+        CompositionTarget.Rendering += _renderHandler;
+    }
+
+    private void StopRenderLoop()
+    {
+        if (_renderHandler == null) return;
+        try { CompositionTarget.Rendering -= _renderHandler; } catch { }
+        _renderHandler = null;
+    }
+
+    private void BeginAnimation((int X, int Y, int W, int H) target, byte targetAlpha, int durationMs, bool hidingAfter, byte fromAlpha, double targetCapW, double targetCapH)
     {
         _toX = target.X;
         _toY = target.Y;
         _toW = target.W;
         _toH = target.H;
+        _toCapW = targetCapW;
+        _toCapH = targetCapH;
         _toAlpha = targetAlpha;
         _fromAlpha = fromAlpha;
         _animDurationMs = Math.Max(1, durationMs);
         _hideAfterAnim = hidingAfter;
         _animStartTick = Environment.TickCount64;
         _animating = true;
-        if (!_animTimer.IsRunning) _animTimer.Start();
+        StartRenderLoop();
         OnAnimTick();
     }
 
     private void OnAnimTick()
     {
-        if (_closed)
+        if (_closed || !_animating)
         {
-            try { _animTimer.Stop(); } catch { }
-            return;
-        }
-
-        if (!_animating)
-        {
-            try { _animTimer.Stop(); } catch { }
+            StopRenderLoop();
             return;
         }
 
         var elapsed = Environment.TickCount64 - _animStartTick;
         var t = HudMotion.Progress(elapsed, _animDurationMs);
-        var eased = HudMotion.EaseOutCubic(t);
+        var eased = _hideAfterAnim ? HudMotion.EaseInCubic(t) : HudMotion.EaseOutNotch(t);
 
-        _x = HudMotion.LerpInt(_fromX, _toX, eased);
-        _y = HudMotion.LerpInt(_fromY, _toY, eased);
-        _w = HudMotion.LerpInt(_fromW, _toW, eased);
-        _h = HudMotion.LerpInt(_fromH, _toH, eased);
-        _alpha = HudMotion.LerpByte(_fromAlpha, _toAlpha, eased);
+        _x = HudMotion.LerpInt(_fromX, _toX, HudMotion.Clamp01(eased));
+        _y = HudMotion.LerpInt(_fromY, _toY, HudMotion.Clamp01(eased));
+        _w = HudMotion.LerpInt(_fromW, _toW, HudMotion.Clamp01(eased));
+        _h = Math.Max((int)Math.Ceiling(_capH) + 10, _toH);
+        _capW = Math.Max(48, _fromCapW + (_toCapW - _fromCapW) * eased);
+        _capH = Math.Max(4, _fromCapH + (_toCapH - _fromCapH) * eased);
+        _capsule.Width = _capW;
+        _capsule.Height = _capH;
+
+        if (_enteringAnim)
+        {
+            _alpha = HudMotion.LerpByte(_fromAlpha, _toAlpha, HudMotion.Clamp01(t / 0.30));
+            _topRow.Opacity = HudMotion.Clamp01((t - 0.18) / 0.55);
+            if (_bodyScroller.Visibility == Visibility.Visible)
+            {
+                _bodyScroller.Opacity = HudMotion.Clamp01((t - 0.30) / 0.55);
+            }
+        }
+        else if (_hideAfterAnim)
+        {
+            _topRow.Opacity = 1.0 - HudMotion.Clamp01(t / 0.45);
+            _bodyScroller.Opacity = 1.0 - HudMotion.Clamp01(t / 0.40);
+            var alphaT = HudMotion.Clamp01((t - 0.62) / 0.38);
+            _alpha = HudMotion.LerpByte(_fromAlpha, _toAlpha, alphaT);
+        }
+        else
+        {
+            _alpha = HudMotion.LerpByte(_fromAlpha, _toAlpha, HudMotion.Clamp01(t));
+            _topRow.Opacity = 1.0;
+            if (_bodyScroller.Visibility == Visibility.Visible)
+            {
+                _bodyScroller.Opacity = HudMotion.Clamp01(0.25 + t * 0.75);
+            }
+        }
+
         ApplyGeometry(_x, _y, _w, _h, _alpha);
 
         if (t >= 1.0)
         {
             _animating = false;
+            _enteringAnim = false;
             _x = _toX;
             _y = _toY;
             _w = _toW;
             _h = _toH;
+            _capW = _toCapW;
+            _capH = _toCapH;
+            _capsule.Width = _capW;
+            _capsule.Height = _capH;
+            _topRow.Opacity = _hideAfterAnim ? 0 : 1;
+            _bodyScroller.Opacity = _hideAfterAnim ? 0 : 1;
             _alpha = _toAlpha;
-            try { _animTimer.Stop(); } catch { }
+            ApplyGeometry(_x, _y, _w, _h, _alpha);
+            StopRenderLoop();
 
             if (_hideAfterAnim)
             {
                 _hideAfterAnim = false;
                 _visible = false;
                 StopWaveTimer();
+                NotchDockWindow.Current?.SetSuppressedByVoice(false);
                 var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
                 if (hwnd != IntPtr.Zero)
                 {
@@ -841,9 +1152,36 @@ public sealed class VoiceOverlayWindow : Window
         DispatcherQueue.TryEnqueue(HidePillCore);
     }
 
+    /// <summary>
+    /// Smoothly retracts the notch into the top edge before closing the window.
+    /// When <paramref name="onlyIfNotAnswer"/> is true, leaves an active Answer card open.
+    /// </summary>
+    public void CloseSmoothly(bool onlyIfNotAnswer = false)
+    {
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (_closed) return;
+            if (onlyIfNotAnswer && _state == HudState.Answer && _visible) return;
+            HidePillCore();
+            _ = CloseAfterRetractAsync();
+        });
+    }
+
+    private async Task CloseAfterRetractAsync()
+    {
+        try { await Task.Delay(HudMotion.PillExitMs + 45); } catch { return; }
+        if (_closed) return;
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (_closed) return;
+            try { Close(); } catch { }
+        });
+    }
+
     private void HidePillCore()
     {
         if (_closed) return;
+        VectorNotchWindow.EndVoiceToResting();
         if (!_visible) return;
 
         var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
@@ -858,13 +1196,16 @@ public sealed class VoiceOverlayWindow : Window
         }
 
         _stateToken++;
-        var slide = (int)Math.Round(HudMotion.PillSlideDip * 0.7 * DpiScale());
+        _lastQuestion = null;
+        _enteringAnim = false;
         _fromX = _x;
         _fromY = _y;
         _fromW = _w;
         _fromH = _h;
-        var target = (_x, _y: _y - slide, _w, _h);
-        BeginAnimation(target, targetAlpha: 0, HudMotion.PillExitMs, hidingAfter: true, fromAlpha: _alpha);
+        _fromCapW = _capW;
+        _fromCapH = _capH;
+        var target = (_x, _y, _w, _h);
+        BeginAnimation(target, targetAlpha: 0, HudMotion.PillExitMs, hidingAfter: true, fromAlpha: _alpha, targetCapW: 96, targetCapH: 6);
     }
 
     private void EnqueueState(Action action)
@@ -883,11 +1224,13 @@ public sealed class VoiceOverlayWindow : Window
 
     public void ShowPartial(string text)
     {
+        if (!string.IsNullOrWhiteSpace(text)) _lastQuestion = text.Trim();
         EnqueueState(() => RenderState(HudState.Listening, text, interim: true, header: "Listening"));
     }
 
     public void ShowTranscript(string text)
     {
+        if (!string.IsNullOrWhiteSpace(text)) _lastQuestion = text.Trim();
         EnqueueState(() => RenderState(HudState.Listening, text, interim: false, header: "Listening"));
     }
 
@@ -898,6 +1241,7 @@ public sealed class VoiceOverlayWindow : Window
 
     public void ShowActing(string action)
     {
+        if (!string.IsNullOrWhiteSpace(action)) _lastQuestion ??= action.Trim();
         EnqueueState(() => RenderState(HudState.Acting, action, interim: false, header: "Acting"));
     }
 
@@ -973,6 +1317,7 @@ public sealed class VoiceOverlayWindow : Window
 
     /// <summary>Legacy text-wave entry point; prefer ShowListening/SetLevel.</summary>
     private bool _orbMode;
+    private string _replyPlacement = "Notch";
 
     /// <summary>
     /// Optional compact glowing orb mode (Jarvis-style circle instead of wide bar).
@@ -992,13 +1337,13 @@ public sealed class VoiceOverlayWindow : Window
             }
             else
             {
-                _capsule.CornerRadius = new CornerRadius(22);
+                _capsule.CornerRadius = new CornerRadius(0, 0, _hasBodyNow ? 22 : 20, _hasBodyNow ? 22 : 20);
                 _capsule.MinWidth = HudPresentation.CapsuleMinWidthDip;
                 _capsule.MaxWidth = HudPresentation.CapsuleMaxWidthDip;
-                _capsule.Padding = _bodyScroller.Visibility == Visibility.Visible
-                    ? new Thickness(14, 10, 16, 10)
-                    : new Thickness(12, 8, 14, 8);
-                _bodyScroller.Visibility = Visibility.Visible;
+                _capsule.Padding = _hasBodyNow
+                    ? new Thickness(16, 6, 16, 12)
+                    : new Thickness(14, 5, 14, 7);
+                _bodyScroller.Visibility = _hasBodyNow ? Visibility.Visible : Visibility.Collapsed;
             }
         });
     }
@@ -1043,6 +1388,12 @@ public sealed class VoiceOverlayWindow : Window
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativePoint { public int X, Y; }
+
+    [DllImport("user32.dll")]
+    private static extern bool GetCursorPos(out NativePoint lpPoint);
 
     [StructLayout(LayoutKind.Sequential)]
     private struct NativeRect { public int Left, Top, Right, Bottom; }

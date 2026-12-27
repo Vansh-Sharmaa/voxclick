@@ -8,8 +8,9 @@ namespace VoxClick.Windows;
 
 public sealed class MemoryStore
 {
+    private readonly object _gate = new();
     private readonly string _filePath;
-    private readonly HashSet<string> _tasks = new();
+    private readonly List<string> _tasks = new();
     private const int MaxTasks = 200;
 
     public MemoryStore() : this(Path.Combine(AppPaths.DataDirectory, "memory.json"))
@@ -29,34 +30,38 @@ public sealed class MemoryStore
     public void Record(string task)
     {
         if (string.IsNullOrWhiteSpace(task)) return;
-        
-        _tasks.Add(task.Trim());
-        
-        // Keep only the most recent
-        if (_tasks.Count > MaxTasks)
+        var clean = task.Trim();
+
+        lock (_gate)
         {
-            var toRemove = _tasks.Count - MaxTasks;
-            var removed = 0;
-            var iterator = _tasks.GetEnumerator();
-            while (iterator.MoveNext() && removed < toRemove)
+            _tasks.Remove(clean);
+            _tasks.Add(clean);
+
+            // Keep only the most recent tasks.
+            if (_tasks.Count > MaxTasks)
             {
-                _tasks.Remove(iterator.Current);
-                removed++;
+                _tasks.RemoveRange(0, _tasks.Count - MaxTasks);
             }
+
+            SaveLocked();
         }
-        
-        Save();
     }
 
     public string Context()
     {
-        return string.Join("\n", _tasks);
+        lock (_gate)
+        {
+            return string.Join("\n", _tasks);
+        }
     }
 
     public bool TryClear()
     {
-        _tasks.Clear();
-        Save();
+        lock (_gate)
+        {
+            _tasks.Clear();
+            SaveLocked();
+        }
         return true;
     }
 
@@ -70,9 +75,15 @@ public sealed class MemoryStore
                 var tasks = JsonSerializer.Deserialize<string[]>(json);
                 if (tasks != null)
                 {
-                    foreach (var t in tasks)
+                    lock (_gate)
                     {
-                        _tasks.Add(t);
+                        foreach (var t in tasks)
+                        {
+                            if (!string.IsNullOrWhiteSpace(t) && !_tasks.Contains(t))
+                            {
+                                _tasks.Add(t);
+                            }
+                        }
                     }
                 }
             }
@@ -80,10 +91,12 @@ public sealed class MemoryStore
         catch { }
     }
 
-    private void Save()
+    private void SaveLocked()
     {
         try
         {
+            var dir = Path.GetDirectoryName(_filePath);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
             var json = JsonSerializer.Serialize(_tasks.ToArray(), new JsonSerializerOptions { WriteIndented = true });
             File.WriteAllText(_filePath, json);
         }

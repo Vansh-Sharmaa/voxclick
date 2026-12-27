@@ -29,7 +29,7 @@ public sealed class LatencyTrace
     private double _lastMs;
     private bool _hasFirstAction;
     private double? _firstActionMs;
-    private static LatencyTrace? _current;
+    private static readonly AsyncLocal<LatencyTrace?> _current = new();
 
     private LatencyTrace(string label, LatencyTrace? parent)
     {
@@ -40,7 +40,7 @@ public sealed class LatencyTrace
     public static string LastSummary { get; private set; } = string.Empty;
 
     /// <summary>Most recently started trace, used for cross-component stage marks.</summary>
-    public static LatencyTrace? Current => Volatile.Read(ref _current);
+    public static LatencyTrace? Current => _current.Value;
 
     public static void MarkCurrent(string stage)
     {
@@ -68,7 +68,7 @@ public sealed class LatencyTrace
     /// </summary>
     public static LatencyTrace BeginChild(string label)
     {
-        var current = Volatile.Read(ref _current);
+        var current = _current.Value;
         LatencyTrace? parent = null;
         if (current != null)
         {
@@ -83,7 +83,7 @@ public sealed class LatencyTrace
     private static LatencyTrace Begin(string label, LatencyTrace? parent)
     {
         var trace = new LatencyTrace(label, parent);
-        Volatile.Write(ref _current, trace);
+        _current.Value = trace;
         return trace;
     }
 

@@ -182,11 +182,14 @@ public static class WarmMic
             await Task.Delay(WarmMicWatchdog.PollMs).ConfigureAwait(false);
             StreamingMicCapture? capture;
             long lastChunk;
+            bool shouldExit;
             lock (Gate)
             {
                 capture = _capture;
                 lastChunk = _lastChunkTick;
+                shouldExit = capture == null && (_starting == null || _starting.IsCompleted);
             }
+            if (shouldExit) break;
             if (capture == null) continue;
             var age = Environment.TickCount64 - lastChunk;
             if (!WarmMicWatchdog.ShouldRelease(capture.IsActive, capture.ConversionFailed, age)) continue;

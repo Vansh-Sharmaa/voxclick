@@ -106,7 +106,7 @@ public sealed class StreamingMicCapture : IDisposable
 
     private static string? DefaultCaptureEndpointId()
     {
-        try { return MediaDevice.GetDefaultAudioCaptureId(AudioDeviceRole.Communications); }
+        try { return MediaDevice.GetDefaultAudioCaptureId(AudioDeviceRole.Default); }
         catch { return null; }
     }
 
@@ -316,27 +316,33 @@ public sealed class StreamingMicCapture : IDisposable
             if (_smoothRate > 0) keepFraction = 1.0 / Math.Max(0.25, Math.Min(4.0, _smoothRate));
 
             // Convert native frames to 16 kHz mono PCM16.
-            var converted = new List<byte>(frameCount / 3 + 1);
+            var converted = new List<byte>((frameCount / 3 + 2) * 2);
+            var channels = Math.Max(1, _sourceChannels);
             for (var f = 0; f < frameCount; f++)
             {
-                float value;
-                var offset = f * frameSize;
-                if (_sourceFloat && bytesPerSample == 4)
+                float value = 0;
+                var frameOffset = f * frameSize;
+                for (var ch = 0; ch < channels; ch++)
                 {
-                    value = *(float*)(data + offset); // channel 0
+                    var offset = frameOffset + ch * bytesPerSample;
+                    if (_sourceFloat && bytesPerSample == 4)
+                    {
+                        value += *(float*)(data + offset);
+                    }
+                    else if (bytesPerSample == 2)
+                    {
+                        value += *(short*)(data + offset) / 32768.0f;
+                    }
+                    else if (bytesPerSample == 4)
+                    {
+                        value += *(int*)(data + offset) / 2147483648.0f;
+                    }
+                    else
+                    {
+                        value += data[offset] / 128.0f - 1.0f;
+                    }
                 }
-                else if (bytesPerSample == 2)
-                {
-                    value = *(short*)(data + offset) / 32768.0f;
-                }
-                else if (bytesPerSample == 4)
-                {
-                    value = *(int*)(data + offset) / 2147483648.0f;
-                }
-                else
-                {
-                    value = data[offset] / 128.0f - 1.0f;
-                }
+                if (channels > 1) value /= channels;
 
                 // Averaging decimation: 48 kHz -> 16 kHz uses 3-sample groups.
                 _downsampleSum += value;

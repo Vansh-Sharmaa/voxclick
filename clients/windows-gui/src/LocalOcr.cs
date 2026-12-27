@@ -321,44 +321,68 @@ public static class LocalOcr
             var scale = ComputeCaptureScale(bounds.Width, bounds.Height, maxDimension);
             if (scale <= 0) return (null, 1);
 
-            using var ms = new MemoryStream();
-            using (var full = new System.Drawing.Bitmap(bounds.Width, bounds.Height))
+            var full = new System.Drawing.Bitmap(bounds.Width, bounds.Height, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+            using (var g = System.Drawing.Graphics.FromImage(full))
             {
-                using (var g = System.Drawing.Graphics.FromImage(full))
-                {
-                    g.CopyFromScreen(bounds.X, bounds.Y, 0, 0, new System.Drawing.Size(bounds.Width, bounds.Height));
-                }
-
+                g.CopyFromScreen(bounds.X, bounds.Y, 0, 0, new System.Drawing.Size(bounds.Width, bounds.Height));
+            }
+            var targetBmp = full;
+            System.Drawing.Bitmap? scaled = null;
+            try
+            {
                 if (scale < 1)
                 {
                     var dw = Math.Max(1, (int)Math.Round(bounds.Width * scale));
                     var dh = Math.Max(1, (int)Math.Round(bounds.Height * scale));
-                    using var scaled = new System.Drawing.Bitmap(dw, dh);
+                    scaled = new System.Drawing.Bitmap(dw, dh, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
                     using (var g = System.Drawing.Graphics.FromImage(scaled))
                     {
                         g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
                         g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.HighQuality;
                         g.DrawImage(full, 0, 0, dw, dh);
                     }
-                    scaled.Save(ms, System.Drawing.Imaging.ImageFormat.Png);
+                    targetBmp = scaled;
                 }
-                else
+
+                token.ThrowIfCancellationRequested();
+                var w = targetBmp.Width;
+                var h = targetBmp.Height;
+                var rect = new System.Drawing.Rectangle(0, 0, w, h);
+                var bmpData = targetBmp.LockBits(rect, System.Drawing.Imaging.ImageLockMode.ReadOnly, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+                byte[] pixels;
+                try
                 {
-                    full.Save(ms, System.Drawing.Imaging.ImageFormat.Png);
+                    var stride = bmpData.Stride;
+                    var rowBytes = w * 4;
+                    pixels = new byte[rowBytes * h];
+                    if (stride == rowBytes)
+                    {
+                        System.Runtime.InteropServices.Marshal.Copy(bmpData.Scan0, pixels, 0, pixels.Length);
+                    }
+                    else
+                    {
+                        for (var y = 0; y < h; y++)
+                        {
+                            System.Runtime.InteropServices.Marshal.Copy(bmpData.Scan0 + y * stride, pixels, y * rowBytes, rowBytes);
+                        }
+                    }
                 }
+                finally
+                {
+                    targetBmp.UnlockBits(bmpData);
+                }
+
+                token.ThrowIfCancellationRequested();
+                using var softBitmap = new SoftwareBitmap(BitmapPixelFormat.Bgra8, w, h, BitmapAlphaMode.Premultiplied);
+                softBitmap.CopyFromBuffer(pixels.AsBuffer());
+                var result = await engine.RecognizeAsync(softBitmap).AsTask(token).ConfigureAwait(false);
+                return (result, scale);
             }
-            ms.Position = 0;
-            token.ThrowIfCancellationRequested();
-
-            using var ras = new InMemoryRandomAccessStream();
-            await ms.CopyToAsync(ras.AsStreamForWrite()).ConfigureAwait(false);
-            ras.Seek(0);
-
-            var decoder = await BitmapDecoder.CreateAsync(ras).AsTask(token).ConfigureAwait(false);
-            using var softBitmap = await decoder.GetSoftwareBitmapAsync().AsTask(token).ConfigureAwait(false);
-            token.ThrowIfCancellationRequested();
-            var result = await engine.RecognizeAsync(softBitmap).AsTask(token).ConfigureAwait(false);
-            return (result, scale);
+            finally
+            {
+                scaled?.Dispose();
+                full.Dispose();
+            }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {

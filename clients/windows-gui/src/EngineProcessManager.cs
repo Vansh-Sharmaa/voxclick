@@ -16,7 +16,7 @@ namespace VoxClick.Windows;
 /// </summary>
 public sealed class EngineProcessManager : IDisposable
 {
-    private static readonly string[] EngineFileNames = { "voxclick-windows.exe", "voxclick-windows.exe" };
+    private static readonly string[] EngineFileNames = { "voxclick-windows.exe" };
     private static readonly TimeSpan StartupTimeout = TimeSpan.FromSeconds(20);
     private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(100);
     private const int TailLines = 12;
@@ -59,7 +59,7 @@ public sealed class EngineProcessManager : IDisposable
                 continue;
             }
 
-            foreach (var appDir in new[] { "VoxClick", "VoxClick" })
+            foreach (var appDir in new[] { "VoxClick" })
             {
                 var path = Path.Combine(root, appDir, "engine.json");
                 if (!paths.Contains(path))
@@ -74,7 +74,7 @@ public sealed class EngineProcessManager : IDisposable
         var temp = Path.GetTempPath();
         if (!string.IsNullOrEmpty(temp))
         {
-            foreach (var appDir in new[] { "VoxClick", "VoxClick" })
+            foreach (var appDir in new[] { "VoxClick" })
             {
                 var path = Path.Combine(temp, appDir, "engine.json");
                 if (!paths.Contains(path))

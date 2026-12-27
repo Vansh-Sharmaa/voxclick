@@ -192,7 +192,7 @@ public sealed class KokoroSpeech : IDisposable
         ["System Default"] = DefaultVoiceId,
         ["Alloy"] = "af_alloy",
         ["Echo"] = "am_echo",
-        ["Fable"] = "bm_fable",
+        ["Fable"] = "bm_george",
         ["Onyx"] = "am_onyx",
         ["Nova"] = "af_nova",
         ["Shimmer"] = "af_sky",

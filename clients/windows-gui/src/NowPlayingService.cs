@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using System.Net.Http;
 using System.Text.Json;
 using System.Threading;
@@ -7,7 +8,12 @@ using Windows.Media.Control;
 
 namespace VoxClick.Windows;
 
-public sealed record NowPlayingInfo(string Title, string Artist, bool IsPlaying, string? SyncedLyrics = null);
+public sealed record NowPlayingInfo(
+    string Title,
+    string Artist,
+    bool IsPlaying,
+    string? SyncedLyrics = null,
+    byte[]? ThumbnailBytes = null);
 
 /// <summary>
 /// Reads active Windows media playback via WinRT GlobalSystemMediaTransportControls
@@ -37,7 +43,21 @@ public static class NowPlayingService
             {
                 lyrics = await TryFetchLrclibAsync(title, artist, ct);
             }
-            return new NowPlayingInfo(title, artist, isPlaying, lyrics);
+            byte[]? thumbBytes = null;
+            if (props?.Thumbnail != null)
+            {
+                try
+                {
+                    using var stream = await props.Thumbnail.OpenReadAsync();
+                    using var netStream = stream.AsStreamForRead();
+                    using var ms = new MemoryStream();
+                    await netStream.CopyToAsync(ms, ct);
+                    if (ms.Length > 0) thumbBytes = ms.ToArray();
+                }
+                catch { }
+            }
+
+            return new NowPlayingInfo(title, artist, isPlaying, lyrics, thumbBytes);
         }
         catch
         {
@@ -67,5 +87,38 @@ public static class NowPlayingService
             // Non-fatal.
         }
         return null;
+    }
+
+    public static async Task<bool> TogglePlayPauseAsync()
+    {
+        try
+        {
+            var mgr = await GlobalSystemMediaTransportControlsSessionManager.RequestAsync();
+            var session = mgr?.GetCurrentSession();
+            return session != null && await session.TryTogglePlayPauseAsync();
+        }
+        catch { return false; }
+    }
+
+    public static async Task<bool> NextTrackAsync()
+    {
+        try
+        {
+            var mgr = await GlobalSystemMediaTransportControlsSessionManager.RequestAsync();
+            var session = mgr?.GetCurrentSession();
+            return session != null && await session.TrySkipNextAsync();
+        }
+        catch { return false; }
+    }
+
+    public static async Task<bool> PreviousTrackAsync()
+    {
+        try
+        {
+            var mgr = await GlobalSystemMediaTransportControlsSessionManager.RequestAsync();
+            var session = mgr?.GetCurrentSession();
+            return session != null && await session.TrySkipPreviousAsync();
+        }
+        catch { return false; }
     }
 }

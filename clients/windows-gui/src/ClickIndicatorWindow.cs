@@ -41,6 +41,7 @@ internal static class ClickIndicatorWindow
     // Magenta is the transparent color key so the ring can draw both black and
     // white strokes (pure black would otherwise be keyed out).
     private static readonly Color KeyColor = Color.Magenta;
+    private static readonly uint KeyColorRef = (uint)ColorTranslator.ToWin32(KeyColor);
 
     private static IntPtr _hwnd;
     private static WndProcDelegate? _wndProc;
@@ -83,7 +84,7 @@ internal static class ClickIndicatorWindow
         _startTick = now;
 
         SetWindowPos(_hwnd, HwndTopmost, _fromX, _fromY, _size, _size, SwpNoActivate);
-        SetLayeredWindowAttributes(_hwnd, 0, 0, LwaColorKey | LwaAlpha);
+        SetLayeredWindowAttributes(_hwnd, KeyColorRef, 0, LwaColorKey | LwaAlpha);
         ShowWindow(_hwnd, SwShowNoActivate);
         SetTimer(_hwnd, TimerId, HudMotion.FrameMs, IntPtr.Zero);
         InvalidateRect(_hwnd, IntPtr.Zero, false);
@@ -138,7 +139,7 @@ internal static class ClickIndicatorWindow
             return;
         }
 
-        SetLayeredWindowAttributes(_hwnd, 0, 0, LwaColorKey | LwaAlpha);
+        SetLayeredWindowAttributes(_hwnd, KeyColorRef, 0, LwaColorKey | LwaAlpha);
         try { SetWindowDisplayAffinity(_hwnd, WdaExcludeFromCapture); } catch { }
     }
 
@@ -160,11 +161,15 @@ internal static class ClickIndicatorWindow
                     if (_gliding && _elapsed < HudMotion.ClickApproachMs)
                     {
                         var t = HudMotion.EaseOutCubic(HudMotion.Progress(_elapsed, HudMotion.ClickApproachMs));
+                        var dx = _toX - _fromX;
+                        var dy = _toY - _fromY;
+                        var dist = Math.Sqrt(dx * dx + dy * dy);
+                        var arcLift = Math.Sin(t * Math.PI) * Math.Min(64.0, dist * 0.22);
                         var x = HudMotion.LerpInt(_fromX, _toX, t);
-                        var y = HudMotion.LerpInt(_fromY, _toY, t);
+                        var y = HudMotion.LerpInt(_fromY, _toY, t) - (int)Math.Round(arcLift);
                         SetWindowPos(hWnd, HwndTopmost, x, y, _size, _size, SwpNoActivate);
                     }
-                    SetLayeredWindowAttributes(hWnd, 0, AlphaAt(_elapsed), LwaColorKey | LwaAlpha);
+                    SetLayeredWindowAttributes(hWnd, KeyColorRef, AlphaAt(_elapsed), LwaColorKey | LwaAlpha);
                     InvalidateRect(hWnd, IntPtr.Zero, false);
                 }
                 return IntPtr.Zero;

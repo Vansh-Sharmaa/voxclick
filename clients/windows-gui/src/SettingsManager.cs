@@ -12,6 +12,7 @@ public sealed class SettingsManager
     private const string RegistryPath = @"Software\VoxClick";
     private readonly RegistryKey? _key;
     private readonly string? _file;
+    private readonly object _gate = new();
     private readonly Dictionary<string, string> _values = new();
 
     public SettingsManager()
@@ -75,7 +76,10 @@ public sealed class SettingsManager
         {
             try { return _key.GetValue(name); } catch { return null; }
         }
-        return _values.TryGetValue(name, out var value) ? value : null;
+        lock (_gate)
+        {
+            return _values.TryGetValue(name, out var value) ? value : null;
+        }
     }
 
     private void Write(string name, object value, RegistryValueKind kind)
@@ -85,8 +89,11 @@ public sealed class SettingsManager
             try { _key.SetValue(name, value, kind); } catch { }
             return;
         }
-        _values[name] = Convert.ToString(value, CultureInfo.InvariantCulture) ?? string.Empty;
-        Save();
+        lock (_gate)
+        {
+            _values[name] = Convert.ToString(value, CultureInfo.InvariantCulture) ?? string.Empty;
+            Save();
+        }
     }
 
     public string Get(string name, string defaultValue = "")
@@ -144,6 +151,9 @@ public sealed class SettingsManager
             try { _key.DeleteValue(name, false); } catch { }
             return;
         }
-        if (_values.Remove(name)) Save();
+        lock (_gate)
+        {
+            if (_values.Remove(name)) Save();
+        }
     }
 }

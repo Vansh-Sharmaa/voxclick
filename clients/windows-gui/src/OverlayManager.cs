@@ -283,9 +283,28 @@ public sealed class OverlayManager : IDisposable
     /// stays click-through and never takes focus, so it floats over whatever
     /// the user is doing without blocking the app underneath.
     /// </summary>
+    /// <summary>
+    /// Adopts an active listening/status notch so Q&amp;A answers morph seamlessly
+    /// inside the same top-edge notch instead of spawning a second window.
+    /// </summary>
+    public void AdoptHud(VoiceOverlayWindow? hud)
+    {
+        if (hud != null && !hud.IsClosed)
+        {
+            _answerHud = hud;
+        }
+    }
+
     public void ShowAnswer(string text, bool spoken = false)
     {
         if (string.IsNullOrWhiteSpace(text) || _paused) return;
+
+        var dispatcher = _overlayWindow?.DispatcherQueue ?? _answerHud?.DispatcherQueue;
+        if (dispatcher != null && !dispatcher.HasThreadAccess)
+        {
+            dispatcher.TryEnqueue(() => ShowAnswer(text, spoken));
+            return;
+        }
 
         if (_answerHud == null || _answerHud.IsClosed)
         {
@@ -401,18 +420,20 @@ public sealed class OverlayManager : IDisposable
         {
             var box = new Border
             {
-                Width = rect.Width,
-                Height = rect.Height,
-                BorderBrush = UiKit.Brush("AppAccentBrush"),
-                BorderThickness = new Thickness(3),
-                CornerRadius = new CornerRadius(6),
-                Background = new SolidColorBrush(global::Windows.UI.Color.FromArgb(24, 255, 140, 0)),
+                Width = rect.Width + 8,
+                Height = rect.Height + 8,
+                BorderBrush = new SolidColorBrush(global::Windows.UI.Color.FromArgb(0xEE, 0x30, 0xD1, 0x58)),
+                BorderThickness = new Thickness(2.5),
+                CornerRadius = new CornerRadius(10),
+                Background = new SolidColorBrush(global::Windows.UI.Color.FromArgb(0x1E, 0x30, 0xD1, 0x58)),
                 IsHitTestVisible = false,
             };
-            Canvas.SetLeft(box, rect.X - vLeft);
-            Canvas.SetTop(box, rect.Y - vTop);
+            Canvas.SetLeft(box, rect.X - vLeft - 4);
+            Canvas.SetTop(box, rect.Y - vTop - 4);
             _canvas.Children.Add(box);
             _elements["guide_box"] = box;
+
+            ClickIndicatorWindow.Show(rect.X + rect.Width / 2, rect.Y + rect.Height / 2);
         }
 
         var banner = new Border

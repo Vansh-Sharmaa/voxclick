@@ -201,7 +201,7 @@ public sealed class StreamingVoiceSession : IDisposable
     }
 
     private RouteDecision Route(string text) =>
-        CommandRouter.Route(text, hasGeminiKey: true, _hasPersonalCommand);
+        CommandRouter.Route(text, hasGeminiKey: _allowGeminiLive && !string.IsNullOrEmpty(_apiKey), _hasPersonalCommand);
 
     /// <summary>Opens the microphone and starts live transcription.</summary>
     public async Task<bool> StartAsync()
@@ -298,7 +298,14 @@ public sealed class StreamingVoiceSession : IDisposable
             lock (_gate)
             {
                 _liveReady = true;
-                foreach (var chunk in _preReady) _audio.Writer.TryWrite(chunk);
+                foreach (var chunk in _preReady)
+                {
+                    if (_audio.Writer.TryWrite(chunk))
+                    {
+                        _chunksSent++;
+                        _sentBytes += chunk.Length;
+                    }
+                }
                 _preReady.Clear();
             }
             _sendPump = Task.Run(PumpAudioAsync);
@@ -490,6 +497,7 @@ public sealed class StreamingVoiceSession : IDisposable
                     var offset = (int)_localPcm.Length - keepBytes;
                     Buffer.BlockCopy(buf, offset, buf, 0, keepBytes);
                     _localPcm.SetLength(keepBytes);
+                    _localResultBytes = Math.Max(0, _localResultBytes - offset);
                 }
                 _chunksSent++;
                 _sentBytes += pcm.Length;

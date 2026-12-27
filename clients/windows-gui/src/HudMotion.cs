@@ -11,15 +11,15 @@ public static class HudMotion
 {
     /// <summary>Frame interval for the click indicator (~60 fps).</summary>
     public const int FrameMs = 16;
-    /// <summary>Frame interval for the status pill (~25 fps is plenty for a fade/glide).</summary>
-    public const int PillFrameMs = 40;
+    /// <summary>Frame interval for the status pill (~100 fps for butter-smooth notch morphing).</summary>
+    public const int PillFrameMs = 10;
 
     // Status pill timings (ms).
-    public const int PillEnterMs = 200;
-    public const int PillExitMs = 140;
-    public const int PillResizeMs = 180;
+    public const int PillEnterMs = 360;
+    public const int PillExitMs = 240;
+    public const int PillResizeMs = 300;
     /// <summary>How far above its resting place the pill starts when it appears (DIP).</summary>
-    public const double PillSlideDip = 12;
+    public const double PillSlideDip = 0;
 
     // Click indicator timings (ms).
     public const int ClickApproachMs = 120;
@@ -60,6 +60,17 @@ public static class HudMotion
         const double c3 = c1 + 1.0;
         var inv = t - 1.0;
         return 1.0 + c3 * inv * inv * inv + c1 * inv * inv;
+    }
+
+    /// <summary>Silky Dynamic Island critically-damped curve for butter-smooth notch morphing.</summary>
+    public static double EaseOutNotch(double t)
+    {
+        t = Clamp01(t);
+        if (t <= 0.0) return 0.0;
+        if (t >= 1.0) return 1.0;
+        // Smooth quintic ease-out (zero jitter, buttery deceleration).
+        var inv = 1.0 - t;
+        return 1.0 - inv * inv * inv * inv * inv;
     }
 
     public static double Lerp(double from, double to, double t) => from + (to - from) * Clamp01(t);
