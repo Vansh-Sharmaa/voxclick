@@ -3976,7 +3976,7 @@ public sealed class AppState : INotifyPropertyChanged
             if (Interlocked.Read(ref _pillOwner) != owner) return;
             try
             {
-                if (_statusPill == null || _statusPill.IsClosed) _statusPill = new VoiceOverlayWindow();
+                if (_statusPill == null || _statusPill.IsClosed) _statusPill = new VoiceOverlayWindow(showInitialListening: false);
                 _statusPill.ShowStatus(header, message);
             }
             catch { }
@@ -7311,7 +7311,7 @@ public sealed class AppState : INotifyPropertyChanged
         }
     }
 
-    private void Speak(string text)
+    public void Speak(string text)
     {
         if (!VoiceOn)
         {

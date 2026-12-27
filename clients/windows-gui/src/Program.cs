@@ -27,98 +27,38 @@ internal sealed class Program
         catch (Exception ex)
         {
             StartupLog.Write("main:comwrappers", ex);
+            StartupLog.Flush(TimeSpan.FromMilliseconds(500));
             return 1;
-        }
-
-        if (args.Contains("--doctor"))
-        {
-            return RunDoctor();
-        }
-
-        // Ensure single instance
-        using var mutex = new System.Threading.Mutex(true, "Global\\VoxClick-SingleInstance", out bool createdNew);
-        if (!createdNew)
-        {
-            // Another instance is running - bring it to foreground
-            BringExistingInstanceToForeground();
-            return 0;
         }
 
         try
         {
-            // Parse command line arguments
-            var parsedArgs = CommandLineParser.Parse(args);
-
-            if (parsedArgs.ShowHelp)
-            {
-                PrintHelp();
-                return 0;
-            }
-
             if (args.Contains("--doctor"))
             {
                 return RunDoctor();
-                /*var settings = new SettingsManager();
-                var endpoint = ModelEndpoints.Resolve(
-                    settings.Get("Provider", settings.Get("provider", "")),
-                    settings.Get("Model", settings.Get("model", "")),
-                    settings.Get("BaseUrl", settings.Get("baseUrl", "")),
-                    settings.Get("ApiKey", ""),
-                    account => CredentialManager.Read(account),
-                    name => Environment.GetEnvironmentVariable(name));
-                var brainPort = ProviderCatalog.BrainPort;
-                var brainControlFile = BrainControl.ControlFilePath(brainPort);
-                var brainControlAvailable = System.IO.File.Exists(brainControlFile);
-                var engineBinary = EngineProcessManager.LocateBinary();
-                var python = BrainRuntime.Resolve()?.Python;
-                var info = new
-                {
-                    app = "VoxClick",
-                    os = Environment.OSVersion.ToString(),
-                    dotnet = Environment.Version.ToString(),
-                    hasGeminiKey = !string.IsNullOrEmpty(CredentialManager.Read("GEMINI_API_KEY") ?? Environment.GetEnvironmentVariable("GEMINI_API_KEY")),
-                    provider = endpoint.Label,
-                    protocol = endpoint.Protocol.ToString(),
-                    model = endpoint.Model,
-                    baseUrl = endpoint.BaseUrl,
-                    apiKeySaved = !string.IsNullOrEmpty(endpoint.ApiKey),
-                    modelUsable = endpoint.Usable,
-                    unusableReason = endpoint.UnusableReason,
-                    voiceStt = endpoint.Protocol == ModelProtocol.Gemini ? "gemini-live (when key set)" : "on-device (local)",
-                    localAppData = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "VoxClick"),
-                    runtime = new
-                    {
-                        python,
-                        brainControlAvailable,
-                        brainControlFile,
-                        engineBinary,
-                        engineBinaryAvailable = engineBinary != null
-                    },
-                    checks = new
-                    {
-                        modelConfiguration = endpoint.Usable ? "ok" : "needs_attention",
-                        pythonRuntime = python != null ? "ok" : "not_found",
-                        brainControlChannel = brainControlAvailable ? "ok" : "not_running_or_unavailable",
-                        engineBinary = engineBinary != null ? "ok" : "not_found"
-                    }
-                };
-                var json = System.Text.Json.JsonSerializer.Serialize(info, new System.Text.Json.JsonSerializerOptions { WriteIndented = true });
-                if (AttachConsole(0xFFFFFFFF))
-                {
-                    Console.WriteLine(json);
-                    return endpoint.Usable && engineBinary != null && python != null ? 0 : 1;
-                }
-
-                var reportPath = System.IO.Path.Combine(
-                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                    "VoxClick",
-                    "doctor.json");
-                System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(reportPath)!);
-                System.IO.File.WriteAllText(reportPath, json);
-                return endpoint.Usable && engineBinary != null && python != null ? 0 : 1;*/
             }
 
-            if (parsedArgs.RunSelfTest)
+            // Ensure single instance
+            using var mutex = new System.Threading.Mutex(true, "Local\\VoxClick-SingleInstance", out bool createdNew);
+            if (!createdNew)
+            {
+                // Another instance is running - bring it to foreground
+                BringExistingInstanceToForeground();
+                return 0;
+            }
+
+            try
+            {
+                // Parse command line arguments
+                var parsedArgs = CommandLineParser.Parse(args);
+
+                if (parsedArgs.ShowHelp)
+                {
+                    PrintHelp();
+                    return 0;
+                }
+
+                if (parsedArgs.RunSelfTest)
             {
                 Console.Error.WriteLine("--self-test is not implemented on Windows yet.");
                 return 2;
@@ -241,14 +181,24 @@ internal sealed class Program
             });
 
             // Application.Start returned, so the app is quitting.
+            _showWait?.Unregister(null);
+            _showWait = null;
+            _showSignal?.Dispose();
+            _showSignal = null;
             appState?.Shutdown();
 
             return 0;
+            }
+            catch (Exception ex)
+            {
+                StartupLog.Write("main:fatal", ex);
+                Console.Error.WriteLine($"Fatal error: {ex}");
+                return 1;
+            }
         }
-        catch (Exception ex)
+        finally
         {
-            Console.Error.WriteLine($"Fatal error: {ex}");
-            return 1;
+            StartupLog.Flush(TimeSpan.FromMilliseconds(500));
         }
     }
 
@@ -340,12 +290,13 @@ internal sealed class Program
         catch { }
 
         // Find existing VoxClick window and activate it
+        using var current = Process.GetCurrentProcess();
         var processes = Process.GetProcessesByName("VoxClick");
         foreach (var proc in processes)
         {
-            if (proc.Id != Process.GetCurrentProcess().Id)
+            try
             {
-                try
+                if (proc.Id != current.Id)
                 {
                     // Try to find the window and show it
                     IntPtr hWnd = proc.MainWindowHandle;
@@ -355,10 +306,14 @@ internal sealed class Program
                         SetForegroundWindow(hWnd);
                     }
                 }
-                catch
-                {
-                    // Ignore
-                }
+            }
+            catch
+            {
+                // Ignore
+            }
+            finally
+            {
+                proc.Dispose();
             }
         }
     }
@@ -440,6 +395,16 @@ internal static class StartupLog
     private static void Enqueue(string line)
     {
         Queue.Enqueue(line);
+    }
+
+    public static void Flush(TimeSpan timeout)
+    {
+        try
+        {
+            Queue.Complete();
+            Queue.Completion.Wait(timeout);
+        }
+        catch { }
     }
 
     private static void WriteToDisk(string line)

@@ -1,4 +1,4 @@
-"""Workflow learning and named-input templates (OpenSky 0.9.8+ port).
+"""Workflow learning and named-input templates.
 
 Covers:
   workflow_learning.py   learn/review/cancel commands and WorkflowLesson

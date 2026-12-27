@@ -85,10 +85,37 @@ internal static class NativeInput
     [DllImport("user32.dll")]
     private static extern uint MapVirtualKey(uint uCode, uint uMapType);
 
+    [DllImport("user32.dll")]
+    private static extern uint GetClipboardSequenceNumber();
+
     /// <summary>Test seams: replace the Win32 calls so failure/partial-send paths can be verified.</summary>
     internal static Func<int, int, bool>? SetCursorPosOverride;
     internal static Func<int, int, int>? SendInputOverride;
     internal static Action<uint>? MouseFlagsObserver;
+    internal static Func<uint>? GetClipboardSequenceNumberOverride;
+
+    /// <summary>Returns the current Win32 clipboard sequence number.</summary>
+    public static uint ClipboardSequenceNumber() =>
+        GetClipboardSequenceNumberOverride?.Invoke() ?? GetClipboardSequenceNumber();
+
+    /// <summary>
+    /// Returns true when the clipboard sequence number still matches <paramref name="expectedSequenceNumber"/>,
+    /// indicating no external process modified the clipboard since paste began.
+    /// </summary>
+    public static bool CanRestoreClipboard(uint expectedSequenceNumber) =>
+        ClipboardSequenceNumber() == expectedSequenceNumber;
+
+    /// <summary>
+    /// Invokes <paramref name="restoreAction"/> only if the clipboard sequence number has not changed
+    /// externally since <paramref name="expectedSequenceNumber"/> was captured.
+    /// </summary>
+    public static bool TryRestoreClipboard(uint expectedSequenceNumber, Action restoreAction)
+    {
+        if (restoreAction == null) return false;
+        if (!CanRestoreClipboard(expectedSequenceNumber)) return false;
+        restoreAction();
+        return true;
+    }
 
     /// <summary>Clicks at physical screen coordinates with the left mouse button.</summary>
     public static bool Click(int x, int y) => Click(x, y, MouseButton.Left);

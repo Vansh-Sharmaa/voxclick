@@ -382,17 +382,21 @@ class LiveAgent:
         ), note
 
     async def _events(self) -> None:
-        async for ev in self.backend.events():
-            try:
-                await self._on_event(ev)
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                self.metrics.errors.append(f"{type(exc).__name__}: {exc}"[:200])
-            if ev.kind == "closed":
-                if self.s.live is self:
-                    await self.s.live_stop(disconnected=True)
-                return
+        try:
+            async for ev in self.backend.events():
+                try:
+                    await self._on_event(ev)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    self.metrics.errors.append(f"{type(exc).__name__}: {exc}"[:200])
+                if ev.kind == "closed":
+                    return
+        except Exception as exc:
+            self.metrics.errors.append(f"{type(exc).__name__}: {exc}"[:200])
+        finally:
+            if self.s.live is self:
+                await self.s.live_stop(disconnected=True)
 
     async def _on_event(self, ev: LiveEvent) -> None:
         s = self.s

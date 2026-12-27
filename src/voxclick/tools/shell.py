@@ -97,6 +97,9 @@ class ShellTool:
         try:
             async with asyncio.timeout(timeout):
                 out, err = await proc.communicate()
+        except asyncio.CancelledError:
+            await self._kill(proc)
+            raise
         except (TimeoutError, asyncio.TimeoutError):
             timed_out = True
             await self._kill(proc)

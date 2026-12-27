@@ -229,6 +229,11 @@ class BrainConfig:
     offline_provider: Any = None
     # Optional callback(from_name, to_name, detail, is_offline) on fallback.
     on_fallback: Any = None
+    # Opt-in durable GoalStore and MemoryDreamer integration (harness.py).
+    goal_store: Any = None
+    goals_dir: str | None = None
+    memory_dreamer: Any = None
+    dream_memory: bool = False
 
 
 # Shortcuts the system handles, not the app in front, per platform. Key names
@@ -314,7 +319,7 @@ def _resolve_named_step(line: str, table) -> tuple[str | None, str]:
 
     `click <name>` -> `press #N`; `type "<text>" into <name>` -> `type #N "<text>"`.
     A saved workflow stores a control's visible name, never an id or a
-    coordinate (OpenSky 0.9.8+ workflow templates). The name must match
+    coordinate (workflow templates). The name must match
     exactly one enabled control now, or (None, reason) is returned: fail closed.
     """
     from ..workflows import named_step
@@ -345,7 +350,7 @@ def _resolve_named_step(line: str, table) -> tuple[str | None, str]:
 def _find_named_element(table, name: str) -> tuple[dict | None, str]:
     """The one element whose visible name/label/title/id matches `name`, or
     (None, reason). Two controls matching equally well yield no target at all:
-    a workflow condition is never satisfied by a guess (OpenSky findLabel,
+    a workflow condition is never satisfied by a guess (findLabel,
     map.js:135-147)."""
     if table is None:
         return None, "no element table for this frame"
@@ -522,7 +527,7 @@ class Brain:
         self._last_dispatch_client_t: float | None = None  # the client's own clock (ack `at`)
         self._last_posted_client_t: float | None = None  # same, for _last_mutating_cmd only
         self._last_mutating_cmd: Command | None = None
-        # Per-step no-repeat (OpenSky guard.js:45-65): the last pointer click
+        # Per-step no-repeat: the last pointer click
         # and the ring's change count right after it. The same click on the
         # same spot (within 5 px) while nothing has changed since is refused.
         self._last_click: tuple[str, str, int, int] | None = None
@@ -575,6 +580,26 @@ class Brain:
         from .harness import LoopGuard
 
         self._loop_guard = LoopGuard(max_steps=max(4, self.cfg.max_turns * 2), max_repeat_failures=3)
+        self.goal_store = None
+        try:
+            if self.cfg.goal_store is not None:
+                self.goal_store = self.cfg.goal_store
+            elif self.cfg.goals_dir:
+                from .harness import GoalStore
+
+                self.goal_store = GoalStore(self.cfg.goals_dir)
+        except Exception:
+            self.goal_store = None
+        self.memory_dreamer = None
+        try:
+            if self.cfg.memory_dreamer is not None:
+                self.memory_dreamer = self.cfg.memory_dreamer
+            elif self.cfg.dream_memory:
+                from .harness import MemoryDreamer
+
+                self.memory_dreamer = MemoryDreamer()
+        except Exception:
+            self.memory_dreamer = None
         if self.cfg.tool_pipeline is not None and self.cfg.named_tools and not self.cfg.guide and not self.cfg.lite_mode:
             hint = self.cfg.tool_pipeline.registry.prompt_hint()
             if hint:
@@ -1237,7 +1262,7 @@ class Brain:
             return
         if self._pointer_repeat(cmd):
             # The same click on the same spot just left the screen unchanged:
-            # sending it again cannot help (OpenSky's batch no-repeat).
+            # sending it again cannot help (batch no-repeat).
             self._not_run(cmd)
             if assessment is not None:
                 assessment.cancel()
@@ -2041,7 +2066,7 @@ class Brain:
         return "say" in self._turn_verbs and self._turn_verbs <= {"say", "note", "task"}
 
     def _pointer_repeat(self, cmd: Command) -> bool:
-        """Per-step no-repeat for a pointer click (OpenSky guard.js:45-65): the
+        """Per-step no-repeat for a pointer click: the
         same click on the same spot (within 5 px) while the screen has shown
         nothing since the last one is refused, even inside one turn. Any
         change since, or a different target, clears the memory."""
@@ -2191,7 +2216,7 @@ class Brain:
 
     async def _settle(self) -> str:
         """Wait (bounded) until the screen shows a reaction to our last action,
-        and return the step's verdict (OpenSky's changed|uncertain|unconfirmed):
+        and return the step's verdict (changed|uncertain|unconfirmed):
 
         changed      the screen changed after the action
         unconfirmed  an acting line (click/double/el_press/Return) left the
@@ -2752,7 +2777,7 @@ class Brain:
                 if self.clock.now() - self._run_started > self.cfg.max_seconds:
                     result.status = "timeout"
                     break
-                # Upper harness layer (OpenSky-style workflow controls): wait / wait for / expect.
+                # Upper harness layer workflow controls: wait / wait for / expect.
                 control = None
                 try:
                     from ..workflows import workflow_control as _workflow_control
@@ -2812,7 +2837,7 @@ class Brain:
 
 
     async def _run_workflow_control(self, control: dict, frame) -> tuple[bool, str]:
-        """Handle a harness-layer workflow control step (OpenSky-style).
+        """Handle a harness-layer workflow control step.
 
         Returns (ok, error_message). Never injects input; only waits/checks state.
         """
@@ -2857,7 +2882,7 @@ class Brain:
     async def _recheck_conditions(self, pending: list[tuple[str, str | None]], frame) -> tuple[bool, str]:
         """Re-verify `expect` conditions on the newest table right before the
         next line injects input: a person can spend time on an approval and a
-        control can change while the gate runs (OpenSky recheckConditions,
+        control can change while the gate runs (recheckConditions,
         workflows.js:250-264)."""
         for name, state in pending:
             frame = self.ring.newest() or frame
@@ -2907,6 +2932,17 @@ class Brain:
             utterance = self.transcript[-1] if self.transcript else task
             await self.ground_target(utterance, self.ring.newest() or first)
         result = RunResult("max_turns")
+        active_goal_id: str | None = None
+        if self.goal_store is not None:
+            try:
+                g = self.goal_store.create(
+                    task,
+                    max_steps=max(1, int(self.cfg.max_turns)),
+                    replace=True,
+                )
+                active_goal_id = g.id
+            except Exception:
+                active_goal_id = None
         turn = 0
         while turn < self.cfg.max_turns:
             if self.killswitch.stopped:
@@ -2948,7 +2984,7 @@ class Brain:
             self._stroke_capped = False
             self._turn_verbs = set()
             self._turn_actions, self._repeat_blocked = [], []
-            # The per-step no-repeat is within one turn (OpenSky's batch). A
+            # The per-step no-repeat is within one turn's batch. A
             # new plan may click the same spot again on purpose; the turn-level
             # guard above already warns and then skips a third identical turn.
             self._last_click = None
@@ -2956,32 +2992,37 @@ class Brain:
             changes0 = getattr(self.ring, "changes", None)
             self._model_failed = False
             turn_task = asyncio.create_task(self._turn(turn))
-            if early is not None:
-                try:
-                    p = await early
-                except BaseException:
-                    turn_task.cancel()
-                    await asyncio.gather(turn_task, return_exceptions=True)
-                    raise
-                if p is not None and p >= self.cfg.early_done_threshold:
-                    turn_task.cancel()
-                    await asyncio.gather(turn_task, return_exceptions=True)
-                    self._hold = None
-                    self._log("early_done", turn=turn, p=p)
-                    result.status, result.verified_p = "done", p
-                    result.summary = f"verified complete by step_done (p={p:.2f}) without another planner turn"
-                    turn -= 1  # that planner turn was abandoned before it acted
-                    break
-                if self._hold is not None:
-                    self._hold.set()
-                    self._hold = None
             try:
-                n, stopped = await turn_task
-            except Exception as exc:
-                result.status, result.error = "error", error_text(exc)
-                if self._model_failed:
-                    result.failed_model = str(getattr(self.provider, "name", "") or "the model")[:80]
-                break
+                if early is not None:
+                    try:
+                        p = await early
+                    except BaseException:
+                        turn_task.cancel()
+                        await asyncio.gather(turn_task, return_exceptions=True)
+                        raise
+                    if p is not None and p >= self.cfg.early_done_threshold:
+                        turn_task.cancel()
+                        await asyncio.gather(turn_task, return_exceptions=True)
+                        self._hold = None
+                        self._log("early_done", turn=turn, p=p)
+                        result.status, result.verified_p = "done", p
+                        result.summary = f"verified complete by step_done (p={p:.2f}) without another planner turn"
+                        turn -= 1  # that planner turn was abandoned before it acted
+                        break
+                    if self._hold is not None:
+                        self._hold.set()
+                        self._hold = None
+                try:
+                    n, stopped = await turn_task
+                except Exception as exc:
+                    result.status, result.error = "error", error_text(exc)
+                    if self._model_failed:
+                        result.failed_model = str(getattr(self.provider, "name", "") or "the model")[:80]
+                    break
+            finally:
+                if not turn_task.done():
+                    turn_task.cancel()
+                    await asyncio.gather(turn_task, return_exceptions=True)
             result.commands += n
             if self.killswitch.stopped:  # also when a line stopped it after the stream ended
                 result.status, result.summary = "stopped", self.killswitch.reason or "stopped"
@@ -3075,9 +3116,33 @@ class Brain:
                 break
             # Let the screen react before the next observation.
             await self._settle()
+            if active_goal_id is not None and self.goal_store is not None:
+                try:
+                    self.goal_store.checkpoint(active_goal_id, f"turn {turn}", step_delta=1)
+                except Exception:
+                    pass
             if self._after_repeat(changes0, result):
                 break
         result.turns = turn
+        if active_goal_id is not None and self.goal_store is not None:
+            try:
+                if result.status == "done":
+                    self.goal_store.complete(active_goal_id, evidence=result.summary or "")
+                else:
+                    self.goal_store.block(active_goal_id, reason=result.error or result.status)
+            except Exception:
+                pass
+        if self.memory_dreamer is not None and self.cfg.memory is not None:
+            try:
+                dream_res = self.memory_dreamer.consolidate_store(self.cfg.memory)
+                self._log(
+                    "memory_dream",
+                    kept=len(dream_res.kept),
+                    dropped=dream_res.dropped,
+                    deduplicated=dream_res.deduplicated,
+                )
+            except Exception:
+                pass
         # Clocks still waiting for a screen change are not worth waiting for.
         for w in self._watchers:
             w.cancel()

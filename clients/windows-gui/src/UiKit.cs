@@ -160,7 +160,7 @@ public static class UiKit
     public static Border Card(
         UIElement child,
         double padding = UiTokens.Space4,
-        double radius = UiTokens.RadiusLarge,
+        double radius = UiTokens.RadiusSheet,
         bool raised = false,
         bool bordered = true)
     {
@@ -385,7 +385,7 @@ public static class UiKit
             MinWidth = 0,
             MinHeight = 0,
             Padding = new Thickness(0),
-            CornerRadius = new CornerRadius(UiTokens.RadiusSmall),
+            CornerRadius = new CornerRadius(size / 2.0),
             Content = AppIcons.Create(icon, Math.Min(18, size * 0.56), Brush("AppTextSecondaryBrush")),
             VerticalAlignment = VerticalAlignment.Center,
         };
@@ -907,7 +907,7 @@ public static class UiKit
         {
             MinHeight = 34,
             Padding = new Thickness(16, 8, 16, 8),
-            CornerRadius = new CornerRadius(UiTokens.RadiusSmall),
+            CornerRadius = new CornerRadius(17),
             VerticalAlignment = VerticalAlignment.Center,
             Content = BuildButtonContent(text, kind, icon),
         };

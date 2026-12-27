@@ -82,7 +82,7 @@ pub mod property {
     ];
 }
 
-/// Which state properties this control type can report (OpenSky's condition
+/// Which state properties this control type can report (condition
 /// table, workflows.js:31-38): state on a control that cannot have it is
 /// unknown, never false.
 pub fn tracks(control_type: i32) -> (bool, bool, bool) {

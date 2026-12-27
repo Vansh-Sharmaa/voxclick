@@ -39,7 +39,11 @@ use windows::Win32::Graphics::Dxgi::{
     DXGI_ERROR_ACCESS_LOST, DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTDUPL_FRAME_INFO, IDXGIDevice, IDXGIOutput1,
     IDXGIOutputDuplication, IDXGIResource,
 };
-use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO};
+use windows::Win32::Graphics::Gdi::{
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC,
+    DeleteObject, EnumDisplayMonitors, GetDC, GetDIBits, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO, ReleaseDC,
+    SRCCOPY, SelectObject,
+};
 use windows::Win32::System::WinRT::Direct3D11::{CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess};
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
 use windows::Win32::UI::WindowsAndMessaging::MONITORINFOF_PRIMARY;
@@ -176,6 +180,7 @@ impl Stream {
         let pool =
             Direct3D11CaptureFramePool::CreateFreeThreaded(&d3d.winrt, FORMAT, 2, size).map_err(err("frame pool"))?;
         let session = pool.CreateCaptureSession(&item).map_err(err("session"))?;
+        let _ = session.SetIsBorderRequired(false);
         session.StartCapture().map_err(err("start"))?;
         Ok(Stream {
             pool,
@@ -281,11 +286,12 @@ impl Duplicate {
     }
 
     /// The newest frame: Windows only hands one over when the screen changed,
-    /// so an unchanged screen reuses the previous one. Waits for the first.
-    fn latest(&mut self, d3d: &D3d) -> Result<&Bgra, String> {
+    /// so an unchanged screen reuses the previous one. Falls back to borderless
+    /// GDI BitBlt when DXGI Desktop Duplication has not emitted a frame yet.
+    fn latest(&mut self, d3d: &D3d, rect: [i32; 4]) -> Result<&Bgra, String> {
         let deadline = Instant::now()
             + if self.last.is_none() {
-                FIRST_FRAME_WAIT
+                Duration::from_millis(120)
             } else {
                 Duration::ZERO
             };
@@ -319,7 +325,14 @@ impl Duplicate {
                 Err(e) if e.code() == DXGI_ERROR_ACCESS_LOST => {
                     self.last = None;
                     // SAFETY: a valid output and device.
-                    self.dup = unsafe { self.output.DuplicateOutput(&self.device) }.map_err(err("duplicate output"))?;
+                    if let Ok(new_dup) = unsafe { self.output.DuplicateOutput(&self.device) } {
+                        self.dup = new_dup;
+                    } else {
+                        self.last = Some(capture_gdi_rect(rect)?);
+                    }
+                }
+                Err(_) if self.last.is_none() => {
+                    self.last = Some(capture_gdi_rect(rect)?);
                 }
                 Err(e) => return Err(format!("capture: desktop duplication: {e}")),
             }
@@ -328,9 +341,61 @@ impl Duplicate {
             }
             std::thread::sleep(Duration::from_millis(10));
         }
+        if self.last.is_none() {
+            self.last = Some(capture_gdi_rect(rect)?);
+        }
         self.last
             .as_ref()
             .ok_or_else(|| "capture: desktop duplication sent no frame".into())
+    }
+}
+
+fn capture_gdi_rect(rect: [i32; 4]) -> Result<Bgra, String> {
+    let w = (rect[2] - rect[0]).max(1);
+    let h = (rect[3] - rect[1]).max(1);
+    unsafe {
+        let screen_dc = GetDC(None);
+        if screen_dc.is_invalid() {
+            return Err("capture: GetDC failed".into());
+        }
+        let mem_dc = CreateCompatibleDC(Some(screen_dc));
+        if mem_dc.is_invalid() {
+            ReleaseDC(None, screen_dc);
+            return Err("capture: CreateCompatibleDC failed".into());
+        }
+        let bmp = CreateCompatibleBitmap(screen_dc, w, h);
+        if bmp.is_invalid() {
+            let _ = DeleteDC(mem_dc);
+            ReleaseDC(None, screen_dc);
+            return Err("capture: CreateCompatibleBitmap failed".into());
+        }
+        let old = SelectObject(mem_dc, bmp.into());
+        let ok = BitBlt(mem_dc, 0, 0, w, h, Some(screen_dc), rect[0], rect[1], SRCCOPY);
+        let mut bi = BITMAPINFO::default();
+        bi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+        bi.bmiHeader.biWidth = w;
+        bi.bmiHeader.biHeight = -h; // top-down BGRA
+        bi.bmiHeader.biPlanes = 1;
+        bi.bmiHeader.biBitCount = 32;
+        bi.bmiHeader.biCompression = BI_RGB.0;
+        let mut data = vec![0u8; (w as usize) * (h as usize) * 4];
+        let copied = if ok.is_ok() {
+            GetDIBits(mem_dc, bmp, 0, h as u32, Some(data.as_mut_ptr().cast()), &mut bi, DIB_RGB_COLORS)
+        } else {
+            0
+        };
+        SelectObject(mem_dc, old);
+        let _ = DeleteObject(bmp.into());
+        let _ = DeleteDC(mem_dc);
+        ReleaseDC(None, screen_dc);
+        if copied == 0 {
+            return Err("capture: GDI BitBlt/GetDIBits failed".into());
+        }
+        Ok(Bgra {
+            width: w as u32,
+            height: h as u32,
+            data,
+        })
     }
 }
 
@@ -432,22 +497,17 @@ impl WinCapture {
             .ok_or("capture: unknown display")?;
         let key = -(display as isize);
         if !self.streams.contains_key(&key) && !self.dups.contains_key(&key) {
-            // SAFETY: a monitor handle from EnumDisplayMonitors.
-            let item = unsafe { Self::interop()?.CreateForMonitor(m.handle) };
-            match item {
-                Ok(item) => {
-                    self.streams.insert(key, Stream::open(&self.d3d, item)?);
-                }
-                Err(wgc) => {
-                    // Windows refuses every capture item for this process on
-                    // some builds. Full screen still has Desktop Duplication.
-                    let dup = Duplicate::open(&self.d3d, &m).map_err(|d| {
-                        format!(
-                            "capture: monitor item: {wgc}; desktop duplication: {}",
-                            d.strip_prefix("capture: ").unwrap_or(&d)
-                        )
-                    })?;
+            // Prefer DXGI Desktop Duplication first: zero Windows capture border.
+            // Fall back to WGC CreateForMonitor only if Desktop Duplication fails.
+            match Duplicate::open(&self.d3d, &m) {
+                Ok(dup) => {
                     self.dups.insert(key, dup);
+                }
+                Err(dup_err) => {
+                    // SAFETY: a monitor handle from EnumDisplayMonitors.
+                    let item = unsafe { Self::interop()?.CreateForMonitor(m.handle) }
+                        .map_err(|wgc| format!("capture: desktop duplication: {dup_err}; monitor item: {wgc}"))?;
+                    self.streams.insert(key, Stream::open(&self.d3d, item)?);
                 }
             }
         }
@@ -456,7 +516,7 @@ impl WinCapture {
             let img = self.streams.get_mut(&key).unwrap().latest(d3d)?;
             return Ok((img, m.rect));
         }
-        let img = self.dups.get_mut(&key).ok_or("capture: unknown display")?.latest(d3d)?;
+        let img = self.dups.get_mut(&key).ok_or("capture: unknown display")?.latest(d3d, m.rect)?;
         Ok((img, m.rect))
     }
 

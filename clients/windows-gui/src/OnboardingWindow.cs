@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
+using System.Runtime.InteropServices;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
@@ -24,6 +26,7 @@ public sealed partial class OnboardingWindow : Window
     private readonly List<Border> _stepLines = new();
     private readonly List<TextBlock> _stepNumbers = new();
     private EventHandler<AppTheme>? _themeHandler;
+    private bool _hasPlayedHeroReveal;
 
     public OnboardingWindow(AppState state)
     {
@@ -140,7 +143,8 @@ public sealed partial class OnboardingWindow : Window
         UiKit.ApplyControlResources(root);
         Content = root;
 
-        _frame.Content = new WelcomeStepPage();
+        _frame.Content = new WelcomeStepPage(animateReveal: !_hasPlayedHeroReveal);
+        _hasPlayedHeroReveal = true;
         UpdateProgressIndicators(0);
     }
 
@@ -371,9 +375,27 @@ internal static class OnboardingUi
 // Step Pages
 public sealed partial class WelcomeStepPage : Page
 {
-    public WelcomeStepPage()
+    private const double RevealDurationMs = 420.0;
+    private const uint SpiGetClientAreaAnimation = 0x1042;
+
+    private readonly bool _animateReveal;
+    private Grid? _heroContainer;
+    private StackPanel? _headline;
+    private Border? _lightLine;
+    private ScaleTransform? _headlineScale;
+    private ScaleTransform? _lineScale;
+    private EventHandler<object>? _renderHandler;
+    private long _revealStartTimestamp;
+
+    public WelcomeStepPage(bool animateReveal = false)
     {
+        _animateReveal = animateReveal;
         InitializeComponent();
+        if (_animateReveal)
+        {
+            Loaded += OnPageLoaded;
+            Unloaded += OnPageUnloaded;
+        }
     }
 
     private void InitializeComponent()
@@ -386,6 +408,35 @@ public sealed partial class WelcomeStepPage : Page
             UiTextStyle.Secondary,
             wrap: true));
 
+        UIElement heroElement = headline;
+        if (_animateReveal && AreOsAnimationsEnabled())
+        {
+            _headlineScale = new ScaleTransform { ScaleX = 0.08, ScaleY = 1.0 };
+            headline.RenderTransformOrigin = new global::Windows.Foundation.Point(0.5, 0.5);
+            headline.RenderTransform = _headlineScale;
+            headline.Opacity = 0.0;
+            _headline = headline;
+
+            _lineScale = new ScaleTransform { ScaleX = 0.04, ScaleY = 1.0 };
+            _lightLine = new Border
+            {
+                Height = 2,
+                CornerRadius = new CornerRadius(1),
+                Background = UiKit.Brush("AppAccentBrush"),
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                VerticalAlignment = VerticalAlignment.Top,
+                Margin = new Thickness(0, 27, 0, 0),
+                Opacity = 1.0,
+                RenderTransformOrigin = new global::Windows.Foundation.Point(0.5, 0.5),
+                RenderTransform = _lineScale,
+            };
+
+            _heroContainer = new Grid();
+            _heroContainer.Children.Add(headline);
+            _heroContainer.Children.Add(_lightLine);
+            heroElement = _heroContainer;
+        }
+
         var bullets = new StackPanel { Spacing = 10 };
         bullets.Children.Add(OnboardingUi.BulletRow(Loc.Get("onboarding.bulletStream"), AppIconKind.Screen));
         bullets.Children.Add(OnboardingUi.BulletRow(Loc.Get("onboarding.bulletActs"), AppIconKind.Waveform));
@@ -395,8 +446,84 @@ public sealed partial class WelcomeStepPage : Page
 
         var card = OnboardingUi.Card(Loc.Get("onboarding.whatDoes"), bullets);
 
-        Content = OnboardingUi.Page(headline, card);
+        Content = OnboardingUi.Page(heroElement, card);
     }
+
+    private void OnPageLoaded(object sender, RoutedEventArgs e)
+    {
+        if (_headline == null || _headlineScale == null || _lightLine == null || _lineScale == null)
+        {
+            return;
+        }
+        if (_renderHandler != null) return;
+
+        _revealStartTimestamp = Stopwatch.GetTimestamp();
+        _renderHandler = OnRevealTick;
+        CompositionTarget.Rendering += _renderHandler;
+    }
+
+    private void OnPageUnloaded(object sender, RoutedEventArgs e)
+    {
+        StopReveal();
+    }
+
+    private void OnRevealTick(object? sender, object e)
+    {
+        if (_headline == null || _headlineScale == null || _lightLine == null || _lineScale == null)
+        {
+            StopReveal();
+            return;
+        }
+
+        var elapsedMs = (Stopwatch.GetTimestamp() - _revealStartTimestamp) * 1000.0 / Stopwatch.Frequency;
+        var t = Math.Clamp(elapsedMs / RevealDurationMs, 0.0, 1.0);
+
+        // Ease-out cubic for crisp horizontal expansion into the welcome header.
+        var inv = 1.0 - t;
+        var easeOut = 1.0 - (inv * inv * inv);
+
+        _headlineScale.ScaleX = 0.08 + (0.92 * easeOut);
+        _headline.Opacity = easeOut;
+
+        // Thin horizontal light line shoots across first, then fades out cleanly.
+        var lineExpand = Math.Clamp(t / 0.40, 0.0, 1.0);
+        var lineInv = 1.0 - lineExpand;
+        _lineScale.ScaleX = 0.04 + (0.96 * (1.0 - (lineInv * lineInv * lineInv)));
+        _lightLine.Opacity = t <= 0.35 ? 1.0 : Math.Max(0.0, 1.0 - ((t - 0.35) / 0.65));
+
+        if (t >= 1.0)
+        {
+            _headlineScale.ScaleX = 1.0;
+            _headline.Opacity = 1.0;
+            _lightLine.Opacity = 0.0;
+            _lightLine.Visibility = Visibility.Collapsed;
+            StopReveal();
+        }
+    }
+
+    private void StopReveal()
+    {
+        if (_renderHandler != null)
+        {
+            try { CompositionTarget.Rendering -= _renderHandler; } catch { }
+            _renderHandler = null;
+        }
+    }
+
+    private static bool AreOsAnimationsEnabled()
+    {
+        try
+        {
+            return SystemParametersInfo(SpiGetClientAreaAnimation, 0, out var enabled, 0) ? enabled : true;
+        }
+        catch
+        {
+            return true;
+        }
+    }
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool SystemParametersInfo(uint uiAction, uint uiParam, out bool pvParam, uint fWinIni);
 }
 
 public sealed partial class PermissionsStepPage : Page
@@ -443,7 +570,6 @@ public sealed partial class PermissionsStepPage : Page
 
 public sealed partial class ModelsStepPage : Page
 {
-    private AppState? _state;
     private ComboBox _providerCombo = null!;
     private ComboBox _modelCombo = null!;
     private TextBox _keyBox = null!;

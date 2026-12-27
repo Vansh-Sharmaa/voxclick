@@ -119,7 +119,7 @@ def test_workflow_control_steps_validate_and_parse():
 def test_workflow_wait_for_takes_a_state_prefix():
     from voxclick.workflows import validate_step, workflow_control
 
-    # OpenSky 0.9.7 parses the state word on `wait for` exactly as on `expect`.
+    # Parses the state word on `wait for` exactly as on `expect`.
     assert workflow_control("wait for selected Page 1") == {
         "kind": "wait_for",
         "state": "selected",
@@ -285,3 +285,36 @@ def test_brain_run_lines_stops_on_a_denied_line(monkeypatch):
     assert result.status in ("error", "stopped") and result.commands == 1
     assert not any(e.kind == "unicode" for e in backend.posted)
     assert [e.kind for e in backend.posted].count("mouse_down") == 0
+
+
+def test_workflow_cache_record_lookup_ttl_and_invalidation(tmp_path):
+    from voxclick.workflows import WorkflowCache
+
+    cache = WorkflowCache(tmp_path)
+    assert cache.lookup_cached_steps("open mail") is None
+
+    ok = cache.record_verified_steps(
+        "  Open   Mail ",
+        ["press cmd+space", 'type "Mail"', "press return"],
+        app="Mail",
+        verified_p=0.95,
+    )
+    assert ok is True
+    assert cache.lookup_cached_steps("open mail") == ["press cmd+space", 'type "Mail"', "press return"]
+    assert len(cache.list_entries()) == 1
+
+    # Freshness window: 0s max_age_s should expire immediately or after tiny sleep
+    assert cache.lookup_cached_steps("open mail", max_age_s=-1.0) is None
+    assert cache.lookup_cached_steps("open mail", max_age_s=60.0) is not None
+
+    with pytest.raises(WorkflowError):
+        cache.record_verified_steps("bad task", ["not_a_real_verb foo"])
+
+    assert cache.invalidate("open mail") is True
+    assert cache.lookup_cached_steps("open mail") is None
+    assert cache.invalidate("open mail") is False
+
+    cache.record_verified_steps("task one", ["press return"])
+    cache.record_verified_steps("task two", ["press escape"])
+    assert cache.clear() == 2
+    assert cache.list_entries() == []

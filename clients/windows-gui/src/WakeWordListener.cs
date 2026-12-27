@@ -29,6 +29,7 @@ public sealed class WakeWordListener : IDisposable
     };
 
     private readonly object _gate = new();
+    private readonly object _confidenceGate = new();
     private readonly ManualResetEventSlim _cancelDone = new(false);
     private SpeechRecognitionEngine? _engine;
     private Thread? _thread;
@@ -38,12 +39,43 @@ public sealed class WakeWordListener : IDisposable
     private long _resumeAtTick;
     private DateTime _lastWakeUtc = DateTime.MinValue;
     private long _lastInitLogTick;
+    private double _confidenceThreshold;
 
     /// <summary>Raised on a background thread with the recognized wake phrase.</summary>
     public event Action<string>? WakeDetected;
 
-    public double ConfidenceThreshold { get; set; } = 0.72;
+    public double ConfidenceThreshold
+    {
+        get => Volatile.Read(ref _confidenceThreshold);
+        set => Volatile.Write(ref _confidenceThreshold, Math.Clamp(value, 0.60, 0.92));
+    }
     public int MinGapMs { get; set; } = 1200;
+
+    public WakeWordListener()
+    {
+        _confidenceThreshold = Math.Clamp(NotchTaskStore.Load().WakeConfidence, 0.60f, 0.92f);
+    }
+
+    /// <summary>
+    /// Adapts wake-word confidence from user feedback and persists it:
+    /// accepted wake nudges -0.01f (floor 0.68f); quick false-trigger cancel nudges +0.02f (ceiling 0.88f).
+    /// </summary>
+    public float RecordWakeFeedback(bool accepted)
+    {
+        lock (_confidenceGate)
+        {
+            var data = NotchTaskStore.Load();
+            var current = data.WakeConfidence;
+            var next = accepted
+                ? Math.Max(0.68f, current - 0.01f)
+                : Math.Min(0.88f, current + 0.02f);
+            next = MathF.Round(Math.Clamp(next, 0.60f, 0.92f), 2);
+            data.WakeConfidence = next;
+            NotchTaskStore.Save(data);
+            ConfidenceThreshold = next;
+            return next;
+        }
+    }
 
     /// <summary>Spoken wake phrases grammar; null or empty uses <see cref="DefaultPhrases"/>.</summary>
     public string[]? Phrases { get; set; }
@@ -78,17 +110,21 @@ public sealed class WakeWordListener : IDisposable
 
     public void Start()
     {
-        if (_thread != null || _disposed) return;
-        _thread = new Thread(ThreadMain)
+        lock (_gate)
         {
-            IsBackground = true,
-            Name = "VoxClickWakeWord",
-        };
-        _thread.Start();
+            if (_thread != null || _disposed) return;
+            _thread = new Thread(ThreadMain)
+            {
+                IsBackground = true,
+                Name = "VoxClickWakeWord",
+            };
+            _thread.Start();
+        }
     }
 
     private void ThreadMain()
     {
+        int failureCount = 0;
         while (!_disposed)
         {
             try
@@ -101,7 +137,8 @@ public sealed class WakeWordListener : IDisposable
 
                 if (_engine == null && !TryCreateEngine())
                 {
-                    Thread.Sleep(2000);
+                    failureCount = Math.Min(failureCount + 1, 5);
+                    SleepInterruptible(Math.Min(30_000, 1000 * (1 << failureCount)));
                     continue;
                 }
 
@@ -115,33 +152,62 @@ public sealed class WakeWordListener : IDisposable
 
                     if (StartListening())
                     {
+                        failureCount = 0;
                         Thread.Sleep(60);
                     }
                     else
                     {
-                        Thread.Sleep(400);
+                        failureCount = Math.Min(failureCount + 1, 6);
+                        SleepInterruptible(Math.Min(15_000, 400 * (1 << failureCount)));
                     }
                     continue;
                 }
 
+                failureCount = 0;
                 Thread.Sleep(50);
             }
             catch (Exception ex)
             {
-                StartupLog.Write("wake word", ex);
-                Thread.Sleep(1500);
+                LogRateLimited("wake word", ex);
+                failureCount = Math.Min(failureCount + 1, 5);
+                SleepInterruptible(Math.Min(30_000, 1000 * (1 << failureCount)));
+            }
+        }
+    }
+
+    private void SleepInterruptible(int totalMs)
+    {
+        var remaining = totalMs;
+        while (remaining > 0 && !_disposed)
+        {
+            var slice = Math.Min(remaining, 200);
+            Thread.Sleep(slice);
+            remaining -= slice;
+        }
+    }
+
+    private void LogRateLimited(string step, Exception ex)
+    {
+        var now = Environment.TickCount64;
+        var prev = Interlocked.Read(ref _lastInitLogTick);
+        if (prev == 0 || now - prev >= 60_000)
+        {
+            if (Interlocked.CompareExchange(ref _lastInitLogTick, now, prev) == prev)
+            {
+                StartupLog.Write(step, ex);
             }
         }
     }
 
     private bool TryCreateEngine()
     {
+        if (_disposed) return false;
         try
         {
             var recognizers = SpeechRecognitionEngine.InstalledRecognizers();
             if (recognizers == null || recognizers.Count == 0)
             {
-                StartupLog.Write("wake word", new InvalidOperationException("No speech recognizers installed"));
+                LogRateLimited("wake word", new InvalidOperationException("No speech recognizers installed"));
                 return false;
             }
 
@@ -158,13 +224,26 @@ public sealed class WakeWordListener : IDisposable
             engine.SpeechRecognized += OnSpeechRecognized;
             engine.RecognizeCompleted += OnRecognizeCompleted;
 
-            _engine = engine;
-            return true;
+            lock (_gate)
+            {
+                if (_disposed)
+                {
+                    try { engine.SpeechRecognized -= OnSpeechRecognized; } catch { }
+                    try { engine.RecognizeCompleted -= OnRecognizeCompleted; } catch { }
+                    try { engine.Dispose(); } catch { }
+                    return false;
+                }
+                _engine = engine;
+                return true;
+            }
         }
         catch (Exception ex)
         {
-            StartupLog.Write("wake word init", ex);
-            _engine = null;
+            LogRateLimited("wake word init", ex);
+            lock (_gate)
+            {
+                _engine = null;
+            }
             return false;
         }
     }
@@ -190,7 +269,7 @@ public sealed class WakeWordListener : IDisposable
             }
             catch (Exception ex)
             {
-                StartupLog.Write("wake word listen", ex);
+                LogRateLimited("wake word listen", ex);
                 _listening = false;
                 return false;
             }
@@ -256,6 +335,7 @@ public sealed class WakeWordListener : IDisposable
     public void Dispose()
     {
         SpeechRecognitionEngine? engine;
+        Thread? thread;
         lock (_gate)
         {
             if (_disposed) return;
@@ -264,6 +344,8 @@ public sealed class WakeWordListener : IDisposable
             _listening = false;
             engine = _engine;
             _engine = null;
+            thread = _thread;
+            _thread = null;
         }
         if (engine != null)
         {
@@ -271,6 +353,10 @@ public sealed class WakeWordListener : IDisposable
             try { engine.RecognizeCompleted -= OnRecognizeCompleted; } catch { }
             try { engine.RecognizeAsyncCancel(); } catch { }
             try { engine.Dispose(); } catch { }
+        }
+        if (thread != null && thread != Thread.CurrentThread)
+        {
+            try { thread.Join(500); } catch { }
         }
         try { _cancelDone.Dispose(); } catch { }
     }

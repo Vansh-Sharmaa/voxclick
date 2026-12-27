@@ -5,7 +5,7 @@ app, the macOS app, the CLI and the brain server all share the same list.
 Commands in the chat / command box / CLI:
 
     save workflow <name>: <step 1>; <step 2>; ...     ({{arg}} is the placeholder)
-    save workflow <name> ["<step 1>", "<step 2>"]     (OpenSky 0.9.8+ JSON form)
+    save workflow <name> ["<step 1>", "<step 2>"]     (JSON form)
     run workflow <name> [with <arg>]
     run workflow <name> with {"text": "...", "control": "..."}   (named inputs)
     learn workflow <name> | review workflow | cancel workflow     (workflow_learning.py)
@@ -35,21 +35,23 @@ import json
 import os
 import re
 import tempfile
+import time
 from pathlib import Path
+from typing import Any
 
 from .commands import Command, parse_line, quote
 
 MAX_WORKFLOWS = 200
 MAX_STEPS = 20
-MAX_LEARNED_STEPS = 8  # learn workflow: the bar counts up to eight steps (OpenSky 0.9.8+)
+MAX_LEARNED_STEPS = 8  # learn workflow: the bar counts up to eight steps
 MAX_NAME_CHARS = 40
 MAX_BODY_CHARS = 2000
-MAX_FIELD_CHARS = 5000  # one named input, same cap as OpenSky's bind()
+MAX_FIELD_CHARS = 5000  # one named input cap
 MAX_CONTROL_CHARS = 96  # a control name a template may target
 PLACEHOLDER = "{{arg}}"
 _NAME_RE = re.compile(r"^[a-z0-9][a-z0-9 _-]*$")
 _ELEMENT_STEP = re.compile(r"^(?:press|type|focus|point|click)\s+#\d{1,4}\b", re.I)
-# Named inputs: {{text}}, {{text2}}, {{control}}... (same shape as OpenSky's
+# Named inputs: {{text}}, {{text2}}, {{control}}... (template bind
 # compile(): lowercase word, at most 32 characters).
 _FIELD = re.compile(r"\{\{\s*([a-z][a-z0-9_]{0,31})\s*\}\}", re.I)
 _FIELD_ONLY = re.compile(r"^\{\{\s*([a-z][a-z0-9_]{0,31})\s*\}\}$", re.I)
@@ -64,7 +66,7 @@ _NAMED_TYPE = re.compile(
     r"\s+into\s+(.+)$",
     re.I,
 )
-# Harness-layer workflow steps (OpenSky-style): wait for a named control to appear,
+# Harness-layer workflow steps: wait for a named control to appear,
 # or assert a control state before input. Handled by the workflow runner, not the
 # low-level command parser.
 _WAIT_STEP = re.compile(r"^wait\s+(\d{1,5})\s*(?:ms|milliseconds?)?$", re.I)
@@ -77,7 +79,7 @@ _EXPECT_NAMED_STEP = re.compile(r"^expect\s+named\s+(.+)$", re.I)
 def workflow_control(step: str) -> dict | None:
     """Parse a harness-layer workflow control step, or None for a normal command.
 
-    Supported (OpenSky-compatible, upper harness layer):
+    Supported (upper harness layer):
       wait 500 | wait 2s
       wait for <name>
       expect checked|unchecked|selected|unselected|expanded|collapsed <name>
@@ -94,7 +96,7 @@ def workflow_control(step: str) -> dict | None:
     if m:
         tail = m.group(1).strip().strip('\"\'')
         # `wait for selected Page 1` is the same control-state syntax as
-        # `expect selected Page 1`, only the deadline differs (OpenSky 0.9.7).
+        # `expect selected Page 1`, only the deadline differs.
         sm = re.match(r"^(" + _STATES + r")\s+(.+)$", tail, re.I)
         if sm:
             return {"kind": "wait_for", "state": sm.group(1).lower(), "name": sm.group(2).strip().strip('\"\'')}
@@ -129,7 +131,7 @@ def _valid_control_name(name: str) -> bool:
 def named_step(step: str) -> dict | None:
     """Parse a control-by-name workflow step, or None for an ordinary line.
 
-    Supported (OpenSky 0.9.8+ workflow templates):
+    Supported (workflow templates):
       click <control name> | click {{control}}
       type "<text>" into <control name> | type "{{text}}" into {{control}}
 
@@ -270,7 +272,7 @@ def _fill(step: str, values: dict[str, str]) -> str:
 
 
 def _body_steps(body: str) -> list[str]:
-    """Steps of a workflow body: a JSON list (OpenSky 0.9.8+ form) or the
+    """Steps of a workflow body: a JSON list or the
     original `;`/newline separated text."""
     s = (body or "").strip()
     if s.startswith("["):
@@ -328,7 +330,7 @@ def validate_step(step: str) -> None:
     if named_step(s) is not None:
         return  # `click <control>` / `type "<text>" into <control>`
     if "{{" in s or "}}" in s:
-        # OpenSky 0.9.8+: a placeholder must be a whole input, never mixed
+        # A placeholder must be a whole input, never mixed
         # into a line, so a runtime value can only fill its own field.
         raise WorkflowError("use a separate input such as type {{query}}")
     parsed = parse_line(s)
@@ -404,7 +406,7 @@ class WorkflowStore:
                 json.dump(dict(sorted(data.items())), fh, indent=1)
                 # Flush before the rename: after a power cut a file that was
                 # never flushed can keep its final name and contain zeros
-                # (OpenSky 0.9.8+ save-file.js). Some network drives refuse
+                # Atomic file save. Some network drives refuse
                 # the flush; saving there works as it did without it.
                 try:
                     fh.flush()
@@ -467,7 +469,7 @@ def parse_command(text: str) -> tuple[str, str, str] | None:
     s = text.strip()
     if not s or "\n" in s:
         return None
-    # JSON list form (OpenSky 0.9.8+): save workflow find-text ["press cmd+f", "type \"{{text}}\""]
+    # JSON list form: save workflow find-text ["press cmd+f", "type \"{{text}}\""]
     # Checked before the colon form: a step may itself contain a colon.
     m = re.fullmatch(r"save\s+workflow\s+([^:\[\]]{1,60}?)\s+(\[.*\])\s*", s, re.I | re.S)
     if m:
@@ -484,3 +486,135 @@ def parse_command(text: str) -> tuple[str, str, str] | None:
     if re.fullmatch(r"(?:list|show)\s+workflows|workflows", s, re.I):
         return ("list", "", "")
     return None
+
+
+MAX_CACHE_ENTRIES = 200
+
+
+class WorkflowCache:
+    """Fast replay cache mapping normalized task descriptions to verified steps.
+
+    Stored as JSON in the brain's data dir (`workflow_cache.json`). Each entry
+    holds validated command/control lines that completed a task successfully.
+    """
+
+    def __init__(self, data_dir: str | os.PathLike | None = None):
+        from .identity import data_dir as default_data_dir
+
+        base = Path(data_dir) if data_dir else default_data_dir()
+        self.path = Path(base) / "workflow_cache.json"
+
+    @staticmethod
+    def _normalize_key(task: str) -> str:
+        return " ".join(str(task or "").split()).casefold()
+
+    def _load(self) -> dict[str, dict[str, Any]]:
+        try:
+            raw = json.loads(self.path.read_text(encoding="utf-8"))
+        except (FileNotFoundError, OSError, ValueError):
+            return {}
+        if not isinstance(raw, dict):
+            return {}
+        out: dict[str, dict[str, Any]] = {}
+        for k, v in raw.items():
+            if isinstance(k, str) and isinstance(v, dict) and isinstance(v.get("steps"), list):
+                out[k] = v
+        return out
+
+    def _write(self, data: dict[str, dict[str, Any]]) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(prefix=".wfcache-", suffix=".tmp", dir=str(self.path.parent))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(data, fh, ensure_ascii=False, indent=1)
+                try:
+                    fh.flush()
+                    os.fsync(fh.fileno())
+                except OSError:
+                    pass
+            os.replace(tmp, self.path)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+
+    def lookup_cached_steps(self, task: str, *, max_age_s: float | None = None) -> list[str] | None:
+        """Return cached verified steps for `task`, or None on miss/expiry."""
+        key = self._normalize_key(task)
+        if not key:
+            return None
+        entry = self._load().get(key)
+        if not entry:
+            return None
+        if max_age_s is not None:
+            verified_at = entry.get("verified_at")
+            if not isinstance(verified_at, (int, float)) or (time.time() - verified_at) > max_age_s:
+                return None
+        steps = [str(s) for s in entry.get("steps", []) if isinstance(s, str) and s.strip()]
+        return steps or None
+
+    def record_verified_steps(
+        self,
+        task: str,
+        steps: list[str],
+        *,
+        app: str = "",
+        verified_p: float | None = None,
+    ) -> bool:
+        """Validate and persist verified steps for `task`."""
+        key = self._normalize_key(task)
+        clean_steps = [str(s).strip() for s in (steps or []) if isinstance(s, str) and s.strip()]
+        if not key or not clean_steps or len(clean_steps) > MAX_STEPS:
+            return False
+        for step in clean_steps:
+            validate_step(step)
+        data = self._load()
+        if key not in data and len(data) >= MAX_CACHE_ENTRIES:
+            oldest_key = min(
+                data,
+                key=lambda k: float(data[k].get("verified_at", 0.0))
+                if isinstance(data[k].get("verified_at"), (int, float))
+                else 0.0,
+            )
+            del data[oldest_key]
+        data[key] = {
+            "task": " ".join(str(task or "").split()),
+            "steps": clean_steps,
+            "app": str(app or "").strip(),
+            "verified_p": float(verified_p) if verified_p is not None else None,
+            "verified_at": time.time(),
+        }
+        self._write(data)
+        return True
+
+    def invalidate(self, task: str) -> bool:
+        """Remove cached steps for `task` if present."""
+        key = self._normalize_key(task)
+        if not key:
+            return False
+        data = self._load()
+        if key not in data:
+            return False
+        del data[key]
+        self._write(data)
+        return True
+
+    def clear(self) -> int:
+        """Clear all cached entries and return how many were removed."""
+        data = self._load()
+        count = len(data)
+        if count:
+            self._write({})
+        return count
+
+    def list_entries(self) -> list[dict[str, Any]]:
+        """Return cached entries sorted newest-first."""
+        return sorted(
+            self._load().values(),
+            key=lambda e: float(e.get("verified_at", 0.0))
+            if isinstance(e.get("verified_at"), (int, float))
+            else 0.0,
+            reverse=True,
+        )

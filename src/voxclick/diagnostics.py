@@ -1,4 +1,4 @@
-"""Self-diagnostics for desktop readiness (ported from OpenSky app/diagnostics.js).
+"""Self-diagnostics for desktop readiness.
 
 Recognises `check my computer` and `use this window` before any model call,
 and probes screen capture, display bounds/scale, keyboard focus, pointer

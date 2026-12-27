@@ -80,11 +80,13 @@ public sealed class NotchDockWindow : Window
     private readonly TextBlock _outfitLabel;
 
     private EventHandler<object>? _renderHandler;
+    private readonly EventHandler<object> _vsyncHandler;
     private readonly DispatcherQueueTimer _pollTimer;
 
     private NotchDockState _state = NotchDockState.Hello;
     private bool _suppressedByVoice;
     private bool _fullscreenHidden;
+    private int _fsConsecutive;
     private bool _closed;
     private bool _focusable;
 
@@ -99,12 +101,18 @@ public sealed class NotchDockWindow : Window
     private long _blinkEndTick;
     private long _heartUntilTick;
     private bool _musicPlaying;
+    private bool _refreshingNowPlaying;
     private string _lastTrackKey = "";
     private string _cachedArtKey = "";
     private BitmapImage? _cachedArtBitmap;
+    private string _cachedLyricsKey = "";
+    private string? _cachedLyrics;
+    private bool _cachedLyricsRetriedWithDur;
     private int _peekToken;
 
     // Focus timer state
+    private static bool _morningBriefShown;
+    private readonly SystemMonitorService _systemMonitor = new();
     private int _focusRemainingSec;
     private bool _focusRunning;
     private long _lastTimerTick;
@@ -133,7 +141,7 @@ public sealed class NotchDockWindow : Window
             VerticalAlignment = VerticalAlignment.Stretch,
         };
 
-        // Cute HeyNixi face
+        // Cute mascot face
         _face = new CuteNixiFace(0.88);
 
         // Mini album art for collapsed/peek notch
@@ -175,7 +183,7 @@ public sealed class NotchDockWindow : Window
         titleStack.Children.Add(_smallStatusText);
         titleStack.Children.Add(_smallSubText);
 
-        // 4-bar Apple Music equalizer
+        // 4-bar equalizer
         _eqPanel = new StackPanel
         {
             Orientation = Orientation.Horizontal,
@@ -610,12 +618,25 @@ public sealed class NotchDockWindow : Window
         UpdateWindowPlacement();
         VectorNotchWindow.Initialize(() => DispatcherQueue.TryEnqueue(() =>
         {
-            if (!_closed) SetState(_state == NotchDockState.Open ? NotchDockState.Small : NotchDockState.Open);
+            if (!_closed && _appState != null)
+            {
+                (Application.Current as App)?.GetOrCreateWindow("commandBox", () => new CommandBoxWindow(_appState));
+            }
         }), LaunchAreaSnip);
-        CompositionTarget.Rendering += (_, _) =>
+
+        var today = DateTime.Now.ToString("yyyy-MM-dd");
+        if (!_morningBriefShown && !string.Equals(_data.LastCheckInDate, today, StringComparison.Ordinal))
+        {
+            _morningBriefShown = true;
+            var activeCount = _data.Tasks.FindAll(t => !t.Done).Count;
+            var taskLabel = activeCount == 1 ? "1 active task" : $"{activeCount} active tasks";
+            VectorNotchWindow.ShowSystemPopup("brief", $"Good morning · {taskLabel}");
+        }
+        _vsyncHandler = (_, _) =>
         {
             if (!_closed) VectorNotchWindow.TickFromVSync();
         };
+        CompositionTarget.Rendering += _vsyncHandler;
         _pollTimer.Start();
 
         Closed += (_, _) =>
@@ -623,7 +644,9 @@ public sealed class NotchDockWindow : Window
             _closed = true;
             if (Current == this) Current = null;
             StopRenderLoop();
+            try { CompositionTarget.Rendering -= _vsyncHandler; } catch { }
             try { _pollTimer.Stop(); } catch { }
+            VectorNotchWindow.Shutdown();
         };
     }
 
@@ -689,16 +712,17 @@ public sealed class NotchDockWindow : Window
         VectorNotchWindow.SetFullscreenHidden(_fullscreenHidden);
         var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
         if (hwnd == IntPtr.Zero) return;
-        var shouldHide = _suppressedByVoice || _fullscreenHidden || _state != NotchDockState.Open;
-        ShowWindowNoActivate(hwnd, shouldHide ? SW_HIDE : SW_SHOWNOACTIVATE);
+        // VectorNotchWindow is the single unified top-edge Dynamic Island; keep this WinUI host window hidden.
+        ShowWindowNoActivate(hwnd, SW_HIDE);
     }
 
     private void OnHeaderPointerPressed(object sender, PointerRoutedEventArgs e)
     {
         var pt = e.GetCurrentPoint(_capsule);
         if (!pt.Properties.IsLeftButtonPressed) return;
+        if (!GetCursorPos(out var cp)) return;
         _dragging = true;
-        _dragStartX = pt.Position.X;
+        _dragStartX = cp.x;
         _dragStartOffset = _data.HorizontalOffsetDip;
         _capsule.CapturePointer(e.Pointer);
         e.Handled = true;
@@ -709,8 +733,9 @@ public sealed class NotchDockWindow : Window
         if (_state == NotchDockState.Open) return;
         var pt = e.GetCurrentPoint(_capsule);
         if (!pt.Properties.IsLeftButtonPressed) return;
+        if (!GetCursorPos(out var cp)) return;
         _dragging = true;
-        _dragStartX = pt.Position.X;
+        _dragStartX = cp.x;
         _dragStartOffset = _data.HorizontalOffsetDip;
         _capsule.CapturePointer(e.Pointer);
     }
@@ -718,8 +743,11 @@ public sealed class NotchDockWindow : Window
     private void OnCapsulePointerMoved(object sender, PointerRoutedEventArgs e)
     {
         if (!_dragging) return;
-        var pt = e.GetCurrentPoint(_capsule);
-        var dx = pt.Position.X - _dragStartX;
+        if (!GetCursorPos(out var cp)) return;
+        var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
+        var scale = hwnd != IntPtr.Zero ? GetDpiForWindow(hwnd) / 96.0 : 1.0;
+        if (scale <= 0) scale = 1.0;
+        var dx = (cp.x - _dragStartX) / scale;
         if (Math.Abs(dx) > 6)
         {
             _data.HorizontalOffsetDip = Math.Clamp(_dragStartOffset + (int)Math.Round(dx), -500, 500);
@@ -732,8 +760,11 @@ public sealed class NotchDockWindow : Window
         if (!_dragging) return;
         _dragging = false;
         try { _capsule.ReleasePointerCapture(e.Pointer); } catch { }
-        var pt = e.GetCurrentPoint(_capsule);
-        if (Math.Abs(pt.Position.X - _dragStartX) <= 6)
+        var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
+        var scale = hwnd != IntPtr.Zero ? GetDpiForWindow(hwnd) / 96.0 : 1.0;
+        if (scale <= 0) scale = 1.0;
+        var dx = GetCursorPos(out var cp) ? (cp.x - _dragStartX) / scale : 0;
+        if (Math.Abs(dx) <= 6)
         {
             SetState(_state == NotchDockState.Open ? NotchDockState.Small : NotchDockState.Open);
         }
@@ -796,7 +827,24 @@ public sealed class NotchDockWindow : Window
         if (_phase % 6 == 0)
         {
             var fs = VoiceOverlayWindow.IsFullscreenForegroundActive();
-            if (fs != _fullscreenHidden) { _fullscreenHidden = fs; SyncVisibility(); }
+            if (fs)
+            {
+                _fsConsecutive++;
+                if (_fsConsecutive >= 3 && !_fullscreenHidden)
+                {
+                    _fullscreenHidden = true;
+                    SyncVisibility();
+                }
+            }
+            else
+            {
+                _fsConsecutive = 0;
+                if (_fullscreenHidden)
+                {
+                    _fullscreenHidden = false;
+                    SyncVisibility();
+                }
+            }
         }
         if (_phase % 12 == 0 && !_suppressedByVoice && !_fullscreenHidden && _state != NotchDockState.Hidden)
         {
@@ -828,6 +876,18 @@ public sealed class NotchDockWindow : Window
         }
         if (now >= _nextBlinkTick) { _blinkEndTick = now + 130; _nextBlinkTick = now + 3400; }
         UpdateFace(now < _blinkEndTick, now < _heartUntilTick);
+
+        var sysPopup = _systemMonitor.PollOnce();
+        if (sysPopup.HasValue)
+        {
+            VectorNotchWindow.ShowSystemPopup(sysPopup.Value.Kind, sysPopup.Value.Title, sysPopup.Value.Level01);
+        }
+
+        var agentNotice = CliNoticeStore.ConsumePendingPopup();
+        if (agentNotice != null)
+        {
+            VectorNotchWindow.ShowSystemPopup("agent", $"{agentNotice.Source}: {agentNotice.Title}", null, 2800);
+        }
     }
 
     private void UpdateFace(bool blinking, bool heart)
@@ -837,72 +897,101 @@ public sealed class NotchDockWindow : Window
 
     private async Task RefreshNowPlayingAsync()
     {
-        var info = await NowPlayingService.GetCurrentAsync();
-        if (_closed) return;
-        var key = info == null ? "" : $"{info.Title}|{info.Artist}";
-        BitmapImage? art = null;
-        if (key.Length > 0 && key == _cachedArtKey)
+        if (_closed || _refreshingNowPlaying) return;
+        _refreshingNowPlaying = true;
+        try
         {
-            art = _cachedArtBitmap;
-        }
-        else if (info?.ThumbnailBytes is { Length: > 0 } bytes)
-        {
-            art = await DecodeBitmapOnUiAsync(bytes);
-            _cachedArtKey = key;
-            _cachedArtBitmap = art;
-        }
-        else
-        {
-            _cachedArtKey = key;
-            _cachedArtBitmap = null;
-        }
-        DispatcherQueue.TryEnqueue(() =>
-        {
+            var info = await NowPlayingService.GetCurrentAsync(fetchLyrics: false);
             if (_closed) return;
-            _musicPlaying = info?.IsPlaying ?? false;
-            _eqPanel.Visibility = _musicPlaying ? Visibility.Visible : Visibility.Collapsed;
-            VectorNotchWindow.SetMusicState(_musicPlaying, info?.Title ?? "", info?.Artist, info?.ThumbnailBytes);
-
-            if (art != null)
+            var key = info == null ? "" : $"{info.Title}|{info.Artist}";
+            if (info != null && key.Length > 0 && (key != _cachedLyricsKey || (_cachedLyrics == null && info.DurationSeconds > 1 && !_cachedLyricsRetriedWithDur)))
             {
-                if (!ReferenceEquals(_albumArtImg.Source, art)) _albumArtImg.Source = art;
-                _albumArtImg.Visibility = Visibility.Visible;
-                _albumPlaceholder.Visibility = Visibility.Collapsed;
-                if (!ReferenceEquals(_miniArtImg.Source, art)) _miniArtImg.Source = art;
-                _miniArtBox.Visibility = _musicPlaying ? Visibility.Visible : Visibility.Collapsed;
-                _face.Root.Visibility = _musicPlaying && _state is NotchDockState.Small or NotchDockState.MusicPeek ? Visibility.Collapsed : Visibility.Visible;
+                _cachedLyricsKey = key;
+                _cachedLyricsRetriedWithDur = info.DurationSeconds > 1;
+                _cachedLyrics = await LyricsService.GetSyncedLrcAsync(info.Title, info.Artist, info.Album, info.DurationSeconds);
+            }
+            else if (key.Length == 0)
+            {
+                _cachedLyricsKey = "";
+                _cachedLyrics = null;
+                _cachedLyricsRetriedWithDur = false;
+            }
+            BitmapImage? art = null;
+            if (key.Length > 0 && key == _cachedArtKey)
+            {
+                art = _cachedArtBitmap;
+            }
+            else if (info?.ThumbnailBytes is { Length: > 0 } bytes)
+            {
+                art = await DecodeBitmapOnUiAsync(bytes);
+                _cachedArtKey = key;
+                _cachedArtBitmap = art;
             }
             else
             {
-                _albumArtImg.Visibility = Visibility.Collapsed;
-                _albumPlaceholder.Visibility = Visibility.Visible;
-                _miniArtBox.Visibility = Visibility.Collapsed;
-                _face.Root.Visibility = Visibility.Visible;
+                _cachedArtKey = key;
+                _cachedArtBitmap = null;
             }
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (_closed) return;
+                _musicPlaying = info?.IsPlaying ?? false;
+                _eqPanel.Visibility = _musicPlaying ? Visibility.Visible : Visibility.Collapsed;
+                VectorNotchWindow.SetMusicState(
+                    _musicPlaying,
+                    info?.Title ?? "",
+                    info?.Artist,
+                    info?.ThumbnailBytes,
+                    _cachedLyrics,
+                    info?.PositionSeconds ?? 0,
+                    info?.DurationSeconds ?? 0,
+                    info?.TimelineUpdatedAt);
 
-            if (info == null)
-            {
-                _trackTitle.Text = "Nothing Playing";
-                _trackArtist.Text = "Play music in Spotify, YouTube, or Apple Music";
-                _playPauseIcon.Glyph = "\uE768";
-            }
-            else
-            {
-                _trackTitle.Text = info.Title;
-                _trackArtist.Text = string.IsNullOrWhiteSpace(info.Artist) ? "Playing" : info.Artist;
-                _playPauseIcon.Glyph = info.IsPlaying ? "\uE769" : "\uE768";
-                if (key != _lastTrackKey && info.IsPlaying && _state == NotchDockState.Small)
+                if (art != null)
                 {
-                    _lastTrackKey = key;
-                    _smallStatusText.Text = info.Title;
-                    _smallSubText.Text = _trackArtist.Text;
-                    TriggerMusicPeek();
-                    return;
+                    if (!ReferenceEquals(_albumArtImg.Source, art)) _albumArtImg.Source = art;
+                    _albumArtImg.Visibility = Visibility.Visible;
+                    _albumPlaceholder.Visibility = Visibility.Collapsed;
+                    if (!ReferenceEquals(_miniArtImg.Source, art)) _miniArtImg.Source = art;
+                    _miniArtBox.Visibility = _musicPlaying ? Visibility.Visible : Visibility.Collapsed;
+                    _face.Root.Visibility = _musicPlaying && _state is NotchDockState.Small or NotchDockState.MusicPeek ? Visibility.Collapsed : Visibility.Visible;
                 }
-                _lastTrackKey = key;
-            }
-            if (_state == NotchDockState.Small) UpdateSmallLabel();
-        });
+                else
+                {
+                    _albumArtImg.Visibility = Visibility.Collapsed;
+                    _albumPlaceholder.Visibility = Visibility.Visible;
+                    _miniArtBox.Visibility = Visibility.Collapsed;
+                    _face.Root.Visibility = Visibility.Visible;
+                }
+
+                if (info == null)
+                {
+                    _trackTitle.Text = "Nothing Playing";
+                    _trackArtist.Text = "Play music in Spotify, YouTube, or Apple Music";
+                    _playPauseIcon.Glyph = "\uE768";
+                }
+                else
+                {
+                    _trackTitle.Text = info.Title;
+                    _trackArtist.Text = string.IsNullOrWhiteSpace(info.Artist) ? "Playing" : info.Artist;
+                    _playPauseIcon.Glyph = info.IsPlaying ? "\uE769" : "\uE768";
+                    if (key != _lastTrackKey && info.IsPlaying && _state == NotchDockState.Small)
+                    {
+                        _lastTrackKey = key;
+                        _smallStatusText.Text = info.Title;
+                        _smallSubText.Text = _trackArtist.Text;
+                        if (_state == NotchDockState.Open) TriggerMusicPeek();
+                        return;
+                    }
+                    _lastTrackKey = key;
+                }
+                if (_state == NotchDockState.Small) UpdateSmallLabel();
+            });
+        }
+        finally
+        {
+            _refreshingNowPlaying = false;
+        }
     }
 
     private void TriggerMusicPeek()
@@ -1169,6 +1258,12 @@ public sealed class NotchDockWindow : Window
         const int WS_EX_NOACTIVATE = 0x08000000;
         var ex = GetWindowLong(hwnd, GWL_EXSTYLE);
         SetWindowLong(hwnd, GWL_EXSTYLE, focusable ? (ex & ~WS_EX_NOACTIVATE) : (ex | WS_EX_NOACTIVATE));
+        const uint SWP_NOSIZE = 0x0001;
+        const uint SWP_NOMOVE = 0x0002;
+        const uint SWP_NOZORDER = 0x0004;
+        const uint SWP_NOACTIVATE = 0x0010;
+        const uint SWP_FRAMECHANGED = 0x0020;
+        SetWindowPos(hwnd, IntPtr.Zero, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
     }
 
     private void ApplyCurrentAlpha()
@@ -1189,7 +1284,18 @@ public sealed class NotchDockWindow : Window
         var physH = Math.Max(1, (int)Math.Ceiling(_capH * scale));
         var radiusDip = _state == NotchDockState.Open ? 22 : (_state == NotchDockState.MusicPeek ? 18 : 16);
         var radiusPx = (int)Math.Round(radiusDip * scale);
-        var bounds = DisplayArea.Primary?.OuterBounds ?? new RectInt32(0, 0, 1920, 1080);
+        DisplayArea? area = null;
+        var fg = GetForegroundWindow();
+        if (fg != IntPtr.Zero)
+        {
+            try
+            {
+                var wid = Microsoft.UI.Win32Interop.GetWindowIdFromWindow(fg);
+                area = DisplayArea.GetFromWindowId(wid, DisplayAreaFallback.Primary);
+            }
+            catch { }
+        }
+        var bounds = area?.OuterBounds ?? DisplayArea.Primary?.OuterBounds ?? new RectInt32(0, 0, 1920, 1080);
         var x = bounds.X + Math.Max(0, (bounds.Width - physW) / 2) + (int)Math.Round(_data.HorizontalOffsetDip * scale);
         x = Math.Clamp(x, bounds.X, bounds.X + Math.Max(0, bounds.Width - physW));
         NotchWindowShape.ApplyTopNotchGeometry(hwnd, x, bounds.Y, physW, physH, radiusPx);
@@ -1206,6 +1312,10 @@ public sealed class NotchDockWindow : Window
         return b;
     }
 
+    [StructLayout(LayoutKind.Sequential)] private struct POINT { public int x, y; }
+    [DllImport("user32.dll")] private static extern bool GetCursorPos(out POINT lpPoint);
+    [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
     [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")] private static extern IntPtr GetWindowLongPtr(IntPtr hWnd, int nIndex);
     private static int GetWindowLong(IntPtr hWnd, int nIndex) => (int)GetWindowLongPtr(hWnd, nIndex);
     [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")] private static extern IntPtr SetWindowLongPtr(IntPtr hWnd, int nIndex, IntPtr dwNewLong);

@@ -207,7 +207,7 @@ class DreamResult:
 
 
 class MemoryDreamer:
-    """Consolidates memory entries using HeyNixi-style retention tags."""
+    """Consolidates memory entries using structured retention tags."""
 
     def __init__(self, *, ephemeral_ttl_days: int = 30):
         self.ephemeral_ttl_days = max(1, int(ephemeral_ttl_days))

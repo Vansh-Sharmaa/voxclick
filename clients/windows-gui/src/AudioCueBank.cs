@@ -7,7 +7,7 @@ using System.Text.Json;
 namespace VoxClick.Windows;
 
 /// <summary>
-/// Zero-latency pre-recorded WAV cue bank (inspired by HeyNixi's voice manifest).
+/// Zero-latency pre-recorded WAV cue bank for instant spoken confirmations.
 /// Plays short status cues and common single-phrase replies (&lt;20ms) via winmm PlaySoundW
 /// without spinning up Kokoro, Azure, or System.Speech synthesis.
 /// </summary>

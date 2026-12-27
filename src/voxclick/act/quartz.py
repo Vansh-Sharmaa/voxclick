@@ -152,7 +152,6 @@ class QuartzBackend:
                 ev = Q.CGEventCreateKeyboardEvent(self.source, 0, down)
                 Q.CGEventKeyboardSetUnicodeString(ev, len(e.text.encode("utf-16-le")) // 2, e.text)
                 self._post(ev, e.flags)
-            time.sleep(0.004)
             return
         if e.kind == "scroll":
             ev = Q.CGEventCreateScrollWheelEvent(self.source, Q.kCGScrollEventUnitLine, 2, e.dy, e.dx)

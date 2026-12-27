@@ -69,7 +69,7 @@ def test_stuck_error_omits_typed_text(verb):
 
 
 def test_the_same_click_twice_in_one_turn_is_posted_once_without_a_change():
-    # OpenSky's batch no-repeat: a second click on the same spot while the
+    # Batch no-repeat: a second click on the same spot while the
     # screen has shown nothing since cannot help, so it is refused outright.
     brain, provider, backend, _ = _live('click 746 519\nclick 746 519\ndone "x"\n', max_turns=1)
     asyncio.run(brain.run("open the video"))

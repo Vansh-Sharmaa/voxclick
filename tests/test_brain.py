@@ -516,3 +516,64 @@ def test_a_change_stamped_with_the_dispatch_time_still_counts_as_a_change():
     _screen_moves_after_each_action(brain)
     result = asyncio.run(brain.run("submit the form"))
     assert result.status == "done" and result.turns == 1 and len(provider.calls) == 1
+
+
+def test_brain_goal_store_and_memory_dreamer_wiring(tmp_path):
+    from voxclick.brain.harness import GoalStore
+
+    class _FakeMemStore:
+        def __init__(self):
+            self.facts = [
+                {"id": "1", "content": "[skip] noisy trace", "source": "auto"},
+                {"id": "2", "content": "[permanent] User likes dark mode", "source": "user"},
+                {"id": "3", "content": "[durable] User likes dark mode", "source": "auto"},
+            ]
+            self.deleted = []
+            self.updated = []
+
+        def list_facts(self, *, status="active", limit=500):
+            return list(self.facts)
+
+        def delete(self, fid):
+            self.deleted.append(fid)
+
+        def update(self, fid, text, *, source="dream"):
+            self.updated.append((fid, text, source))
+
+    mem = _FakeMemStore()
+    brain, _, _, _ = make(
+        'done "finished"\n',
+        verify_done=False,
+        goals_dir=str(tmp_path),
+        dream_memory=True,
+        memory=mem,
+    )
+    result = asyncio.run(brain.run("Ship release notes"))
+    assert result.status == "done"
+
+    reloaded = GoalStore(tmp_path)
+    assert reloaded.active() is None
+    goals = reloaded.list(status="completed")
+    assert len(goals) == 1 and goals[0].objective == "Ship release notes"
+    assert mem.deleted == ["1", "3"]
+    assert mem.updated == [("2", "User likes dark mode", "user")]
+
+
+def test_brain_harness_wiring_is_non_fatal_on_broken_stores():
+    class _BrokenStore:
+        def create(self, *a, **kw):
+            raise RuntimeError("disk full")
+
+    class _BrokenDreamer:
+        def consolidate_store(self, *a, **kw):
+            raise RuntimeError("dream failed")
+
+    brain, _, _, _ = make(
+        'done "ok"\n',
+        verify_done=False,
+        goal_store=_BrokenStore(),
+        memory_dreamer=_BrokenDreamer(),
+        memory=object(),
+    )
+    result = asyncio.run(brain.run("resilient run"))
+    assert result.status == "done"

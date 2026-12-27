@@ -281,7 +281,5 @@ class WindowsBackend:
                     inputs.append(_key_input(scan=code_unit, flags=KEYEVENTF_UNICODE))
                     inputs.append(_key_input(scan=code_unit, flags=KEYEVENTF_UNICODE | KEYEVENTF_KEYUP))
             self._dispatch(inputs)
-            if inputs:
-                time.sleep(0.004)
             return
         raise ValueError(f"unknown event kind {e.kind}")

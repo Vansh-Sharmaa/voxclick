@@ -6,7 +6,7 @@ using Microsoft.UI.Xaml.Media;
 namespace VoxClick.Windows;
 
 /// <summary>
-/// Builds and animates a cute HeyNixi-inspired character face (expressive eyes
+/// Builds and animates a cute mascot character face (expressive eyes
 /// with specular catchlights, rosy blush cheeks, and reactive mouth).
 /// </summary>
 internal sealed class CuteNixiFace

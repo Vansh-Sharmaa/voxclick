@@ -1400,6 +1400,7 @@ public sealed partial class CommandBoxWindow : Window
         _state?.OnVoiceTurnStarted();
         _isRecording = true;
         _stopRecordingRequested = false;
+        MusicDuckingService.BeginDuck();
         DispatcherQueue.TryEnqueue(UpdateMicButtonUi);
         var trace = LatencyTrace.Begin("voice-stream");
 
@@ -1449,6 +1450,7 @@ public sealed partial class CommandBoxWindow : Window
             }
             finally
             {
+                try { MusicDuckingService.EndDuck(); } catch { }
                 _isRecording = false;
                 _stopRecordingRequested = false;
                 _state?.OnVoiceTurnEnded();
@@ -1519,6 +1521,7 @@ public sealed partial class CommandBoxWindow : Window
             // Non-blocking pump: signals are dispatched immediately (the
             // scheduler handles ordering/parallelism); only this pump drains
             // in-flight work before the session closes.
+            var executedVoiceCommand = false;
             var pump = System.Threading.Tasks.Task.Run(async () =>
             {
                 await foreach (var signal in queue.Reader.ReadAllAsync())
@@ -1578,6 +1581,89 @@ public sealed partial class CommandBoxWindow : Window
                                 continue;
                             }
 
+                            if (lower is "read this" or "read aloud")
+                            {
+                                NativeInput.SendKey("ctrl+c");
+                                await System.Threading.Tasks.Task.Delay(120);
+                                var tcs = new System.Threading.Tasks.TaskCompletionSource<string>();
+                                DispatcherQueue.TryEnqueue(async () =>
+                                {
+                                    try
+                                    {
+                                        var content = global::Windows.ApplicationModel.DataTransfer.Clipboard.GetContent();
+                                        var clip = content.Contains(global::Windows.ApplicationModel.DataTransfer.StandardDataFormats.Text)
+                                            ? await content.GetTextAsync()
+                                            : "";
+                                        tcs.TrySetResult(clip ?? "");
+                                    }
+                                    catch
+                                    {
+                                        tcs.TrySetResult("");
+                                    }
+                                });
+                                var clipText = await tcs.Task;
+                                if (!string.IsNullOrWhiteSpace(clipText))
+                                {
+                                    _state?.Speak(clipText);
+                                    DispatcherQueue.TryEnqueue(() => overlay?.ShowDone("Reading aloud"));
+                                }
+                                else
+                                {
+                                    DispatcherQueue.TryEnqueue(() => overlay?.ShowError("No text selected"));
+                                }
+                                continue;
+                            }
+
+                            if (lower is "add a glass" or "drank water")
+                            {
+                                var (g, goal) = NotchTaskStore.AddWaterGlass();
+                                DispatcherQueue.TryEnqueue(() => overlay?.ShowDone($"Water: {g}/{goal}"));
+                                continue;
+                            }
+
+                            var addAliasMatch = System.Text.RegularExpressions.Regex.Match(
+                                lower,
+                                @"^add\s+(.+?)\s+as\s+(.+)$");
+                            if (addAliasMatch.Success)
+                            {
+                                var site = addAliasMatch.Groups[1].Value.Trim();
+                                var alias = addAliasMatch.Groups[2].Value.Trim();
+                                if (!string.IsNullOrWhiteSpace(site) && !string.IsNullOrWhiteSpace(alias))
+                                {
+                                    var st = NotchTaskStore.Load();
+                                    st.SiteAliases[alias] = site;
+                                    NotchTaskStore.Save(st);
+                                    DispatcherQueue.TryEnqueue(() => overlay?.ShowDone($"Saved {alias}"));
+                                    continue;
+                                }
+                            }
+
+                            var openAliasMatch = System.Text.RegularExpressions.Regex.Match(
+                                lower,
+                                @"^open\s+(.+)$");
+                            if (openAliasMatch.Success)
+                            {
+                                var alias = openAliasMatch.Groups[1].Value.Trim();
+                                var st = NotchTaskStore.Load();
+                                if (st.SiteAliases.TryGetValue(alias, out var site) && !string.IsNullOrWhiteSpace(site))
+                                {
+                                    var url = site.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
+                                           || site.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
+                                        ? site
+                                        : $"https://{site}";
+                                    try
+                                    {
+                                        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true });
+                                        DispatcherQueue.TryEnqueue(() => overlay?.ShowDone($"Opened {alias}"));
+                                    }
+                                    catch (Exception ex)
+                                    {
+                                        DispatcherQueue.TryEnqueue(() => overlay?.ShowError($"Failed to open {alias}: {ex.Message}"));
+                                    }
+                                    continue;
+                                }
+                            }
+
                             if (string.Equals(coreMode, "Dictate", StringComparison.OrdinalIgnoreCase))
                             {
                                 if (!windowLock.IsSameActiveWindow())
@@ -1591,10 +1677,21 @@ public sealed partial class CommandBoxWindow : Window
                                     DispatcherQueue.TryEnqueue(() => overlay?.ShowDone("Undid last dictation"));
                                     continue;
                                 }
-                                var formatted = DictationFormatter.Format(text, dictationStyle);
+                                var notchState = NotchTaskStore.Load();
+                                var formatted = DictationFormatter.Format(
+                                    text,
+                                    notchState.DictationStyle,
+                                    notchState.PersonalDictionary,
+                                    notchState.Snippets);
                                 if (!string.IsNullOrWhiteSpace(formatted))
                                 {
                                     NativeInput.SendText(formatted + " ");
+                                    var words = formatted.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Length;
+                                    if (words > 0)
+                                    {
+                                        notchState.TotalDictatedWords += words;
+                                        NotchTaskStore.Save(notchState);
+                                    }
                                     DispatcherQueue.TryEnqueue(() => overlay?.ShowDone($"Dictated: {display}"));
                                 }
                                 continue;
@@ -1657,6 +1754,10 @@ public sealed partial class CommandBoxWindow : Window
             {
                 try
                 {
+                    if (signal.Kind != VoiceSignalKind.Speculative)
+                    {
+                        executedVoiceCommand = true;
+                    }
                     await _state.SubmitVoiceSignalAsync(signal, cts.Token);
                     if (signal.Kind != VoiceSignalKind.Speculative)
                     {
@@ -1745,7 +1846,7 @@ public sealed partial class CommandBoxWindow : Window
                 });
                 await System.Threading.Tasks.Task.Delay(1500);
             }
-            else if ((stopReason is "no-speech" or "session-ended" or "silence") && !session.HeardSpeech)
+            else if (!executedVoiceCommand && (stopReason is "no-speech" or "session-ended" or "silence") && !session.HeardSpeech)
             {
                 var hadInput = session.MicHeardSignal;
                 var device = session.DeviceName;
@@ -1777,7 +1878,19 @@ public sealed partial class CommandBoxWindow : Window
             DispatcherQueue.TryEnqueue(() =>
             {
                 _inputBox.PlaceholderText = Loc.Get("commandbox.placeholder");
-                try { overlay?.CloseSmoothly(onlyIfNotAnswer: true); } catch { }
+                if (executedVoiceCommand && stopReason != "cancel" && stopReason != "mic-lost")
+                {
+                    // Keep the notch alive while the command/brain reply completes;
+                    // ShowDone/ShowAnswer/ShowError own the linger and retract lifecycle.
+                    if (overlay != null && !overlay.IsClosed && overlay.CurrentState == HudState.Listening)
+                    {
+                        overlay.ShowThinking(Loc.Get("commandbox.working"));
+                    }
+                }
+                else
+                {
+                    try { overlay?.CloseSmoothly(onlyIfNotAnswer: true); } catch { }
+                }
             });
             return true;
         }

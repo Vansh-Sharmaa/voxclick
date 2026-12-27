@@ -2773,7 +2773,7 @@ class Session:
 
     def _lesson_observe(self, b, *, ok: bool) -> None:
         """Record a task's executed steps into the active lesson. A failed,
-        interrupted or unverifiable task discards the draft (OpenSky 0.9.8+
+        interrupted or unverifiable task discards the draft (workflow learning
         rule: dropping one step could turn the next key into another action)."""
         lesson = self.lesson
         if lesson is None or lesson.failed:
@@ -3433,7 +3433,7 @@ class Session:
                 await self.publish_tasks()
             return
         self.stopping = True
-        # Stop discards a workflow lesson's draft (OpenSky 0.9.8+ rule).
+        # Stop discards a workflow lesson's draft.
         self.lesson = None
         try:
             cancelled = []
@@ -3489,7 +3489,7 @@ class Session:
         """
         now = time.time() if now is None else now
         try:
-            claimed = self.schedules.claim_due(now)
+            claimed = await asyncio.to_thread(self.schedules.claim_due, now)
         except Exception:
             return []
         for due, missed in claimed:
@@ -3555,6 +3555,8 @@ class Session:
             # Do not fall back to an unrelated earlier planner job when this
             # route did not create one.
             job = self.jobs.get(task_id) if task_id is not None else None
+            if job is None and task_id is not None and self.current == task_id:
+                job = self.job
             if job is not None and job is not asyncio.current_task():
                 with suppress(Exception):
                     await job

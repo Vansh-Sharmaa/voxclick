@@ -10,6 +10,20 @@ from voxclick.providers import gemini
 from voxclick.providers.base import ProviderError
 
 
+@pytest.fixture(autouse=True)
+def _clean_provider_env(monkeypatch):
+    for var in (
+        "ANTHROPIC_API_KEY",
+        "OPENAI_API_KEY",
+        "GEMINI_API_KEY",
+        "GOOGLE_API_KEY",
+        "OPENROUTER_API_KEY",
+        "DEEPSEEK_API_KEY",
+        "OPENCODE_API_KEY",
+    ):
+        monkeypatch.delenv(var, raising=False)
+
+
 @pytest.fixture
 def doctor(monkeypatch, capsys):
     cfg = Config(provider="gemini:selected", decider="local", key_envs={"gemini": ["TEST_GEMINI_KEY"]})

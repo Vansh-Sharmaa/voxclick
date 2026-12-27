@@ -1,4 +1,5 @@
 using System;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Drawing;
 using System.Runtime.InteropServices;
@@ -20,7 +21,7 @@ public sealed class SystemTrayManager : IDisposable
     private readonly uint _trayIconId = 1;
     private bool _disposed = false;
     private WndProcDelegate? _wndProc;
-    private DispatcherQueueTimer? _talkTimer;
+    private PropertyChangedEventHandler? _stateChangedHandler;
     private int _talkKey;
     private int _stopKey;
     private Icon _iconIdle = null!;
@@ -379,10 +380,11 @@ public sealed class SystemTrayManager : IDisposable
 
     private void SubscribeToStateChanges()
     {
-        if (_state == null) return;
-        
-        _state.PropertyChanged += (s, e) =>
+        if (_state == null || _stateChangedHandler != null) return;
+
+        _stateChangedHandler = (s, e) =>
         {
+            if (_disposed) return;
             if (e.PropertyName is nameof(AppState.Status) or nameof(AppState.Label) or nameof(AppState.Listening) or nameof(AppState.Live) or nameof(AppState.StopNote))
             {
                 _dispatcher.TryEnqueue(UpdateTrayIcon);
@@ -399,6 +401,7 @@ public sealed class SystemTrayManager : IDisposable
                 }
             }
         };
+        _state.PropertyChanged += _stateChangedHandler;
     }
 
     private IntPtr WndProc(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam)
@@ -442,16 +445,18 @@ public sealed class SystemTrayManager : IDisposable
 
     private void ShowCommandBox()
     {
+        if (_disposed || _state == null) return;
         var app = App.Current as App;
-        app?.GetOrCreateWindow("commandBox", () => new CommandBoxWindow(_state!));
+        app?.GetOrCreateWindow("commandBox", () => new CommandBoxWindow(_state));
     }
 
     /// <summary>The extra stop key: silence speech, end listening and stop the session.</summary>
     private void StopEverything()
     {
-        _state?.StopListening();
-        _state?.StopSpeaking();
-        _state?.StopSession();
+        if (_disposed || _state == null) return;
+        _state.StopListening();
+        _state.StopSpeaking();
+        _state.StopSession();
     }
 
     /// <summary>
@@ -460,24 +465,15 @@ public sealed class SystemTrayManager : IDisposable
     /// </summary>
     private void BeginTalk()
     {
+        if (_disposed || _state == null) return;
         var app = App.Current as App;
-        var win = app?.GetOrCreateWindow("commandBox", () => new CommandBoxWindow(_state!)) as CommandBoxWindow;
+        var win = app?.GetOrCreateWindow("commandBox", () => new CommandBoxWindow(_state)) as CommandBoxWindow;
         win?.StartLocalVoice();
-    }
-
-    private void OnTalkTick(DispatcherQueueTimer sender, object args)
-    {
-        if ((GetAsyncKeyState(_talkKey) & 0x8000) != 0)
-        {
-            return;
-        }
-
-        sender.Stop();
-        _state?.StopListening();
     }
 
     private void ShowContextMenu()
     {
+        if (_disposed || _state == null || _hWnd == IntPtr.Zero) return;
         // Get cursor position
         GetCursorPos(out POINT pt);
         
@@ -528,14 +524,22 @@ public sealed class SystemTrayManager : IDisposable
 
     private async System.Threading.Tasks.Task RunSystemCheckAsync()
     {
-        if (_state == null) return;
-        var items = await SystemCheckService.RunAsync(_state);
-        var lines = new System.Text.StringBuilder();
-        foreach (var item in items)
+        if (_disposed || _state == null) return;
+        try
         {
-            lines.AppendLine($"{(item.Ok ? "OK" : "FAIL")}  {item.Name}: {item.Detail}");
+            var items = await SystemCheckService.RunAsync(_state);
+            var lines = new System.Text.StringBuilder();
+            foreach (var item in items)
+            {
+                lines.AppendLine($"{(item.Ok ? "OK" : "FAIL")}  {item.Name}: {item.Detail}");
+            }
+            _state.Overlay?.ShowAnswer($"System Check\n{lines.ToString().TrimEnd()}", spoken: false);
         }
-        _state.Overlay?.ShowAnswer($"System Check\n{lines.ToString().TrimEnd()}", spoken: false);
+        catch (Exception ex)
+        {
+            StartupLog.Write("tray:system-check", ex);
+            _state.Overlay?.ShowAnswer($"System check failed: {ex.Message}", spoken: false);
+        }
     }
 
     private async System.Threading.Tasks.Task ExportSupportBundleAsync()
@@ -587,9 +591,28 @@ public sealed class SystemTrayManager : IDisposable
         _disposed = true;
         UnsubscribeAppearanceChanges();
 
+        if (_state != null && _stateChangedHandler != null)
+        {
+            _state.PropertyChanged -= _stateChangedHandler;
+            _stateChangedHandler = null;
+        }
+
+        if (_dispatcher != null && !_dispatcher.HasThreadAccess)
+        {
+            if (!_dispatcher.TryEnqueue(CleanupNativeResources))
+            {
+                DisposeIcons();
+            }
+            return;
+        }
+
+        CleanupNativeResources();
+    }
+
+    private void CleanupNativeResources()
+    {
         if (_hWnd != IntPtr.Zero)
         {
-            _talkTimer?.Stop();
             UnregisterShortcuts();
 
             var nid = new NOTIFYICONDATA
@@ -609,6 +632,7 @@ public sealed class SystemTrayManager : IDisposable
         if (_wndProc != null)
         {
             UnregisterClass("VoxClickTrayWindow", GetModuleHandle(null));
+            _wndProc = null;
         }
     }
 

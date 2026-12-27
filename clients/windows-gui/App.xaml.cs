@@ -10,7 +10,6 @@ namespace VoxClick.Windows;
 public sealed partial class App : Application
 {
     private IServiceProvider? _services;
-    private Window? _mainWindow;
     private Dictionary<string, Window> _windows = new();
 
     public App()

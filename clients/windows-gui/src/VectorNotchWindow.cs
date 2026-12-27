@@ -6,12 +6,13 @@ using System.Drawing.Imaging;
 using System.Drawing.Text;
 using System.IO;
 using System.Runtime.InteropServices;
+using SkiaSharp;
 
 namespace VoxClick.Windows;
 
 /// <summary>
 /// Unified, true per-pixel-alpha (UpdateLayeredWindow) vector-painted Dynamic Island
-/// notch modeled on HeyNixi's clean layout:
+/// notch with clean floating/top-flush layout:
 /// - Flush/floating pure-black capsule with anti-aliased rounded corners &amp; shadow
 /// - Glowing visor capsule (soft radial bloom, cursor-gaze, blinking, outfits, heart eyes)
 /// - Open state: segmented mode switcher, live clock, icon toolbar, expressive centerpiece,
@@ -24,6 +25,10 @@ internal static class VectorNotchWindow
     private const int WmMouseLeave = 0x02A3;
     private const int WmLButtonDown = 0x0201;
     private const int WmLButtonUp = 0x0202;
+    private const int WmLButtonDblClk = 0x0203;
+    private const int CsDblClks = 0x0008;
+    private const int WmCaptureChanged = 0x0215;
+    private const int WmDropFiles = 0x0233;
     private const int WmMouseMove = 0x0200;
     private const int WmEraseBkgnd = 0x0014;
     private const int WsPopup = unchecked((int)0x80000000);
@@ -73,6 +78,7 @@ internal static class VectorNotchWindow
     private static int _page; // 0 = VoxClick Actions, 1 = Now Playing / Timer, 2 = Recent
     private static bool _voiceActive;
     private static bool _fullscreenHidden;
+    private static bool _suppressedByAnswer;
     private static HudState _hudState = HudState.Listening;
     private static string _label = "Hello!";
     private static string _body = "";
@@ -82,8 +88,21 @@ internal static class VectorNotchWindow
     private static string _trackTitle = "";
     private static string _musicArtist = "";
     private static Bitmap? _musicArt;
+    private static SKBitmap? _musicArtSk;
+    private static SKColor _musicTintColor = new(28, 42, 64);
     private static string _musicKey = "";
+    private static IReadOnlyList<LyricLine> _musicLyrics = Array.Empty<LyricLine>();
+    private static string? _musicRawLrc;
+    private static double _musicPosSec;
+    private static double _musicDurSec;
+    private static DateTimeOffset? _musicTimelineAt;
     private static long _musicPeekUntilTick;
+    private static long _artFlipUntilTick;
+    private static bool _lyricsViewExpanded = true;
+    private static bool _lyricsStripPinned;
+    private static double _lyricsScrollY;
+    private static double _lyricsScrollVel;
+    private static SKSurface? _skSurface;
     private static double _level;
     private static double _smoothedLevel;
     private static readonly double[] _bars = new double[11];
@@ -92,6 +111,8 @@ internal static class VectorNotchWindow
     private static long _nextBlinkTick;
     private static double _gazeX;
     private static double _gazeY;
+    private static POINT _lastCursorPos;
+    private static long _lastCursorMoveTick;
     private static long _helloUntilTick;
     private static long _lingerUntilTick;
     private static int _lingerTotalMs;
@@ -99,14 +120,31 @@ internal static class VectorNotchWindow
     private static int _hoverIndex = -1;
     private static int _pressedIndex = -1;
     private static long _heartUntilTick;
+    private static long _dizzyUntilTick;
+    private static readonly Queue<long> _boopTicks = new();
+    private static long _popupUntilTick;
+    private static string _popupKind = "";
+    private static string _popupTitle = "";
+    private static double? _popupLevel01;
+    private static bool _osAnimationsEnabled = true;
+    private static long _lastAnimCheckTick;
     private static double _horizontalOffsetDip;
+    private static string _notchShape = "Notch";
+    private static string _notchMaterial = "Solid";
+    private static bool _detached;
+    private static double _detachedXFrac = 0.5;
+    private static double _detachedYFrac = 0.08;
 
-    // Pointer drag state (horizontal move along the top edge, persisted)
+    // Pointer drag state (2D move: horizontal along top edge, or detached anywhere in work area)
     private static bool _dragging;
     private static bool _dragMoved;
     private static bool _mouseTracked;
     private static int _dragStartScreenX;
+    private static int _dragStartScreenY;
     private static double _dragStartOffsetDip;
+    private static bool _dragStartDetached;
+    private static double _dragStartXFrac;
+    private static double _dragStartYFrac;
 
     // Reusable DIBSection buffer (zero per-frame GDI/bitmap allocation)
     private static IntPtr _memDc;
@@ -127,6 +165,9 @@ internal static class VectorNotchWindow
     private static readonly List<(long DueMs, string Title)> _reminders = new();
     private static readonly List<string> _history = new();
     private static string _dictationStyle = "Clean";
+    private static bool _teleprompterActive;
+    private static string[] _teleprompterWords = Array.Empty<string>();
+    private static int _teleprompterIndex;
 
     // Cached GDI+ text resources (keyed by scale so DPR stays crisp without per-frame fonts)
     private static readonly Dictionary<(float Pt, FontStyle Style, bool Mono, int Scale), Font> FontCache = new();
@@ -152,6 +193,11 @@ internal static class VectorNotchWindow
         _dictationStyle = string.IsNullOrWhiteSpace(data.DictationStyle) ? "Clean" : data.DictationStyle;
         _outfit = string.IsNullOrWhiteSpace(data.Outfit) ? "None" : data.Outfit;
         _horizontalOffsetDip = data.HorizontalOffsetDip;
+        _notchShape = string.Equals(data.NotchShape, "Island", StringComparison.OrdinalIgnoreCase) ? "Island" : "Notch";
+        _notchMaterial = string.Equals(data.NotchMaterial, "Glass", StringComparison.OrdinalIgnoreCase) ? "Glass" : "Solid";
+        _detached = data.Detached;
+        _detachedXFrac = Math.Clamp(data.DetachedXFrac, 0.0, 1.0);
+        _detachedYFrac = Math.Clamp(data.DetachedYFrac, 0.0, 1.0);
         _userOpacity = Math.Clamp(data.OpacityPercent / 100.0, 0.3, 1.0);
 
         _voiceActive = false;
@@ -180,7 +226,15 @@ internal static class VectorNotchWindow
         RenderFrame();
     }
 
-    public static void SetMusicState(bool playing, string title, string? artist = null, byte[]? artwork = null)
+    public static void SetMusicState(
+        bool playing,
+        string title,
+        string? artist = null,
+        byte[]? artwork = null,
+        string? syncedLyrics = null,
+        double positionSeconds = 0,
+        double durationSeconds = 0,
+        DateTimeOffset? timelineUpdatedAt = null)
     {
         var cleanTitle = (title ?? "").Trim();
         var cleanArtist = (artist ?? "").Trim();
@@ -191,11 +245,36 @@ internal static class VectorNotchWindow
             _musicKey = key;
             _musicArt?.Dispose();
             _musicArt = artwork is { Length: > 0 } ? DecodeArtwork(artwork) : null;
+            _musicArtSk?.Dispose();
+            _musicArtSk = artwork is { Length: > 0 } ? DecodeSkArtwork(artwork) : null;
+            _musicTintColor = SkiaLyricsRenderer.ExtractDominantTint(artwork);
+            _lyricsScrollY = 0;
+            _lyricsScrollVel = 0;
         }
         else if (_musicArt == null && artwork is { Length: > 0 })
         {
             _musicArt = DecodeArtwork(artwork);
+            _musicArtSk?.Dispose();
+            _musicArtSk = DecodeSkArtwork(artwork);
+            _musicTintColor = SkiaLyricsRenderer.ExtractDominantTint(artwork);
         }
+
+        if (!string.Equals(syncedLyrics, _musicRawLrc, StringComparison.Ordinal))
+        {
+            _musicRawLrc = syncedLyrics;
+            _musicLyrics = string.IsNullOrWhiteSpace(syncedLyrics)
+                ? Array.Empty<LyricLine>()
+                : LyricsService.ParseLrc(syncedLyrics);
+            _lyricsScrollY = 0;
+            _lyricsScrollVel = 0;
+            if (_open && _page == 1 && !_teleprompterActive)
+            {
+                _tgtH = ComputeOpenHeightForPage(1);
+            }
+        }
+        _musicPosSec = positionSeconds;
+        _musicDurSec = durationSeconds;
+        _musicTimelineAt = timelineUpdatedAt;
 
         var isNewTrack = playing && cleanTitle.Length > 0 &&
                          !string.Equals(cleanTitle, _trackTitle, StringComparison.OrdinalIgnoreCase);
@@ -227,6 +306,25 @@ internal static class VectorNotchWindow
         _forceRender = true;
     }
 
+    public static void SetLook(string shape, string material)
+    {
+        _notchShape = string.Equals(shape, "Island", StringComparison.OrdinalIgnoreCase) ? "Island" : "Notch";
+        _notchMaterial = string.Equals(material, "Glass", StringComparison.OrdinalIgnoreCase) ? "Glass" : "Solid";
+        _forceRender = true;
+    }
+
+    public static void SnapHome()
+    {
+        _detached = false;
+        _horizontalOffsetDip = 0;
+        var d = NotchTaskStore.Load();
+        d.Detached = false;
+        d.HorizontalOffsetDip = 0;
+        NotchTaskStore.Save(d);
+        if (!_voiceActive && !_open) UpdateRestingTarget();
+        else _forceRender = true;
+    }
+
     public static void TriggerHeartEyes()
     {
         _heartUntilTick = Environment.TickCount64 + 2400;
@@ -234,12 +332,85 @@ internal static class VectorNotchWindow
         _forceRender = true;
     }
 
+    private static void OnMascotBoop()
+    {
+        var now = Environment.TickCount64;
+        _boopTicks.Enqueue(now);
+        while (_boopTicks.Count > 0 && now - _boopTicks.Peek() > 3000)
+        {
+            _boopTicks.Dequeue();
+        }
+        if (_boopTicks.Count >= 5)
+        {
+            _boopTicks.Clear();
+            _heartUntilTick = 0;
+            _dizzyUntilTick = now + 3200;
+            _rippleProgress = 0.0;
+            _forceRender = true;
+        }
+        else
+        {
+            TriggerHeartEyes();
+        }
+    }
+
+    public static void ShowSystemPopup(string kind, string title, double? level01 = null, int durationMs = 1400)
+    {
+        var isHint = string.Equals(kind, "hint", StringComparison.OrdinalIgnoreCase);
+        if (_voiceActive || (_open && !isHint)) return;
+        EnsureWindow();
+        if (_hwnd == IntPtr.Zero) return;
+
+        _popupKind = (kind ?? "").Trim();
+        _popupTitle = (title ?? "").Trim();
+        _popupLevel01 = level01.HasValue ? Math.Clamp(level01.Value, 0.0, 1.0) : null;
+        _popupUntilTick = Environment.TickCount64 + Math.Max(400, durationMs);
+        _helloUntilTick = 0;
+
+        if (!_open)
+        {
+            _tgtW = _popupLevel01.HasValue ? 256 : (isHint ? 284 : 228);
+            _tgtH = 40;
+            if (!_fullscreenHidden && !_suppressedByAnswer)
+            {
+                ShowWindow(_hwnd, SwShowNoActivate);
+            }
+        }
+        _forceRender = true;
+    }
+
+    public static void TryShowOneTimeHint(string hintKey, string message)
+    {
+        if (string.IsNullOrWhiteSpace(hintKey) || string.IsNullOrWhiteSpace(message)) return;
+        var data = NotchTaskStore.Load();
+        data.HintsShown ??= new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (!data.HintsShown.Add(hintKey)) return;
+        NotchTaskStore.Save(data);
+        ShowSystemPopup("hint", message, null, 2800);
+    }
+
     public static void SetFullscreenHidden(bool hidden)
     {
         _fullscreenHidden = hidden;
         if (_hwnd == IntPtr.Zero) return;
-        if (hidden && !_voiceActive && !_open && !_openedByHover) ShowWindow(_hwnd, SwHide);
+        if ((hidden || _suppressedByAnswer) && !_voiceActive && !_open && !_openedByHover) ShowWindow(_hwnd, SwHide);
         else if (_visible) ShowWindow(_hwnd, SwShowNoActivate);
+    }
+
+    public static void SetSuppressedByAnswer(bool suppressed)
+    {
+        _suppressedByAnswer = suppressed;
+        if (_hwnd == IntPtr.Zero) return;
+        if (suppressed && !_voiceActive)
+        {
+            _open = false;
+            _openedByHover = false;
+            ShowWindow(_hwnd, SwHide);
+        }
+        else if (_visible && !_fullscreenHidden)
+        {
+            ShowWindow(_hwnd, SwShowNoActivate);
+        }
     }
 
     public static void ShowVoiceState(HudState state, string? label, string? body, string? modeLabel = null)
@@ -249,6 +420,7 @@ internal static class VectorNotchWindow
 
         _open = false;
         _openedByHover = false;
+        _suppressedByAnswer = false;
         _voiceActive = true;
         _hudState = state;
         _label = string.IsNullOrWhiteSpace(label) ? HudPresentation.Spec(state).Label : label.Trim();
@@ -270,12 +442,24 @@ internal static class VectorNotchWindow
         }
         else
         {
-            _tgtW = 540;
-            var lines = Math.Clamp(EstimateLines(_body), 1, 6);
-            _tgtH = 62 + lines * 21;
+            _tgtW = state == HudState.Answer ? 560 : 540;
+            var maxLines = state == HudState.Answer ? 10 : 6;
+            var lines = Math.Clamp(EstimateLines(_body), 1, maxLines);
+            _tgtH = Math.Clamp(64 + lines * 21, 96, 290);
         }
 
-        if (state == HudState.Done) { _lingerTotalMs = 1600; _lingerUntilTick = Environment.TickCount64 + _lingerTotalMs; }
+        var combined = string.IsNullOrEmpty(_body) ? _label : $"{_label} {_body}";
+        var wordCount = combined.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Length;
+        if (state == HudState.Done)
+        {
+            _lingerTotalMs = Math.Clamp(1300 + wordCount * 260, 1500, 5000);
+            _lingerUntilTick = Environment.TickCount64 + _lingerTotalMs;
+        }
+        else if (state == HudState.Answer)
+        {
+            _lingerTotalMs = Math.Clamp(8000 + wordCount * 320, 14000, 45000);
+            _lingerUntilTick = Environment.TickCount64 + _lingerTotalMs;
+        }
         else if (state == HudState.Error) { _lingerTotalMs = 6000; _lingerUntilTick = Environment.TickCount64 + _lingerTotalMs; }
 
         ShowWindow(_hwnd, SwShowNoActivate);
@@ -287,9 +471,14 @@ internal static class VectorNotchWindow
     public static void EndVoiceToResting()
     {
         _voiceActive = false;
+        _suppressedByAnswer = false;
         _body = "";
         _lingerUntilTick = 0;
         if (!_open) UpdateRestingTarget();
+        if (_hwnd != IntPtr.Zero && _visible && !_fullscreenHidden)
+        {
+            ShowWindow(_hwnd, SwShowNoActivate);
+        }
         _forceRender = true;
     }
 
@@ -302,7 +491,7 @@ internal static class VectorNotchWindow
         if (_open)
         {
             _tgtW = 680;
-            _tgtH = 212;
+            _tgtH = ComputeOpenHeightForPage(_page);
             _contentFade = 0.15;
             _rippleProgress = 0.0;
             _helloUntilTick = 0;
@@ -332,7 +521,7 @@ internal static class VectorNotchWindow
         var inPill = curX >= centerX - pillHalfW && curX <= centerX + pillHalfW
                      && curY >= monY && curY <= monY + pillH;
 
-        // Top-edge peek strip (like HeyNixi) so sliding the cursor to the top-center bezel pops the notch open
+        // Top-edge peek strip so sliding the cursor to the top-center bezel pops the notch open
         var edgeHalfW = (int)Math.Ceiling(160 * scale);
         var edgeH = (int)Math.Ceiling(10 * scale);
         var inTopEdge = curX >= centerX - edgeHalfW && curX <= centerX + edgeHalfW
@@ -381,6 +570,51 @@ internal static class VectorNotchWindow
         _forceRender = true;
     }
 
+    public static void StartTeleprompter(string script)
+    {
+        var words = (script ?? string.Empty).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        if (words.Length == 0) return;
+        EnsureWindow();
+        if (_hwnd == IntPtr.Zero) return;
+        _teleprompterActive = true;
+        _teleprompterWords = words;
+        _teleprompterIndex = 0;
+        _voiceActive = false;
+        _open = true;
+        _openedByHover = false;
+        _tgtW = 640;
+        _tgtH = 104;
+        _forceRender = true;
+        ShowWindow(_hwnd, SwShowNoActivate);
+    }
+
+    public static void AdvanceTeleprompter(string? spokenText)
+    {
+        if (!_teleprompterActive || _teleprompterWords.Length == 0) return;
+        var spoken = (spokenText ?? string.Empty).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        if (spoken.Length == 0) return;
+        var last = spoken[^1].Trim('.', ',', '!', '?', ';', ':');
+        for (var i = _teleprompterIndex; i < Math.Min(_teleprompterWords.Length, _teleprompterIndex + 6); i++)
+        {
+            var candidate = _teleprompterWords[i].Trim('.', ',', '!', '?', ';', ':');
+            if (string.Equals(candidate, last, StringComparison.OrdinalIgnoreCase))
+            {
+                _teleprompterIndex = i + 1;
+                _forceRender = true;
+                break;
+            }
+        }
+    }
+
+    public static void StopTeleprompter()
+    {
+        _teleprompterActive = false;
+        _teleprompterWords = Array.Empty<string>();
+        _teleprompterIndex = 0;
+        _open = false;
+        UpdateRestingTarget();
+    }
+
     public static void AddReminder(DateTimeOffset dueAt, string title)
     {
         var deltaMs = Math.Max(1000L, (long)(dueAt - DateTimeOffset.Now).TotalMilliseconds);
@@ -413,6 +647,16 @@ internal static class VectorNotchWindow
         return $"{totalSec / 60}:{totalSec % 60:D2}";
     }
 
+    internal static string FormatRelativeTime(DateTimeOffset then, DateTimeOffset now)
+    {
+        var delta = now - then;
+        if (delta.TotalSeconds < 60) return "just now";
+        if (delta.TotalMinutes < 60) return $"{(int)delta.TotalMinutes}m ago";
+        if (delta.TotalHours < 24) return $"{(int)delta.TotalHours}h ago";
+        if (delta.TotalDays < 2) return "yesterday";
+        return $"{(int)delta.TotalDays}d ago";
+    }
+
     private static int EstimateLines(string text, int charsPerLine = 60)
     {
         var total = 0;
@@ -423,9 +667,28 @@ internal static class VectorNotchWindow
         return Math.Max(1, total);
     }
 
+    private static double ComputeOpenHeightForPage(int page)
+    {
+        return page switch
+        {
+            1 => (HasTrack && _musicLyrics.Count > 0 && _lyricsViewExpanded) ? 268 : 176,
+            2 => _history.Count >= 3 ? 186 : 172,
+            3 => NotchTaskStore.Load().Tasks.FindAll(t => !t.Done).Count >= 3 ? 186 : 172,
+            _ => 172,
+        };
+    }
+
     private static void SetPage(int page)
     {
-        _page = Math.Clamp(page, 0, 2);
+        _page = Math.Clamp(page, 0, 5);
+        if (_open && !_teleprompterActive)
+        {
+            _tgtH = ComputeOpenHeightForPage(_page);
+        }
+        if (_page == 4)
+        {
+            TryShowOneTimeHint("shelf_drop", "Tip: Drag & drop any file onto the notch");
+        }
         _forceRender = true;
     }
 
@@ -435,9 +698,18 @@ internal static class VectorNotchWindow
         if (HasMusic)
         {
             var peek = _musicPeekUntilTick > now;
+            var hasLyrics = _musicLyrics.Count > 0;
             _label = _trackTitle;
-            _tgtW = peek ? 344 : 248;
-            _tgtH = peek ? 50 : 38;
+            if (_lyricsStripPinned && hasLyrics)
+            {
+                _tgtW = 420;
+                _tgtH = 46;
+            }
+            else
+            {
+                _tgtW = peek ? 364 : (hasLyrics ? 348 : 248);
+                _tgtH = peek ? 52 : (hasLyrics ? 42 : 38);
+            }
         }
         else if (_timerEndTick > now)
         {
@@ -461,6 +733,7 @@ internal static class VectorNotchWindow
         var wc = new WNDCLASSEX
         {
             cbSize = Marshal.SizeOf<WNDCLASSEX>(),
+            style = CsDblClks,
             lpfnWndProc = Marshal.GetFunctionPointerForDelegate(_wndProc),
             hInstance = GetModuleHandle(null),
             lpszClassName = "VoxClickVectorNotchClass",
@@ -478,10 +751,66 @@ internal static class VectorNotchWindow
         if (_hwnd != IntPtr.Zero)
         {
             try { SetWindowDisplayAffinity(_hwnd, WdaExcludeFromCapture); } catch { }
+            try { DragAcceptFiles(_hwnd, true); } catch { }
+        }
+    }
+
+    public static void Shutdown()
+    {
+        _visible = false;
+        _dibGraphics?.Dispose();
+        _dibGraphics = null;
+        _dibGdiPlus?.Dispose();
+        _dibGdiPlus = null;
+        if (_memDc != IntPtr.Zero && _dibOldBmp != IntPtr.Zero)
+        {
+            SelectObject(_memDc, _dibOldBmp);
+        }
+        _dibOldBmp = IntPtr.Zero;
+        if (_dibBmp != IntPtr.Zero)
+        {
+            DeleteObject(_dibBmp);
+            _dibBmp = IntPtr.Zero;
+        }
+        if (_memDc != IntPtr.Zero)
+        {
+            DeleteDC(_memDc);
+            _memDc = IntPtr.Zero;
+        }
+        _dibBits = IntPtr.Zero;
+        _dibW = 0;
+        _dibH = 0;
+        _musicArt?.Dispose();
+        _musicArt = null;
+        _musicArtSk?.Dispose();
+        _musicArtSk = null;
+        _skSurface?.Dispose();
+        _skSurface = null;
+        _mascotBitmap?.Dispose();
+        _mascotBitmap = null;
+        foreach (var font in FontCache.Values) font.Dispose();
+        FontCache.Clear();
+        SfLeftCenter.Dispose();
+        SfCenterCenter.Dispose();
+        SfFarCenter.Dispose();
+        SfLeftTopWrap.Dispose();
+        if (_hwnd != IntPtr.Zero)
+        {
+            DestroyWindow(_hwnd);
+            _hwnd = IntPtr.Zero;
         }
     }
 
     public static void TickFromVSync()
+    {
+        try
+        {
+            TickFromVSyncCore();
+        }
+        catch { }
+    }
+
+    private static void TickFromVSyncCore()
     {
         if (_hwnd == IntPtr.Zero || !_visible) return;
         var now = Environment.TickCount64;
@@ -511,6 +840,14 @@ internal static class VectorNotchWindow
             _blinkVal = 0.0;
         }
 
+        if (_popupUntilTick > 0 && now >= _popupUntilTick)
+        {
+            _popupUntilTick = 0;
+            _popupKind = "";
+            _popupTitle = "";
+            _popupLevel01 = null;
+            if (!_voiceActive && !_open) UpdateRestingTarget();
+        }
         if (!_voiceActive && !_open && _helloUntilTick > 0 && now >= _helloUntilTick)
         {
             _helloUntilTick = 0;
@@ -556,24 +893,61 @@ internal static class VectorNotchWindow
             }
         }
 
-        // 2nd-order lightly-damped spring physics for the Dynamic Island morph
-        const double stiffness = 290.0;
-        const double damping = 26.5;
-        var accW = (_tgtW - _curW) * stiffness - _velW * damping;
-        var accH = (_tgtH - _curH) * stiffness - _velH * damping;
-        _velW += accW * dt;
-        _velH += accH * dt;
-        _curW = Math.Max(64.0, _curW + _velW * dt);
-        _curH = Math.Max(22.0, _curH + _velH * dt);
-        if (Math.Abs(_tgtW - _curW) < 0.15 && Math.Abs(_velW) < 0.5) { _curW = _tgtW; _velW = 0; }
-        if (Math.Abs(_tgtH - _curH) < 0.15 && Math.Abs(_velH) < 0.5) { _curH = _tgtH; _velH = 0; }
+        var animEnabled = AreOsAnimationsEnabled(now);
+        if (!animEnabled)
+        {
+            _curW = _tgtW;
+            _curH = _tgtH;
+            _velW = 0;
+            _velH = 0;
+            _rippleProgress = 1.0;
+            _contentFade = 1.0;
+            _segThumb = ModeIndex(_coreMode);
+            _pageFrac = _page;
+            _blinkVal = 0.0;
+            _smoothedLevel = _level;
+        }
+        else
+        {
+            // 2nd-order lightly-damped spring physics for the Dynamic Island morph
+            const double stiffness = 290.0;
+            const double damping = 26.5;
+            var accW = (_tgtW - _curW) * stiffness - _velW * damping;
+            var accH = (_tgtH - _curH) * stiffness - _velH * damping;
+            _velW += accW * dt;
+            _velH += accH * dt;
+            _curW = Math.Max(64.0, _curW + _velW * dt);
+            _curH = Math.Max(22.0, _curH + _velH * dt);
+            if (Math.Abs(_tgtW - _curW) < 0.15 && Math.Abs(_velW) < 0.5) { _curW = _tgtW; _velW = 0; }
+            if (Math.Abs(_tgtH - _curH) < 0.15 && Math.Abs(_velH) < 0.5) { _curH = _tgtH; _velH = 0; }
 
-        if (_rippleProgress < 1.0) _rippleProgress = Math.Min(1.0, _rippleProgress + dt * 2.4);
-        _contentFade = Math.Min(1.0, _contentFade + dt * 6.5);
+            if (_rippleProgress < 1.0) _rippleProgress = Math.Min(1.0, _rippleProgress + dt * 2.4);
+            _contentFade = Math.Min(1.0, _contentFade + dt * 6.5);
 
-        var segTarget = ModeIndex(_coreMode);
-        _segThumb += (segTarget - _segThumb) * (1.0 - Math.Exp(-16.0 * dt));
-        _pageFrac += (_page - _pageFrac) * (1.0 - Math.Exp(-16.0 * dt));
+            var segTarget = ModeIndex(_coreMode);
+            _segThumb += (segTarget - _segThumb) * (1.0 - Math.Exp(-16.0 * dt));
+            _pageFrac += (_page - _pageFrac) * (1.0 - Math.Exp(-16.0 * dt));
+
+            // Critically-damped spring for live lyrics line scrolling
+            if (HasTrack && _musicLyrics.Count > 0)
+            {
+                var posNow = LyricsService.EstimatePosition(
+                    new NowPlayingInfo(_trackTitle, _musicArtist, _musicPlaying, null, null, "", _musicPosSec, _musicDurSec, _musicTimelineAt),
+                    DateTimeOffset.UtcNow);
+                var targetLine = Math.Max(0, LyricsService.ActiveLineIndex(_musicLyrics, posNow));
+                var lStiff = 150.0;
+                var lDamp = 24.5;
+                var lAcc = (targetLine - _lyricsScrollY) * lStiff - _lyricsScrollVel * lDamp;
+                _lyricsScrollVel += lAcc * dt;
+                _lyricsScrollY += _lyricsScrollVel * dt;
+                if (Math.Abs(targetLine - _lyricsScrollY) < 0.002 && Math.Abs(_lyricsScrollVel) < 0.01)
+                {
+                    _lyricsScrollY = targetLine;
+                    _lyricsScrollVel = 0;
+                }
+            }
+        }
+        var segTargetCheck = ModeIndex(_coreMode);
 
         var drive = Math.Clamp(_smoothedLevel, 0, 1);
         var mid = (_bars.Length - 1) / 2.0;
@@ -587,31 +961,73 @@ internal static class VectorNotchWindow
 
         if (GetCursorPos(out var cur))
         {
-            var mon = MonitorFromWindow(GetForegroundWindow(), 2);
+            if (_lastCursorMoveTick == 0 || cur.x != _lastCursorPos.x || cur.y != _lastCursorPos.y)
+            {
+                _lastCursorPos = cur;
+                _lastCursorMoveTick = now;
+            }
+            var idleCursorMs = now - _lastCursorMoveTick;
+
+            var mon = MonitorFromWindow(GetForegroundWindow(), MonitorDefaultToNearest);
+            _scale = GetMonitorScale(mon);
             var mi = new MONITORINFO { cbSize = Marshal.SizeOf<MONITORINFO>() };
             int mx = 0, my = 0, mw = GetSystemMetrics(0);
+            int wx = 0, wy = 0, ww = mw, wh = Math.Max(480, GetSystemMetrics(1));
             if (mon != IntPtr.Zero && GetMonitorInfo(mon, ref mi))
             {
                 mx = mi.rcMonitor.Left;
                 my = mi.rcMonitor.Top;
                 mw = Math.Max(640, mi.rcMonitor.Right - mi.rcMonitor.Left);
+                wx = mi.rcWork.Left;
+                wy = mi.rcWork.Top;
+                ww = Math.Max(640, mi.rcWork.Right - mi.rcWork.Left);
+                wh = Math.Max(480, mi.rcWork.Bottom - mi.rcWork.Top);
             }
 
             // Smoothly track cursor with the visor eyes (resting, hover, open, notifications)
             var scaleF = (float)_scale;
             var pillW = (float)(_curW * _scale);
             var pillH = (float)(_curH * _scale);
-            var rectX = mx + (mw - pillW) / 2f + (float)(_horizontalOffsetDip * _scale);
-            var face = GetAvatarCenter(new RectangleF(rectX, my, pillW, pillH), scaleF);
+            float rectX, rectY;
+            if (_detached)
+            {
+                rectX = wx + (float)(Math.Clamp(_detachedXFrac, 0.0, 1.0) * Math.Max(0f, ww - pillW));
+                rectY = wy + (float)(Math.Clamp(_detachedYFrac, 0.0, 1.0) * Math.Max(0f, wh - pillH));
+            }
+            else
+            {
+                rectX = mx + (mw - pillW) / 2f + (float)(_horizontalOffsetDip * _scale);
+                rectY = _notchShape == "Island" ? my + 8f * scaleF : my;
+            }
+            var face = GetAvatarCenter(new RectangleF(rectX, rectY, pillW, pillH), scaleF);
             var (tgtGx, tgtGy) = ComputeCursorGaze(cur.x, cur.y, (int)Math.Round(face.X), (int)Math.Round(face.Y), _scale);
+            if (!_voiceActive && idleCursorMs > 15000)
+            {
+                tgtGx = Math.Sin(_phase * 0.22) * 0.55;
+                tgtGy = Math.Cos(_phase * 0.35) * 0.35;
+            }
+            if (!_voiceActive && idleCursorMs > 45000)
+            {
+                _blinkVal = 0.72;
+            }
             var gazeLerp = 1.0 - Math.Exp(-18.0 * dt);
             _gazeX += (tgtGx - _gazeX) * gazeLerp;
             _gazeY += (tgtGy - _gazeY) * gazeLerp;
 
-            if (!_voiceActive && !_fullscreenHidden)
+            if (!_voiceActive && !_fullscreenHidden && !_suppressedByAnswer)
             {
                 var pointerDown = (GetAsyncKeyState(0x01) & 0x8000) != 0;
-                var insideNotch = IsPointInHoverZone(cur.x, cur.y, mx, my, mw, _curW, _curH, _scale, _open, _horizontalOffsetDip * _scale);
+                bool insideNotch;
+                if (_detached)
+                {
+                    var margin = (_open ? 36f : 12f) * scaleF;
+                    insideNotch = cur.x >= rectX - margin && cur.x <= rectX + pillW + margin
+                                  && cur.y >= rectY - margin && cur.y <= rectY + pillH + margin;
+                }
+                else
+                {
+                    insideNotch = IsPointInHoverZone(cur.x, cur.y, mx, my, mw, _curW, _curH, _scale, _open, _horizontalOffsetDip * _scale);
+                }
 
                 if (!_open)
                 {
@@ -662,11 +1078,14 @@ internal static class VectorNotchWindow
                           || _musicPlaying
                           || _open
                           || _heartUntilTick > now
-                          || Math.Abs(_segThumb - segTarget) > 0.004
+                          || _dizzyUntilTick > now
+                          || _artFlipUntilTick > now
+                          || _popupUntilTick > now
+                          || Math.Abs(_segThumb - segTargetCheck) > 0.004
                           || Math.Abs(_pageFrac - _page) > 0.004
                           || gazeDelta > 0.003;
 
-        if (_fullscreenHidden && !_voiceActive && !_open && !_openedByHover && Math.Abs(_curW - _tgtW) < 2.0)
+        if ((_fullscreenHidden || _suppressedByAnswer) && !_voiceActive && !_open && !_openedByHover && Math.Abs(_curW - _tgtW) < 2.0)
         {
             ShowWindow(_hwnd, SwHide);
         }
@@ -722,6 +1141,65 @@ internal static class VectorNotchWindow
             }
             return DefWindowProc(hWnd, msg, wParam, lParam);
         }
+        if (msg == WmDropFiles)
+        {
+            var hDrop = wParam;
+            try
+            {
+                var count = DragQueryFile(hDrop, 0xFFFFFFFF, null, 0);
+                for (uint i = 0; i < count; i++)
+                {
+                    var len = DragQueryFile(hDrop, i, null, 0);
+                    if (len > 0)
+                    {
+                        var sb = new System.Text.StringBuilder((int)len + 2);
+                        if (DragQueryFile(hDrop, i, sb, (uint)sb.Capacity) > 0)
+                        {
+                            ShelfStore.AddPath(sb.ToString());
+                        }
+                    }
+                }
+                if (count > 0 && !_voiceActive)
+                {
+                    _helloUntilTick = 0;
+                    SetPage(4);
+                    if (!_open) ToggleOpen();
+                    _forceRender = true;
+                }
+            }
+            finally
+            {
+                DragFinish(hDrop);
+            }
+            return IntPtr.Zero;
+        }
+        if (msg == WmCaptureChanged)
+        {
+            _dragging = false;
+            _dragMoved = false;
+            _pressedIndex = -1;
+            return IntPtr.Zero;
+        }
+        if (msg == WmLButtonDblClk)
+        {
+            if (!_voiceActive)
+            {
+                ReleaseCapture();
+                _dragging = false;
+                _dragMoved = false;
+                _pressedIndex = -1;
+                if (_detached)
+                {
+                    SnapHome();
+                }
+                else
+                {
+                    _openedByHover = false;
+                    ToggleOpen();
+                }
+            }
+            return IntPtr.Zero;
+        }
         if (msg == WmLButtonDown)
         {
             if (!_voiceActive)
@@ -729,10 +1207,17 @@ internal static class VectorNotchWindow
                 var pt = PointFromLParam(lParam);
                 UpdateHover(pt);
                 _pressedIndex = HitTest(pt);
-                _dragging = true;
+                _dragging = _pressedIndex < 0;
                 _dragMoved = false;
-                if (GetCursorPos(out var cp)) _dragStartScreenX = cp.x;
+                if (GetCursorPos(out var cp))
+                {
+                    _dragStartScreenX = cp.x;
+                    _dragStartScreenY = cp.y;
+                }
                 _dragStartOffsetDip = _horizontalOffsetDip;
+                _dragStartDetached = _detached;
+                _dragStartXFrac = _detachedXFrac;
+                _dragStartYFrac = _detachedYFrac;
                 _hoverEnterSinceTick = 0;
                 SetCapture(hWnd);
                 _forceRender = true;
@@ -817,18 +1302,55 @@ internal static class VectorNotchWindow
     {
         if (!GetCursorPos(out var cp)) return;
         var dx = cp.x - _dragStartScreenX;
+        var dy = cp.y - _dragStartScreenY;
         if (!_dragMoved)
         {
-            if (Math.Abs(dx) < 6 * _scale) return;
+            if (Math.Abs(dx) < 6 * _scale && Math.Abs(dy) < 6 * _scale) return;
             _dragMoved = true;
         }
-        var mon = MonitorFromPoint(new POINT { x = cp.x, y = cp.y }, MonitorDefaultToNearest);
+        var mon = MonitorFromPoint(cp, MonitorDefaultToNearest);
+        if (mon == IntPtr.Zero) mon = MonitorFromWindow(GetForegroundWindow(), MonitorDefaultToNearest);
         var mi = new MONITORINFO { cbSize = Marshal.SizeOf<MONITORINFO>() };
-        var monW = Math.Max(640, GetSystemMetrics(0));
+        int monX = 0, monY = 0, monW = Math.Max(640, GetSystemMetrics(0));
+        int workX = 0, workY = 0, workW = monW, workH = Math.Max(480, GetSystemMetrics(1));
         if (mon != IntPtr.Zero && GetMonitorInfo(mon, ref mi))
         {
+            monX = mi.rcMonitor.Left;
+            monY = mi.rcMonitor.Top;
             monW = Math.Max(640, mi.rcMonitor.Right - mi.rcMonitor.Left);
+            workX = mi.rcWork.Left;
+            workY = mi.rcWork.Top;
+            workW = Math.Max(640, mi.rcWork.Right - mi.rcWork.Left);
+            workH = Math.Max(480, mi.rcWork.Bottom - mi.rcWork.Top);
         }
+
+        var pillW = _curW * _scale;
+        var pillH = _curH * _scale;
+        var availW = Math.Max(1.0, workW - pillW);
+        var availH = Math.Max(1.0, workH - pillH);
+
+        if (!_dragStartDetached && !_detached && dy > 36 * _scale)
+        {
+            _detached = true;
+            var startPillX = monX + (monW - pillW) / 2.0 + _dragStartOffsetDip * _scale;
+            var startPillY = monY + (_notchShape == "Island" ? 8.0 * _scale : 0.0);
+            _dragStartXFrac = Math.Clamp((startPillX - workX) / availW, 0.0, 1.0);
+            _dragStartYFrac = Math.Clamp((startPillY - workY) / availH, 0.0, 1.0);
+        }
+
+        if (_detached)
+        {
+            var nextXFrac = Math.Clamp(_dragStartXFrac + dx / availW, 0.0, 1.0);
+            var nextYFrac = Math.Clamp(_dragStartYFrac + dy / availH, 0.0, 1.0);
+            if (Math.Abs(nextXFrac - _detachedXFrac) > 0.0005 || Math.Abs(nextYFrac - _detachedYFrac) > 0.0005)
+            {
+                _detachedXFrac = nextXFrac;
+                _detachedYFrac = nextYFrac;
+                _forceRender = true;
+            }
+            return;
+        }
+
         var maxOffsetDip = Math.Max(0, (monW / Math.Max(0.1, _scale) - _curW) / 2.0 - 16.0);
         var next = Math.Clamp(_dragStartOffsetDip + dx / Math.Max(0.1, _scale), -maxOffsetDip, maxOffsetDip);
         if (Math.Abs(next - _horizontalOffsetDip) > 0.01)
@@ -842,14 +1364,32 @@ internal static class VectorNotchWindow
     {
         var d = NotchTaskStore.Load();
         d.HorizontalOffsetDip = (int)Math.Round(_horizontalOffsetDip);
+        d.Detached = _detached;
+        d.DetachedXFrac = _detachedXFrac;
+        d.DetachedYFrac = _detachedYFrac;
         NotchTaskStore.Save(d);
+    }
+
+    private static double GetMonitorScale(IntPtr mon)
+    {
+        if (mon != IntPtr.Zero)
+        {
+            try
+            {
+                if (GetDpiForMonitor(mon, 0, out var dpiX, out _) == 0 && dpiX > 0)
+                    return dpiX / 96.0;
+            }
+            catch { }
+        }
+        var winDpi = _hwnd != IntPtr.Zero ? GetDpiForWindow(_hwnd) : 96u;
+        return winDpi > 0 ? winDpi / 96.0 : 1.0;
     }
 
     private static void RenderFrame()
     {
         if (_hwnd == IntPtr.Zero) return;
-        var dpi = GetDpiForWindow(_hwnd);
-        _scale = dpi > 0 ? dpi / 96.0 : 1.0;
+        var mon = MonitorFromWindow(GetForegroundWindow(), MonitorDefaultToNearest);
+        _scale = GetMonitorScale(mon);
 
         var s = (float)_scale;
         var pillW = (float)(_curW * _scale);
@@ -858,19 +1398,36 @@ internal static class VectorNotchWindow
         var winW = Math.Max(32, (int)Math.Ceiling(pillW + pad * 2));
         var winH = Math.Max(32, (int)Math.Ceiling(pillH + pad * 2));
 
-        var mon = MonitorFromWindow(GetForegroundWindow(), 2);
         var mi = new MONITORINFO { cbSize = Marshal.SizeOf<MONITORINFO>() };
         int monX = 0, monY = 0, monW = GetSystemMetrics(0);
+        int workX = 0, workY = 0, workW = monW, workH = Math.Max(480, GetSystemMetrics(1));
         if (mon != IntPtr.Zero && GetMonitorInfo(mon, ref mi))
         {
             monX = mi.rcMonitor.Left;
             monY = mi.rcMonitor.Top;
             monW = Math.Max(640, mi.rcMonitor.Right - mi.rcMonitor.Left);
+            workX = mi.rcWork.Left;
+            workY = mi.rcWork.Top;
+            workW = Math.Max(640, mi.rcWork.Right - mi.rcWork.Left);
+            workH = Math.Max(480, mi.rcWork.Bottom - mi.rcWork.Top);
         }
-        var offsetPx = (int)Math.Round(_horizontalOffsetDip * _scale);
-        var winX = monX + (monW - winW) / 2 + offsetPx;
-        winX = Math.Clamp(winX, monX - (int)pad, monX + monW - winW + (int)pad);
-        var winY = monY - (int)Math.Round(pad); // Flush at top edge!
+        int winX, winY;
+        if (_detached)
+        {
+            var pillLeft = workX + (float)(Math.Clamp(_detachedXFrac, 0.0, 1.0) * Math.Max(0f, workW - pillW));
+            var pillTop = workY + (float)(Math.Clamp(_detachedYFrac, 0.0, 1.0) * Math.Max(0f, workH - pillH));
+            winX = (int)Math.Round(pillLeft - pad);
+            winY = (int)Math.Round(pillTop - pad);
+        }
+        else
+        {
+            var offsetPx = (int)Math.Round(_horizontalOffsetDip * _scale);
+            winX = monX + (monW - winW) / 2 + offsetPx;
+            winX = Math.Clamp(winX, monX - (int)pad, monX + monW - winW + (int)pad);
+            winY = _notchShape == "Island"
+                ? monY + (int)Math.Round(8 * s - pad)
+                : monY - (int)Math.Round(pad); // Flush at top edge!
+        }
 
         _hitZones.Clear();
 
@@ -883,36 +1440,58 @@ internal static class VectorNotchWindow
         var rect = new RectangleF(pad, pad, pillW, pillH);
         var hasBody = _voiceActive && _body.Length > 0 && rect.Height > 54f * s;
         var radius = _open ? 26f * s : (hasBody ? 24f * s : Math.Min(pillH / 2f, 20f * s));
+        var useIsland = _detached || _notchShape == "Island";
+        var shoulderW = useIsland ? 0f : 14f * s;
 
-        // Subtle crisp Apple-grade shadow (soft, no heavy multi-layer blur)
-        for (var sh = 3; sh >= 1; sh--)
+        GraphicsPath BuildPillPath(RectangleF bounds, float r, float sw)
+            => useIsland ? RoundedRect(bounds, r) : TopFlushNotchPath(bounds, r, sw);
+
+        // Single subtle shadow pass
         {
-            var spread = sh * 2.4f * s;
-            var sRect = new RectangleF(rect.X - spread * 0.5f, rect.Y + 1.2f * s, rect.Width + spread, rect.Height + spread * 0.8f);
-            using var sPath = TopFlushNotchPath(sRect, radius + spread * 0.25f);
-            using var sBrush = new SolidBrush(Color.FromArgb(10 * (4 - sh), 0, 0, 0));
+            var spread = 4.0f * s;
+            var sRect = new RectangleF(rect.X - spread * 0.5f, rect.Y + 1.5f * s, rect.Width + spread, rect.Height + spread * 0.8f);
+            using var sPath = BuildPillPath(sRect, radius + spread * 0.25f, shoulderW);
+            using var sBrush = new SolidBrush(Color.FromArgb(28, 0, 0, 0));
             g.FillPath(sBrush, sPath);
         }
 
-        // Pure solid pitch-black OLED surface with razor-thin rim
-        using var pillPath = TopFlushNotchPath(rect, radius);
-        using (var bgBrush = new SolidBrush(Color.FromArgb(255, 0, 0, 0)))
+        // Surface material: Solid (#000000 + 1px hairline) or Glass (frosted translucent dark + top specular)
+        using var pillPath = BuildPillPath(rect, radius, shoulderW);
+        var isGlass = string.Equals(_notchMaterial, "Glass", StringComparison.OrdinalIgnoreCase);
+        var fillColor = isGlass ? Color.FromArgb(188, 14, 15, 20) : Color.FromArgb(255, 0, 0, 0);
+        using (var bgBrush = new SolidBrush(fillColor))
         {
             g.FillPath(bgBrush, pillPath);
         }
-        using (var edgePen = new Pen(Color.FromArgb(28, 255, 255, 255), 1.0f * s))
+        if ((HasTrack || HasMusic) && (_open && _page == 1 || _lyricsStripPinned))
+        {
+            if (_skSurface != null)
+            {
+                g.Flush();
+                var canvas = _skSurface.Canvas;
+                canvas.Save();
+                var skRect = new SKRect(rect.X, rect.Y, rect.Right, rect.Bottom);
+                using var clipRr = new SKRoundRect(skRect, radius, radius);
+                canvas.ClipRoundRect(clipRr, SKClipOperation.Intersect, antialias: true);
+                SkiaLyricsRenderer.DrawAlbumBackdrop(canvas, skRect, _musicTintColor, s);
+                canvas.Restore();
+                canvas.Flush();
+            }
+        }
+        using (var edgePen = new Pen(Color.FromArgb(20, 255, 255, 255), 1.0f * s))
         {
             g.DrawPath(edgePen, pillPath);
         }
-
-        // Soft state-colored aura baked into the lower capsule edge (clipped inside the pill)
-        var auraOn = _voiceActive || _open || HasMusic || _heartUntilTick > now || (_timerEndTick > 0 && !_voiceActive);
-        if (auraOn)
+        if (isGlass)
         {
-            var auraSave = g.Save();
+            var specSave = g.Save();
             g.SetClip(pillPath, CombineMode.Intersect);
-            DrawRadialGlow(g, rect.X + rect.Width / 2f, rect.Bottom + 6f * s, rect.Width * 0.55f, accent, _open ? 18 : 30);
-            g.Restore(auraSave);
+            var inset = useIsland ? radius * 0.35f : 0f;
+            using (var specPen = new Pen(Color.FromArgb(38, 255, 255, 255), 1.0f * s))
+            {
+                g.DrawLine(specPen, rect.Left + inset, rect.Top + 1.0f * s, rect.Right - inset, rect.Top + 1.0f * s);
+            }
+            g.Restore(specSave);
         }
 
         // Bottom progress: notification linger OR resting countdown
@@ -947,13 +1526,31 @@ internal static class VectorNotchWindow
         var contentSave = g.Save();
         g.SetClip(pillPath, CombineMode.Intersect);
         if (contentOffset > 0.05f) g.TranslateTransform(0, (float)contentOffset);
-        if (_open && !_voiceActive && pillW > 380 * s && pillH > 110 * s)
+        if (_skSurface != null)
+        {
+            g.Flush();
+            var skCanvas = _skSurface.Canvas;
+            skCanvas.Save();
+            using var contentClip = new SKRoundRect(new SKRect(rect.X, rect.Y, rect.Right, rect.Bottom), radius, radius);
+            skCanvas.ClipRoundRect(contentClip, SKClipOperation.Intersect, antialias: true);
+            if (contentOffset > 0.05f) skCanvas.Translate(0, (float)contentOffset);
+        }
+        if (_teleprompterActive && pillW > 380 * s)
+        {
+            DrawTeleprompterContent(g, rect, s);
+        }
+        else if (_open && !_voiceActive && pillW > 380 * s && pillH > 110 * s)
         {
             DrawOpenNotchContent(g, rect, s);
         }
         else
         {
             DrawCompactOrVoiceContent(g, rect, s);
+        }
+        if (_skSurface != null)
+        {
+            _skSurface.Canvas.Restore();
+            _skSurface.Canvas.Flush();
         }
         g.Restore(contentSave);
 
@@ -979,12 +1576,20 @@ internal static class VectorNotchWindow
 
         _dibGraphics?.Dispose(); _dibGraphics = null;
         _dibGdiPlus?.Dispose(); _dibGdiPlus = null;
+        _skSurface?.Dispose(); _skSurface = null;
         if (_memDc != IntPtr.Zero && _dibOldBmp != IntPtr.Zero) SelectObject(_memDc, _dibOldBmp);
+        _dibOldBmp = IntPtr.Zero;
         if (_dibBmp != IntPtr.Zero) { DeleteObject(_dibBmp); _dibBmp = IntPtr.Zero; }
         if (_memDc != IntPtr.Zero) { DeleteDC(_memDc); _memDc = IntPtr.Zero; }
 
         var screenDc = GetDC(IntPtr.Zero);
+        if (screenDc == IntPtr.Zero) return false;
         _memDc = CreateCompatibleDC(screenDc);
+        if (_memDc == IntPtr.Zero)
+        {
+            ReleaseDC(IntPtr.Zero, screenDc);
+            return false;
+        }
         var bi = new BITMAPINFO
         {
             biSize = Marshal.SizeOf<BITMAPINFO>(),
@@ -996,7 +1601,15 @@ internal static class VectorNotchWindow
         };
         _dibBmp = CreateDIBSection(_memDc, ref bi, 0, out _dibBits, IntPtr.Zero, 0);
         ReleaseDC(IntPtr.Zero, screenDc);
-        if (_dibBmp == IntPtr.Zero || _dibBits == IntPtr.Zero) return false;
+        if (_dibBmp == IntPtr.Zero || _dibBits == IntPtr.Zero)
+        {
+            if (_dibBmp != IntPtr.Zero) { DeleteObject(_dibBmp); _dibBmp = IntPtr.Zero; }
+            DeleteDC(_memDc);
+            _memDc = IntPtr.Zero;
+            _dibOldBmp = IntPtr.Zero;
+            _dibBits = IntPtr.Zero;
+            return false;
+        }
 
         _dibOldBmp = SelectObject(_memDc, _dibBmp);
         _dibGdiPlus = new Bitmap(w, h, w * 4, PixelFormat.Format32bppPArgb, _dibBits);
@@ -1004,9 +1617,41 @@ internal static class VectorNotchWindow
         _dibGraphics.SmoothingMode = SmoothingMode.AntiAlias;
         _dibGraphics.PixelOffsetMode = PixelOffsetMode.HighQuality;
         _dibGraphics.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+        var skInfo = new SKImageInfo(w, h, SKColorType.Bgra8888, SKAlphaType.Premul);
+        _skSurface = SKSurface.Create(skInfo, _dibBits, w * 4);
         _dibW = w;
         _dibH = h;
         return true;
+    }
+
+    private static void DrawTeleprompterContent(Graphics g, RectangleF rect, float s)
+    {
+        var hf = UiFont(8.5f, FontStyle.Bold, s);
+        using (var hb = new SolidBrush(Color.FromArgb(165, 48, 209, 88)))
+        {
+            g.DrawString("TELEPROMPTER  ·  CAPTURE HIDDEN", hf, hb, new RectangleF(rect.X + 20f * s, rect.Y + 10f * s, rect.Width - 100f * s, 16f * s), SfLeftCenter);
+        }
+        var closeRect = new RectangleF(rect.Right - 72f * s, rect.Y + 8f * s, 54f * s, 22f * s);
+        var hov = _hoverIndex == 88;
+        FillRounded(g, closeRect, 11f * s, Color.FromArgb(hov ? 38 : 18, 255, 255, 255));
+        using (var cb = new SolidBrush(Color.FromArgb(235, 245, 248, 255)))
+        {
+            g.DrawString("Close", UiFont(8.2f, FontStyle.Bold, s), cb, closeRect, SfCenterCenter);
+        }
+        _hitZones.Add(new HitZone(closeRect, StopTeleprompter, 88));
+
+        var start = Math.Max(0, _teleprompterIndex - 2);
+        var end = Math.Min(_teleprompterWords.Length, start + 14);
+        var readPart = start < _teleprompterIndex ? string.Join(" ", _teleprompterWords[start.._teleprompterIndex]) + " " : "";
+        var upcomingPart = _teleprompterIndex < end ? string.Join(" ", _teleprompterWords[_teleprompterIndex..end]) : "Done!";
+
+        var tf = UiFont(12.5f, FontStyle.Bold, s);
+        var textRect = new RectangleF(rect.X + 20f * s, rect.Y + 34f * s, rect.Width - 40f * s, rect.Height - 44f * s);
+        using (var ub = new SolidBrush(Color.FromArgb(245, 250, 252, 255)))
+        {
+            var display = readPart.Length > 0 ? $"✓ {upcomingPart}" : upcomingPart;
+            g.DrawString(display, tf, ub, textRect, SfLeftCenter);
+        }
     }
 
     private static void DrawOpenNotchContent(Graphics g, RectangleF rect, float s)
@@ -1072,10 +1717,10 @@ internal static class VectorNotchWindow
             var captured = i;
             _hitZones.Add(new HitZone(iRect, () =>
             {
-                if (captured == 0) SetPage(1);
-                else if (captured == 1) SetPage(2);
-                else if (captured == 2) { ToggleOpen(); _onOpenWorkspace?.Invoke(); }
-                else ToggleOpen();
+                if (captured == 0) SetPage(_page == 1 ? 0 : 1);
+                else if (captured == 1) SetPage(_page == 2 ? 0 : 2);
+                else if (captured == 2) SetPage(_page == 3 ? 0 : 3);
+                else { _openedByHover = false; ToggleOpen(); }
                 _forceRender = true;
             }, idx));
         }
@@ -1094,7 +1739,7 @@ internal static class VectorNotchWindow
         }
 
         // Centerpiece layout
-        var cardY = rect.Y + 54f * s;
+        var cardY = rect.Y + 52f * s;
         var cardH = 116f * s;
         var emblemW = 116f * s;
         var emblemCx = rect.X + 20f * s + emblemW / 2f;
@@ -1102,25 +1747,57 @@ internal static class VectorNotchWindow
         var textX = rect.X + 148f * s;
         var textW = rect.Right - textX - 22f * s;
 
+        // Compact 56dp left slot for non-album-art pages
+        var compactSlotW = 56f * s;
+        var compactCx = rect.X + 20f * s + compactSlotW / 2f;
+        var compactCy = cardY + 34f * s;
+        var compactTextX = rect.X + 20f * s + compactSlotW + 12f * s;
+        var compactTextW = rect.Right - compactTextX - 22f * s;
+
         if (_page == 1)
         {
             DrawNowPlayingPage(g, rect, s, now, accent, cardY, emblemCx, emblemCy, textX, textW);
         }
         else if (_page == 2)
         {
-            DrawRecentPage(g, s, cardY, emblemCx, emblemCy, textX, textW);
+            DrawRecentPage(g, s, cardY, compactCx, compactCy, compactTextX, compactTextW);
+        }
+        else if (_page == 3)
+        {
+            DrawTasksPage(g, s, cardY, compactCx, compactCy, compactTextX, compactTextW);
+        }
+        else if (_page == 4)
+        {
+            DrawShelfAndControlsPage(g, s, cardY, compactCx, compactCy, compactTextX, compactTextW);
+        }
+        else if (_page == 5)
+        {
+            DrawAgentJobsPage(g, s, cardY, compactCx, compactCy, compactTextX, compactTextW);
         }
         else
         {
-            DrawActionsPage(g, s, now, accent, cardY, emblemCx, emblemCy, textX, textW);
+            DrawActionsPage(g, s, now, accent, cardY, compactCx, compactCy, compactTextX, compactTextW);
         }
 
         DrawPageDots(g, rect, s);
+
+        if (_popupUntilTick > now && string.Equals(_popupKind, "hint", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(_popupTitle))
+        {
+            var hf = UiFont(8.8f, FontStyle.Bold, s);
+            var hintW = Math.Min(rect.Width - 36f * s, 270f * s);
+            var hintH = 22f * s;
+            var hintRect = new RectangleF(rect.X + (rect.Width - hintW) / 2f, rect.Bottom - 44f * s, hintW, hintH);
+            FillRounded(g, hintRect, hintH / 2f, Color.FromArgb(228, 28, 32, 44));
+            StrokeRounded(g, hintRect, hintH / 2f, Color.FromArgb(72, accent.R, accent.G, accent.B), 1f * s);
+            using var hb = new SolidBrush(Color.FromArgb(245, 240, 245, 255));
+            g.DrawString(_popupTitle, hf, hb, hintRect, SfCenterCenter);
+        }
     }
 
     private static void DrawActionsPage(Graphics g, float s, long now, Color accent, float cardY, float emblemCx, float emblemCy, float textX, float textW)
     {
-        DrawGlowingPillEyes(g, emblemCx, emblemCy, 2.6f * s);
+        DrawGlowingPillEyes(g, emblemCx, emblemCy, 1.35f * s);
+        _hitZones.Add(new HitZone(new RectangleF(emblemCx - 24f * s, emblemCy - 24f * s, 48f * s, 48f * s), OnMascotBoop, 80));
 
         var hour = DateTime.Now.Hour;
         var greeting = hour < 12 ? "Good morning" : (hour < 17 ? "Good afternoon" : "Good evening");
@@ -1148,9 +1825,9 @@ internal static class VectorNotchWindow
 
         string[] actions = { "Ask Screen", "Open Workspace", _coreMode.Equals("Dictate", StringComparison.OrdinalIgnoreCase) ? $"Style: {_dictationStyle}" : "Recent" };
         float[] btnWidths = { 132f, 144f, 132f };
-        var btnH = 34f * s;
+        var btnH = 32f * s;
         var btnGap = 8f * s;
-        var btnY = cardY + 72f * s;
+        var btnY = cardY + 64f * s;
         var btnX = textX;
         for (var a = 0; a < 3; a++)
         {
@@ -1193,7 +1870,12 @@ internal static class VectorNotchWindow
                 }
                 else if (_coreMode.Equals("Dictate", StringComparison.OrdinalIgnoreCase))
                 {
-                    _dictationStyle = _dictationStyle == "Clean" ? "Exact" : "Clean";
+                    _dictationStyle = _dictationStyle switch
+                    {
+                        "Clean" => "Polished",
+                        "Polished" => "Exact",
+                        _ => "Clean"
+                    };
                     var d = NotchTaskStore.Load();
                     d.DictationStyle = _dictationStyle;
                     NotchTaskStore.Save(d);
@@ -1210,25 +1892,55 @@ internal static class VectorNotchWindow
     private static void DrawNowPlayingPage(Graphics g, RectangleF rect, float s, long now, Color accent, float cardY, float emblemCx, float emblemCy, float textX, float textW)
     {
         _ = rect;
-        _ = now;
         if (_musicArt != null)
         {
             var artSize = 90f * s;
             var artRect = new RectangleF(emblemCx - artSize / 2f, emblemCy - artSize / 2f, artSize, artSize);
-            DrawRadialGlow(g, emblemCx, emblemCy, 68f * s, Color.FromArgb(255, 48, 209, 88), 40);
-            using (var artPath = RoundedRect(artRect, 18f * s))
+            if (now < _artFlipUntilTick)
             {
+                var elapsed = now - (_artFlipUntilTick - 4500);
+                var remaining = _artFlipUntilTick - now;
+                var flipScaleX = 1f;
+                if (elapsed < 220)
+                {
+                    flipScaleX = (float)Math.Abs(Math.Cos((1.0 - elapsed / 220.0) * (Math.PI * 0.5)));
+                }
+                else if (remaining < 220)
+                {
+                    flipScaleX = (float)Math.Abs(Math.Cos((1.0 - remaining / 220.0) * (Math.PI * 0.5)));
+                }
+                flipScaleX = Math.Max(0.04f, flipScaleX);
+
                 var st = g.Save();
-                g.SetClip(artPath);
-                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-                g.DrawImage(_musicArt, artRect);
+                g.TranslateTransform(emblemCx, emblemCy);
+                g.ScaleTransform(flipScaleX, 1f);
+                g.TranslateTransform(-emblemCx, -emblemCy);
+                DrawGlowingPillEyes(g, emblemCx, emblemCy, 2.6f * s);
                 g.Restore(st);
             }
-            StrokeRounded(g, artRect, 18f * s, Color.FromArgb(42, 255, 255, 255), 1f * s);
+            else
+            {
+                DrawRadialGlow(g, emblemCx, emblemCy, 68f * s, Color.FromArgb(255, 48, 209, 88), 40);
+                using (var artPath = RoundedRect(artRect, 18f * s))
+                {
+                    var st = g.Save();
+                    g.SetClip(artPath);
+                    g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                    g.DrawImage(_musicArt, artRect);
+                    g.Restore(st);
+                }
+                StrokeRounded(g, artRect, 18f * s, Color.FromArgb(42, 255, 255, 255), 1f * s);
+            }
+            _hitZones.Add(new HitZone(artRect, () =>
+            {
+                _artFlipUntilTick = Environment.TickCount64 + 4500;
+                _forceRender = true;
+            }, 29));
         }
         else
         {
             DrawGlowingPillEyes(g, emblemCx, emblemCy, 2.6f * s);
+            _hitZones.Add(new HitZone(new RectangleF(emblemCx - 36f * s, emblemCy - 36f * s, 72f * s, 72f * s), OnMascotBoop, 80));
         }
 
         var title = HasTrack ? _trackTitle : "Nothing Playing";
@@ -1236,15 +1948,63 @@ internal static class VectorNotchWindow
             ? (string.IsNullOrWhiteSpace(_musicArtist) ? (_musicPlaying ? "Now Playing" : "Paused") : $"{_musicArtist}  ·  {(_musicPlaying ? "Now Playing" : "Paused")}")
             : "Play something in Spotify, YouTube or Media Player";
 
+        var titleW = _musicPlaying ? Math.Max(40f * s, textW - 28f * s) : textW;
+        var subW = (HasTrack && _musicLyrics.Count > 0) ? Math.Max(40f * s, textW - 70f * s) : textW;
+
         var hf = UiFont(14.5f, FontStyle.Bold, s);
         using (var hb = new SolidBrush(Color.FromArgb(250, 252, 255, 255)))
         {
-            g.DrawString(title, hf, hb, new RectangleF(textX, cardY + 4f * s, textW, 24f * s), SfLeftCenter);
+            g.DrawString(title, hf, hb, new RectangleF(textX, cardY + 4f * s, titleW, 24f * s), SfLeftCenter);
         }
         var sf = UiFont(9.2f, FontStyle.Regular, s);
         using (var sb = new SolidBrush(Color.FromArgb(172, 176, 186, 202)))
         {
-            g.DrawString(subtitle, sf, sb, new RectangleF(textX, cardY + 28f * s, textW, 18f * s), SfLeftCenter);
+            g.DrawString(subtitle, sf, sb, new RectangleF(textX, cardY + 26f * s, subW, 18f * s), SfLeftCenter);
+        }
+
+        var posSec = HasTrack && _musicDurSec > 0
+            ? LyricsService.EstimatePosition(new NowPlayingInfo(_trackTitle, _musicArtist, _musicPlaying, null, null, "", _musicPosSec, _musicDurSec, _musicTimelineAt), DateTimeOffset.UtcNow)
+            : 0;
+
+        if (HasTrack && _musicLyrics.Count > 0)
+        {
+            var pinRect = new RectangleF(textX + textW - 62f * s, cardY + 26f * s, 36f * s, 18f * s);
+            var pinHov = _hoverIndex == 28;
+            FillRounded(g, pinRect, 9f * s, Color.FromArgb(_lyricsStripPinned ? 72 : (pinHov ? 42 : 20), 48, 209, 88));
+            using var pb = new SolidBrush(Color.FromArgb(245, _lyricsStripPinned ? 130 : 225, 255, 235));
+            g.DrawString(_lyricsStripPinned ? "Strip" : "Pin", UiFont(7.6f, FontStyle.Bold, s), pb, pinRect, SfCenterCenter);
+            _hitZones.Add(new HitZone(pinRect, () =>
+            {
+                _lyricsStripPinned = !_lyricsStripPinned;
+                _forceRender = true;
+            }, 28));
+        }
+
+        if (HasTrack && _musicDurSec > 1)
+        {
+            var barX = textX + 148f * s;
+            var barW = Math.Max(40f * s, textW - 152f * s);
+            var barY = cardY + 66f * s;
+            var frac = (float)Math.Clamp(posSec / _musicDurSec, 0, 1);
+            FillRounded(g, new RectangleF(barX, barY, barW, 4.0f * s), 2f * s, Color.FromArgb(38, 255, 255, 255));
+            FillRounded(g, new RectangleF(barX, barY, Math.Max(4f * s, barW * frac), 4.0f * s), 2f * s, Color.FromArgb(235, 48, 209, 88));
+            var tf = UiFont(7.8f, FontStyle.Regular, s, mono: true);
+            using var tb = new SolidBrush(Color.FromArgb(150, 175, 184, 200));
+            g.DrawString($"{(int)posSec / 60}:{(int)posSec % 60:D2}", tf, tb, new RectangleF(barX, barY + 7f * s, 44f * s, 14f * s), SfLeftCenter);
+            g.DrawString($"{(int)_musicDurSec / 60}:{(int)_musicDurSec % 60:D2}", tf, tb, new RectangleF(barX + barW - 44f * s, barY + 7f * s, 44f * s, 14f * s), SfFarCenter);
+            var seekBarRect = new RectangleF(barX, barY - 6f * s, barW, 16f * s);
+            _hitZones.Add(new HitZone(seekBarRect, () =>
+            {
+                if (GetCursorPos(out var curPt) && ScreenToClient(_hwnd, ref curPt))
+                {
+                    var clickFrac = Math.Clamp((curPt.x - barX) / Math.Max(1f, barW), 0.0, 1.0);
+                    var targetSec = clickFrac * _musicDurSec;
+                    _musicPosSec = targetSec;
+                    _musicTimelineAt = DateTimeOffset.UtcNow;
+                    _ = NowPlayingService.TrySeekAsync(targetSec);
+                    _forceRender = true;
+                }
+            }, 27));
         }
 
         if (_musicPlaying)
@@ -1260,7 +2020,7 @@ internal static class VectorNotchWindow
             }
         }
 
-        var ctrlY = cardY + 64f * s;
+        var ctrlY = cardY + 52f * s;
         var prevRect = new RectangleF(textX, ctrlY, 36f * s, 36f * s);
         var playRect = new RectangleF(textX + 46f * s, ctrlY - 4f * s, 44f * s, 44f * s);
         var nextRect = new RectangleF(textX + 100f * s, ctrlY, 36f * s, 36f * s);
@@ -1275,6 +2035,38 @@ internal static class VectorNotchWindow
         _hitZones.Add(new HitZone(prevRect, () => { _ = NowPlayingService.PreviousTrackAsync(); _forceRender = true; }, 20));
         _hitZones.Add(new HitZone(playRect, () => { _ = NowPlayingService.TogglePlayPauseAsync(); _forceRender = true; }, 21));
         _hitZones.Add(new HitZone(nextRect, () => { _ = NowPlayingService.NextTrackAsync(); _forceRender = true; }, 22));
+
+        // Spring-Scrolling Multi-Line Live Lyrics Viewport
+        if (HasTrack && _musicLyrics.Count > 0 && _lyricsViewExpanded && _skSurface != null && rect.Height > 210f * s)
+        {
+            var vpTop = cardY + 102f * s;
+            var vpBottom = rect.Bottom - 26f * s;
+            if (vpBottom - vpTop > 40f * s)
+            {
+                var viewport = new SKRect(rect.X + 20f * s, vpTop, rect.Right - 20f * s, vpBottom);
+                var activeIdx = LyricsService.ActiveLineIndex(_musicLyrics, posSec);
+                SkiaLyricsRenderer.DrawMultiLineViewport(
+                    _skSurface.Canvas,
+                    _musicLyrics,
+                    activeIdx,
+                    posSec,
+                    _lyricsScrollY,
+                    viewport,
+                    s,
+                    _phase,
+                    (seekSec, hitSkRect, zoneId) =>
+                    {
+                        var r = new RectangleF(hitSkRect.Left, hitSkRect.Top, hitSkRect.Width, hitSkRect.Height);
+                        _hitZones.Add(new HitZone(r, () =>
+                        {
+                            _musicPosSec = seekSec;
+                            _musicTimelineAt = DateTimeOffset.UtcNow;
+                            _ = NowPlayingService.TrySeekAsync(seekSec);
+                            _forceRender = true;
+                        }, zoneId));
+                    });
+            }
+        }
     }
 
     private static void DrawRoundControl(Graphics g, RectangleF bounds, int idx, bool primary, float s)
@@ -1295,7 +2087,8 @@ internal static class VectorNotchWindow
 
     private static void DrawRecentPage(Graphics g, float s, float cardY, float emblemCx, float emblemCy, float textX, float textW)
     {
-        DrawGlowingPillEyes(g, emblemCx, emblemCy, 2.6f * s);
+        DrawGlowingPillEyes(g, emblemCx, emblemCy, 1.35f * s);
+        _hitZones.Add(new HitZone(new RectangleF(emblemCx - 24f * s, emblemCy - 24f * s, 48f * s, 48f * s), OnMascotBoop, 80));
 
         var hf = UiFont(13.5f, FontStyle.Bold, s);
         using (var hb = new SolidBrush(Color.FromArgb(250, 252, 255, 255)))
@@ -1335,18 +2128,269 @@ internal static class VectorNotchWindow
         }
     }
 
+    private static void DrawTasksPage(Graphics g, float s, float cardY, float emblemCx, float emblemCy, float textX, float textW)
+    {
+        DrawGlowingPillEyes(g, emblemCx, emblemCy, 1.35f * s);
+        _hitZones.Add(new HitZone(new RectangleF(emblemCx - 24f * s, emblemCy - 24f * s, 48f * s, 48f * s), OnMascotBoop, 80));
+
+        var data = NotchTaskStore.Load();
+        var pending = data.Tasks.FindAll(t => !t.Done);
+
+        var hf = UiFont(13.5f, FontStyle.Bold, s);
+        using (var hb = new SolidBrush(Color.FromArgb(250, 252, 255, 255)))
+        {
+            g.DrawString("Tasks & Reminders", hf, hb, new RectangleF(textX, cardY + 1f * s, textW, 24f * s), SfLeftCenter);
+        }
+        var sf = UiFont(9.1f, FontStyle.Regular, s);
+        using (var sb = new SolidBrush(Color.FromArgb(168, 176, 186, 202)))
+        {
+            var streak = data.StreakCount > 0 ? $"  ·  {data.StreakCount}d streak" : "";
+            var summary = pending.Count > 0 ? $"{pending.Count} active task{(pending.Count == 1 ? "" : "s")}{streak}" : $"All caught up{streak}";
+            g.DrawString(summary, sf, sb, new RectangleF(textX, cardY + 24f * s, textW, 16f * s), SfLeftCenter);
+        }
+
+        if (pending.Count == 0)
+        {
+            var ef = UiFont(9.6f, FontStyle.Regular, s);
+            using var eb = new SolidBrush(Color.FromArgb(176, 185, 194, 210));
+            g.DrawString("Say \"remind me to...\" or open Workspace to add tasks.", ef, eb,
+                new RectangleF(textX, cardY + 50f * s, textW, 22f * s), SfLeftCenter);
+            return;
+        }
+
+        var rowH = 24f * s;
+        var rowGap = 2f * s;
+        var accent = CurrentAccent();
+        for (var i = 0; i < Math.Min(3, pending.Count); i++)
+        {
+            var row = new RectangleF(textX, cardY + 40f * s + i * (rowH + rowGap), textW, rowH);
+            FillRounded(g, row, rowH / 2f, Color.FromArgb(12, 255, 255, 255));
+            using (var dot = new SolidBrush(Color.FromArgb(220, accent.R, accent.G, accent.B)))
+            {
+                var dr = 2.2f * s;
+                g.FillEllipse(dot, row.X + 10f * s, row.Y + row.Height / 2f - dr, dr * 2, dr * 2);
+            }
+            var rf = UiFont(9.3f, FontStyle.Regular, s);
+            using var rb = new SolidBrush(Color.FromArgb(214, 232, 236, 244));
+            g.DrawString(pending[i].Title, rf, rb, new RectangleF(row.X + 21f * s, row.Y, row.Width - 30f * s, row.Height), SfLeftCenter);
+        }
+    }
+
+    private static void DrawShelfAndControlsPage(Graphics g, float s, float cardY, float emblemCx, float emblemCy, float textX, float textW)
+    {
+        DrawGlowingPillEyes(g, emblemCx, emblemCy, 1.35f * s);
+        _hitZones.Add(new HitZone(new RectangleF(emblemCx - 24f * s, emblemCy - 24f * s, 48f * s, 48f * s), OnMascotBoop, 80));
+
+        var items = ShelfStore.Load();
+        var hf = UiFont(13.5f, FontStyle.Bold, s);
+        using (var hb = new SolidBrush(Color.FromArgb(250, 252, 255, 255)))
+        {
+            g.DrawString("Shelf & Quick Controls", hf, hb, new RectangleF(textX, cardY + 1f * s, textW - 60f * s, 24f * s), SfLeftCenter);
+        }
+
+        if (items.Count > 0)
+        {
+            var clrRect = new RectangleF(textX + textW - 54f * s, cardY + 2f * s, 54f * s, 22f * s);
+            var clrHover = _hoverIndex == 69;
+            FillRounded(g, clrRect, 11f * s, Color.FromArgb(clrHover ? 36 : 16, 255, 255, 255));
+            var cf = UiFont(8.2f, FontStyle.Bold, s);
+            using var cb = new SolidBrush(Color.FromArgb(220, 235, 240, 248));
+            g.DrawString("Clear", cf, cb, clrRect, SfCenterCenter);
+            _hitZones.Add(new HitZone(clrRect, () => { ShelfStore.Clear(); _forceRender = true; }, 69));
+        }
+
+        if (items.Count == 0)
+        {
+            var ef = UiFont(9.1f, FontStyle.Regular, s);
+            using var eb = new SolidBrush(Color.FromArgb(165, 175, 188, 204));
+            g.DrawString("Drag & drop files onto the notch to pin them here.", ef, eb,
+                new RectangleF(textX, cardY + 28f * s, textW, 24f * s), SfLeftCenter);
+        }
+        else
+        {
+            var chipW = (textW - 8f * s) / 2f;
+            for (var i = 0; i < Math.Min(2, items.Count); i++)
+            {
+                var item = items[i];
+                var chipRect = new RectangleF(textX + i * (chipW + 8f * s), cardY + 29f * s, chipW, 28f * s);
+                var idx = 60 + i;
+                var hov = _hoverIndex == idx || _pressedIndex == idx;
+                FillRounded(g, chipRect, 14f * s, Color.FromArgb(hov ? 32 : 14, 255, 255, 255));
+                StrokeRounded(g, chipRect, 14f * s, Color.FromArgb(hov ? 64 : 28, 255, 255, 255), 1f * s);
+                var tf = UiFont(8.9f, FontStyle.Bold, s);
+                using var tb = new SolidBrush(Color.FromArgb(235, 244, 248, 255));
+                var prefix = item.Kind == "folder" ? "📁 " : "📄 ";
+                g.DrawString(prefix + item.Name, tf, tb, new RectangleF(chipRect.X + 10f * s, chipRect.Y, chipRect.Width - 18f * s, chipRect.Height), SfLeftCenter);
+                var captured = item;
+                _hitZones.Add(new HitZone(chipRect, () => { ShelfStore.OpenItem(captured); }, idx));
+            }
+        }
+
+        // Bottom Quick Controls row: Mute | Vol - | Vol + | Snip | Lock
+        string[] labels = { "Mute", "Vol −", "Vol +", "Snip", "Lock" };
+        var btnGap = 6f * s;
+        var btnW = (textW - btnGap * (labels.Length - 1)) / labels.Length;
+        var btnY = cardY + 64f * s;
+        var btnH = 30f * s;
+        for (var c = 0; c < labels.Length; c++)
+        {
+            var bRect = new RectangleF(textX + c * (btnW + btnGap), btnY, btnW, btnH);
+            var idx = 70 + c;
+            var hov = _hoverIndex == idx || _pressedIndex == idx;
+            FillRounded(g, bRect, 15f * s, Color.FromArgb(hov ? 34 : 16, 255, 255, 255));
+            StrokeRounded(g, bRect, 15f * s, Color.FromArgb(hov ? 68 : 30, 255, 255, 255), 1f * s);
+            var bf = UiFont(8.4f, FontStyle.Bold, s);
+            using var bt = new SolidBrush(Color.FromArgb(245, 248, 252, 255));
+            g.DrawString(labels[c], bf, bt, bRect, SfCenterCenter);
+            var cap = c;
+            _hitZones.Add(new HitZone(bRect, () =>
+            {
+                if (cap == 0) SendMediaKey(0xAD); // VK_VOLUME_MUTE
+                else if (cap == 1) SendMediaKey(0xAE); // VK_VOLUME_DOWN
+                else if (cap == 2) SendMediaKey(0xAF); // VK_VOLUME_UP
+                else if (cap == 3)
+                {
+                    _openedByHover = false;
+                    ToggleOpen();
+                    if (_onAskArea != null) _onAskArea();
+                    else { try { _ = new AreaSnipOverlay((_, _) => { }); } catch { } }
+                }
+                else if (cap == 4)
+                {
+                    try { LockWorkStation(); } catch { }
+                }
+            }, idx));
+        }
+    }
+
+    private static void SendMediaKey(byte vk)
+    {
+        try
+        {
+            keybd_event(vk, 0, 0, UIntPtr.Zero);
+            keybd_event(vk, 0, 2, UIntPtr.Zero);
+        }
+        catch { }
+    }
+
+    private static void DrawAgentJobsPage(Graphics g, float s, float cardY, float emblemCx, float emblemCy, float textX, float textW)
+    {
+        DrawGlowingPillEyes(g, emblemCx, emblemCy, 1.35f * s);
+        _hitZones.Add(new HitZone(new RectangleF(emblemCx - 24f * s, emblemCy - 24f * s, 48f * s, 48f * s), OnMascotBoop, 80));
+
+        var items = CliNoticeStore.Load();
+        var hf = UiFont(13.5f, FontStyle.Bold, s);
+        using (var hb = new SolidBrush(Color.FromArgb(250, 252, 255, 255)))
+        {
+            g.DrawString("CLI & Agent Jobs", hf, hb, new RectangleF(textX, cardY + 1f * s, textW - 60f * s, 24f * s), SfLeftCenter);
+        }
+
+        if (items.Count > 0)
+        {
+            var clrRect = new RectangleF(textX + textW - 54f * s, cardY + 2f * s, 54f * s, 22f * s);
+            var clrHover = _hoverIndex == 99 || _pressedIndex == 99;
+            FillRounded(g, clrRect, 11f * s, Color.FromArgb(clrHover ? 36 : 16, 255, 255, 255));
+            var cf = UiFont(8.2f, FontStyle.Bold, s);
+            using var cb = new SolidBrush(Color.FromArgb(220, 235, 240, 248));
+            g.DrawString("Clear", cf, cb, clrRect, SfCenterCenter);
+            _hitZones.Add(new HitZone(clrRect, () => { CliNoticeStore.Clear(); _forceRender = true; }, 99));
+        }
+
+        if (items.Count == 0)
+        {
+            var sf = UiFont(9.1f, FontStyle.Regular, s);
+            using (var sb = new SolidBrush(Color.FromArgb(168, 176, 186, 202)))
+            {
+                g.DrawString("Claude Code, Gemini CLI & background agents", sf, sb, new RectangleF(textX, cardY + 24f * s, textW, 16f * s), SfLeftCenter);
+            }
+            var ef = UiFont(9.6f, FontStyle.Regular, s);
+            using var eb = new SolidBrush(Color.FromArgb(176, 185, 194, 210));
+            g.DrawString("No active or recent agent notices.", ef, eb,
+                new RectangleF(textX, cardY + 50f * s, textW, 22f * s), SfLeftCenter);
+            return;
+        }
+
+        var nowUtc = DateTimeOffset.UtcNow;
+        var rowH = 31f * s;
+        var rowGap = 4f * s;
+        for (var i = 0; i < Math.Min(2, items.Count); i++)
+        {
+            var item = items[i];
+            var row = new RectangleF(textX, cardY + 29f * s + i * (rowH + rowGap), textW, rowH);
+            FillRounded(g, row, 10f * s, Color.FromArgb(14, 255, 255, 255));
+            StrokeRounded(g, row, 10f * s, Color.FromArgb(26, 255, 255, 255), 1f * s);
+
+            var dotColor = item.Status switch
+            {
+                "approval" => Color.FromArgb(245, 255, 184, 48),
+                "done" => Color.FromArgb(245, 48, 209, 88),
+                "error" => Color.FromArgb(245, 255, 69, 58),
+                _ => Color.FromArgb(245, 56, 189, 248),
+            };
+            using (var dot = new SolidBrush(dotColor))
+            {
+                var dr = 3.0f * s;
+                g.FillEllipse(dot, row.X + 9f * s, row.Y + row.Height / 2f - dr, dr * 2, dr * 2);
+            }
+
+            var hasFile = !string.IsNullOrWhiteSpace(item.FilePath) && (File.Exists(item.FilePath) || Directory.Exists(item.FilePath));
+            var btnW = (hasFile ? 44f : 54f) * s;
+            var btnH = 20f * s;
+            var btnRect = new RectangleF(row.Right - btnW - 6f * s, row.Y + (row.Height - btnH) / 2f, btnW, btnH);
+            var idx = 90 + i;
+            var hov = _hoverIndex == idx || _pressedIndex == idx;
+            FillRounded(g, btnRect, 10f * s, Color.FromArgb(hov ? 38 : 18, 255, 255, 255));
+            StrokeRounded(g, btnRect, 10f * s, Color.FromArgb(hov ? 72 : 30, 255, 255, 255), 1f * s);
+            var bf = UiFont(7.8f, FontStyle.Bold, s);
+            using (var bb = new SolidBrush(Color.FromArgb(236, 244, 248, 255)))
+            {
+                g.DrawString(hasFile ? "Open" : "Dismiss", bf, bb, btnRect, SfCenterCenter);
+            }
+            var captured = item;
+            _hitZones.Add(new HitZone(btnRect, () =>
+            {
+                if (hasFile) CliNoticeStore.OpenItem(captured);
+                else { CliNoticeStore.Dismiss(captured.Id); _forceRender = true; }
+            }, idx));
+
+            var relTime = FormatRelativeTime(DateTimeOffset.FromUnixTimeMilliseconds(item.UpdatedUtcMs), nowUtc);
+            var timeW = 46f * s;
+            var timeRect = new RectangleF(btnRect.X - timeW - 4f * s, row.Y, timeW, row.Height);
+            var tf = UiFont(7.6f, FontStyle.Regular, s);
+            using (var tb = new SolidBrush(Color.FromArgb(150, 170, 178, 194)))
+            {
+                g.DrawString(relTime, tf, tb, timeRect, SfFarCenter);
+            }
+
+            var titleX = row.X + 20f * s;
+            var titleW = Math.Max(20f, timeRect.X - titleX - 4f * s);
+            var primary = string.IsNullOrWhiteSpace(item.Title) ? item.Source : item.Title;
+            var secondary = string.IsNullOrWhiteSpace(item.Detail) ? $"{item.Source} · {item.Status}" : $"{item.Source} · {item.Detail}";
+            var pf = UiFont(8.7f, FontStyle.Bold, s);
+            using (var pb = new SolidBrush(Color.FromArgb(240, 244, 248, 255)))
+            {
+                g.DrawString(primary, pf, pb, new RectangleF(titleX, row.Y + 2f * s, titleW, 15f * s), SfLeftCenter);
+            }
+            var df = UiFont(7.5f, FontStyle.Regular, s);
+            using (var db = new SolidBrush(Color.FromArgb(162, 174, 188, 206)))
+            {
+                g.DrawString(secondary, df, db, new RectangleF(titleX, row.Y + 16f * s, titleW, 13f * s), SfLeftCenter);
+            }
+        }
+    }
+
     private static void DrawPageDots(Graphics g, RectangleF rect, float s)
     {
         var dotY = rect.Bottom - 15f * s;
         var midX = rect.X + rect.Width / 2f;
         var spacing = 16f * s;
-        var activeX = midX + ((float)_pageFrac - 1f) * spacing;
+        var activeX = midX + ((float)_pageFrac - 2.5f) * spacing;
         var activeW = 18f * s;
         var activeH = 5.2f * s;
 
-        for (var p = 0; p < 3; p++)
+        for (var p = 0; p < 6; p++)
         {
-            var cx = midX + (p - 1) * spacing;
+            var cx = midX + (p - 2.5f) * spacing;
             var idx = 40 + p;
             var hovered = _hoverIndex == idx || _pressedIndex == idx;
             var dist = Math.Abs((float)_pageFrac - p);
@@ -1367,7 +2411,8 @@ internal static class VectorNotchWindow
     {
         var now = Environment.TickCount64;
         var accent = CurrentAccent();
-        var idle = !_voiceActive && !_open && string.IsNullOrEmpty(_label) && !HasMusic;
+        var hasPopup = !_voiceActive && !_open && _popupUntilTick > now;
+        var idle = !_voiceActive && !_open && !hasPopup && string.IsNullOrEmpty(_label) && !HasMusic;
         if (idle)
         {
             DrawGlowingPillEyes(g, rect.X + rect.Width / 2f, rect.Y + rect.Height / 2f, 1.0f * s);
@@ -1385,9 +2430,10 @@ internal static class VectorNotchWindow
             var textX = rect.X + 56f * s;
             var availW = Math.Max(24f, rect.Right - textX - 76f * s);
             var voiceFont = UiFont(10.5f, FontStyle.Bold, s);
+            var displayLabel = _hudState == HudState.Listening ? TrimLeftToFit(g, _label, voiceFont, availW) : _label;
             using (var tb = new SolidBrush(Color.FromArgb(248, 250, 252, 255)))
             {
-                g.DrawString(_label, voiceFont, tb, new RectangleF(textX, rect.Y, availW, headerH), SfLeftCenter);
+                g.DrawString(displayLabel, voiceFont, tb, new RectangleF(textX, rect.Y, availW, headerH), SfLeftCenter);
             }
 
             DrawVoiceStatusBadge(g, rect, headerH, s, accent);
@@ -1403,6 +2449,58 @@ internal static class VectorNotchWindow
                 var bodyFont = UiFont(10f, FontStyle.Regular, s);
                 using var bodyBrush = new SolidBrush(Color.FromArgb(232, 232, 238, 246));
                 g.DrawString(_body, bodyFont, bodyBrush, bodyRect, SfLeftTopWrap);
+            }
+            return;
+        }
+
+        if (hasPopup)
+        {
+            DrawGlowingPillEyes(g, avatarCx, avatarCy, 1.0f * s);
+            var popX = rect.X + 52f * s;
+            var pf = UiFont(9.6f, FontStyle.Bold, s);
+            if (_popupLevel01.HasValue)
+            {
+                var barW = 72f * s;
+                var barH = 5f * s;
+                var barX = rect.Right - 16f * s - barW;
+                var barY = rect.Y + (rect.Height - barH) / 2f;
+                var popW = Math.Max(24f, barX - popX - 8f * s);
+                using (var pb = new SolidBrush(Color.FromArgb(246, 250, 250, 252)))
+                {
+                    g.DrawString(_popupTitle, pf, pb, new RectangleF(popX, rect.Y, popW, rect.Height), SfLeftCenter);
+                }
+                FillRounded(g, new RectangleF(barX, barY, barW, barH), barH / 2f, Color.FromArgb(34, 255, 255, 255));
+                var muted = string.Equals(_popupKind, "mute", StringComparison.OrdinalIgnoreCase) || _popupLevel01.Value <= 0.005;
+                var fillW = Math.Max(barH, barW * (float)_popupLevel01.Value);
+                var fillColor = muted ? Color.FromArgb(235, 255, 69, 58) : Color.FromArgb(240, 48, 209, 88);
+                if (!muted || _popupLevel01.Value > 0.005)
+                {
+                    FillRounded(g, new RectangleF(barX, barY, fillW, barH), barH / 2f, fillColor);
+                }
+            }
+            else if (_popupKind.Contains("caps", StringComparison.OrdinalIgnoreCase))
+            {
+                var badgeW = 42f * s;
+                var badgeH = 20f * s;
+                var badgeX = rect.Right - 14f * s - badgeW;
+                var badgeY = rect.Y + (rect.Height - badgeH) / 2f;
+                var popW = Math.Max(24f, badgeX - popX - 8f * s);
+                using (var pb = new SolidBrush(Color.FromArgb(246, 250, 250, 252)))
+                {
+                    g.DrawString(_popupTitle, pf, pb, new RectangleF(popX, rect.Y, popW, rect.Height), SfLeftCenter);
+                }
+                var isOn = _popupTitle.Contains("on", StringComparison.OrdinalIgnoreCase);
+                var badgeRect = new RectangleF(badgeX, badgeY, badgeW, badgeH);
+                FillRounded(g, badgeRect, badgeH / 2f, isOn ? Color.FromArgb(225, 255, 159, 10) : Color.FromArgb(36, 255, 255, 255));
+                var bf = UiFont(7.8f, FontStyle.Bold, s);
+                using var bb = new SolidBrush(isOn ? Color.FromArgb(255, 16, 16, 18) : Color.FromArgb(210, 220, 226, 236));
+                g.DrawString(isOn ? "CAPS" : "OFF", bf, bb, badgeRect, SfCenterCenter);
+            }
+            else
+            {
+                var popW = Math.Max(24f, rect.Right - popX - 16f * s);
+                using var pb = new SolidBrush(Color.FromArgb(246, 250, 250, 252));
+                g.DrawString(_popupTitle, pf, pb, new RectangleF(popX, rect.Y, popW, rect.Height), SfLeftCenter);
             }
             return;
         }
@@ -1457,6 +2555,21 @@ internal static class VectorNotchWindow
         var textX = hasArt ? artRect.Right + 10f * s : rect.X + 54f * s;
         var eqReserve = 58f * s;
         var textW = Math.Max(20f, rect.Right - textX - eqReserve);
+
+        LyricLine? activeLine = null;
+        double posSec = 0;
+        if (_musicLyrics.Count > 0 && _musicDurSec > 0)
+        {
+            posSec = LyricsService.EstimatePosition(
+                new NowPlayingInfo(_trackTitle, _musicArtist, _musicPlaying, null, null, "", _musicPosSec, _musicDurSec, _musicTimelineAt),
+                DateTimeOffset.UtcNow);
+            var idx = LyricsService.ActiveLineIndex(_musicLyrics, posSec);
+            if (idx >= 0 && !string.IsNullOrWhiteSpace(_musicLyrics[idx].Text))
+            {
+                activeLine = _musicLyrics[idx];
+            }
+        }
+
         if (peek)
         {
             var tf = UiFont(9.8f, FontStyle.Bold, s);
@@ -1464,12 +2577,43 @@ internal static class VectorNotchWindow
             {
                 g.DrawString(_trackTitle, tf, tb, new RectangleF(textX, rect.Y + 7f * s, textW, 18f * s), SfLeftCenter);
             }
-            var af = UiFont(8.2f, FontStyle.Regular, s);
-            using (var ab = new SolidBrush(Color.FromArgb(164, 170, 178, 196)))
+            if (activeLine != null && _skSurface != null)
             {
-                g.DrawString(string.IsNullOrWhiteSpace(_musicArtist) ? "Now Playing" : _musicArtist, af, ab,
-                    new RectangleF(textX, rect.Y + 25f * s, textW, 15f * s), SfLeftCenter);
+                SkiaLyricsRenderer.DrawKaraokeLine(
+                    _skSurface.Canvas,
+                    activeLine,
+                    posSec,
+                    new SKRect(textX, rect.Y + 24f * s, textX + textW, rect.Y + 42f * s),
+                    11.2f * s,
+                    isActive: true,
+                    baseAlpha: 0.96f,
+                    centerAlign: false,
+                    enableGlow: false,
+                    s,
+                    _phase);
             }
+            else
+            {
+                var af = UiFont(8.5f, FontStyle.Regular, s);
+                var subText = string.IsNullOrWhiteSpace(_musicArtist) ? "Now Playing" : _musicArtist;
+                using var ab = new SolidBrush(Color.FromArgb(164, 170, 178, 196));
+                g.DrawString(subText, af, ab, new RectangleF(textX, rect.Y + 25f * s, textW, 16f * s), SfLeftCenter);
+            }
+        }
+        else if (activeLine != null && _skSurface != null)
+        {
+            SkiaLyricsRenderer.DrawKaraokeLine(
+                _skSurface.Canvas,
+                activeLine,
+                posSec,
+                new SKRect(textX, rect.Y + 4f * s, textX + textW, rect.Bottom - 4f * s),
+                12.2f * s,
+                isActive: true,
+                baseAlpha: 0.98f,
+                centerAlign: false,
+                enableGlow: true,
+                s,
+                _phase);
         }
         else
         {
@@ -1579,10 +2723,15 @@ internal static class VectorNotchWindow
         }
         if (_hudState == HudState.Answer)
         {
-            var cx = right - 8f * s;
-            var r = 3.2f * s;
-            using var db = new SolidBrush(Color.FromArgb(230, accent.R, accent.G, accent.B));
-            g.FillEllipse(db, cx - r, cy - r, r * 2, r * 2);
+            var closeRect = new RectangleF(right - 24f * s, cy - 11f * s, 22f * s, 22f * s);
+            var hov = _hoverIndex == 91 || _pressedIndex == 91;
+            FillRounded(g, closeRect, 11f * s, Color.FromArgb(hov ? 44 : 20, 255, 255, 255));
+            using var xp = new Pen(Color.FromArgb(230, 240, 245, 255), 1.4f * s) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+            var m = 4.2f * s;
+            var cx = closeRect.X + closeRect.Width / 2f;
+            g.DrawLine(xp, cx - m, cy - m, cx + m, cy + m);
+            g.DrawLine(xp, cx + m, cy - m, cx - m, cy + m);
+            _hitZones.Add(new HitZone(closeRect, EndVoiceToResting, 91));
             return;
         }
         for (var i = 0; i < 3; i++)
@@ -1634,6 +2783,18 @@ internal static class VectorNotchWindow
         }
     }
 
+    private static SKBitmap? DecodeSkArtwork(byte[] bytes)
+    {
+        try
+        {
+            return SKBitmap.Decode(bytes);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
     private static Color CurrentAccent()
     {
         if (_voiceActive)
@@ -1658,18 +2819,19 @@ internal static class VectorNotchWindow
         var drive = (float)_smoothedLevel;
         var accent = CurrentAccent();
         var heart = _heartUntilTick > now;
+        var dizzy = _dizzyUntilTick > now;
         var isError = _voiceActive && _hudState == HudState.Error;
         var isDone = _voiceActive && _hudState == HudState.Done;
         var isWorking = _voiceActive && _hudState is HudState.Thinking or HudState.Acting;
         var isListening = _voiceActive && _hudState == HudState.Listening;
-        var activeLook = isDone || isError || isWorking || isListening || heart;
+        var activeLook = isDone || isError || isWorking || isListening || heart || dizzy;
         var avatarR = 13.5f * s;
 
         // Soft radial bloom behind the visor (caller clips to capsule)
         DrawRadialGlow(g, cx, cy, avatarR * 2.15f, accent, activeLook ? 92 : 55);
 
         // Expanding sonic ripple on state change / hover pop
-        if (_rippleProgress < 1.0)
+        if (_osAnimationsEnabled && _rippleProgress < 1.0)
         {
             var rr = avatarR * (0.92f + (float)_rippleProgress * 1.05f);
             var ra = (int)((1.0 - _rippleProgress) * 170);
@@ -1681,15 +2843,15 @@ internal static class VectorNotchWindow
         }
 
         // Subtle bob while listening or playing music
-        var bobY = isListening
+        var bobY = !_osAnimationsEnabled ? 0f : (isListening
             ? -drive * 1.6f * s
-            : (HasMusic ? (float)(Math.Sin(_phase * 1.8) * 0.9f * s) : 0f);
+            : (HasMusic ? (float)(Math.Sin(_phase * 1.8) * 0.9f * s) : 0f));
         var fy = cy + bobY;
 
         var mascot = GetMascotBitmap();
         if (mascot != null)
         {
-            var breathe = 1f + (isListening ? (float)(drive * 0.025) : 0f) + (float)(Math.Sin(_phase * 0.9) * 0.006);
+            var breathe = !_osAnimationsEnabled ? 1f : (1f + (isListening ? (float)(drive * 0.025) : 0f) + (float)(Math.Sin(_phase * 0.9) * 0.006));
             var imgSize = avatarR * 2.34f * breathe;
             var imgRect = new RectangleF(cx - imgSize / 2f, fy - imgSize / 2f + 0.4f * s, imgSize, imgSize);
 
@@ -1701,7 +2863,8 @@ internal static class VectorNotchWindow
 
                 var headState = g.Save();
                 g.TranslateTransform(cx, fy);
-                g.RotateTransform((float)(_gazeX * 5.0) + (HasMusic ? (float)(Math.Sin(_phase * 1.4) * 1.8) : 0f));
+                var wobble = dizzy && _osAnimationsEnabled ? (float)(Math.Sin(_phase * 3.5) * 8.0) : 0f;
+                g.RotateTransform((float)(_gazeX * 5.0) + wobble + (HasMusic && _osAnimationsEnabled ? (float)(Math.Sin(_phase * 1.4) * 1.8) : 0f));
                 g.ScaleTransform((float)(1.0 - Math.Abs(_gazeX) * 0.05), (float)(1.0 - Math.Abs(_gazeY) * 0.04));
                 g.TranslateTransform(-cx, -fy);
 
@@ -1715,7 +2878,19 @@ internal static class VectorNotchWindow
                 var imgEyeY = imgRect.Y + imgRect.Height * 0.515f;
                 var eyeR = avatarR * 0.19f;
 
-                if (heart)
+                if (dizzy)
+                {
+                    using var lidBrush = new SolidBrush(Color.FromArgb(242, 255, 232, 222));
+                    using var dizzyPen = new Pen(Color.FromArgb(255, 32, 28, 60), 1.35f * s) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+                    for (var side = 0; side < 2; side++)
+                    {
+                        var ex = side == 0 ? leftEx : rightEx;
+                        g.FillEllipse(lidBrush, ex - eyeR * 1.1f, imgEyeY - eyeR * 0.8f, eyeR * 2.2f, eyeR * 1.6f);
+                        g.DrawLine(dizzyPen, ex - eyeR * 0.7f, imgEyeY - eyeR * 0.55f, ex + eyeR * 0.7f, imgEyeY + eyeR * 0.55f);
+                        g.DrawLine(dizzyPen, ex + eyeR * 0.7f, imgEyeY - eyeR * 0.55f, ex - eyeR * 0.7f, imgEyeY + eyeR * 0.55f);
+                    }
+                }
+                else if (heart)
                 {
                     var hx = (float)(_gazeX * avatarR * 0.08);
                     DrawHeart(g, leftEx + hx, imgEyeY, eyeR * 1.2f, Color.FromArgb(255, 255, 86, 132));
@@ -1774,7 +2949,7 @@ internal static class VectorNotchWindow
             ? Color.FromArgb(205, 255, 92, 138)
             : isStatusRing ? Color.FromArgb(190, accent.R, accent.G, accent.B) : Color.FromArgb(30, 255, 255, 255);
         using var ringPen = new Pen(ringColor, 1.15f * s) { StartCap = LineCap.Round, EndCap = LineCap.Round };
-        if (isWorking)
+        if (isWorking && _osAnimationsEnabled)
         {
             var startDeg = (float)((_phase * 42.0) % 360.0);
             g.DrawArc(ringPen, cx - avatarR, fy - avatarR, avatarR * 2f, avatarR * 2f, startDeg, 230f);
@@ -1865,7 +3040,13 @@ internal static class VectorNotchWindow
         for (var side = -1; side <= 1; side += 2)
         {
             var ex = cx + side * eyeOffsetX;
-            if (heart)
+            if (_dizzyUntilTick > Environment.TickCount64)
+            {
+                using var dizzyPen = new Pen(Color.FromArgb(255, 32, 28, 60), 1.5f * s) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+                g.DrawLine(dizzyPen, ex - 1.8f * s, eyeY - 1.6f * s, ex + 1.8f * s, eyeY + 1.6f * s);
+                g.DrawLine(dizzyPen, ex + 1.8f * s, eyeY - 1.6f * s, ex - 1.8f * s, eyeY + 1.6f * s);
+            }
+            else if (heart)
             {
                 DrawHeart(g, ex, eyeY, 2.3f * s, Color.FromArgb(255, 255, 86, 132));
             }
@@ -2160,10 +3341,32 @@ internal static class VectorNotchWindow
         g.FillPath(brush, path);
     }
 
-    private static GraphicsPath TopFlushNotchPath(RectangleF bounds, float radius)
+    private static GraphicsPath TopFlushNotchPath(RectangleF bounds, float radius, float shoulderW = 0f)
     {
         var path = new GraphicsPath();
         var d = Math.Max(1f, Math.Min(radius * 2f, Math.Min(bounds.Width, bounds.Height)));
+        if (shoulderW > 0.5f)
+        {
+            var sh = Math.Min(shoulderW, bounds.Height * 0.4f);
+            path.AddLine(bounds.Left - shoulderW, bounds.Top, bounds.Right + shoulderW, bounds.Top);
+            path.AddBezier(
+                bounds.Right + shoulderW, bounds.Top,
+                bounds.Right + shoulderW * 0.35f, bounds.Top,
+                bounds.Right, bounds.Top + sh * 0.35f,
+                bounds.Right, bounds.Top + sh);
+            path.AddLine(bounds.Right, bounds.Top + sh, bounds.Right, bounds.Bottom - d / 2f);
+            path.AddArc(new RectangleF(bounds.Right - d, bounds.Bottom - d, d, d), 0, 90);
+            path.AddLine(bounds.Right - d / 2f, bounds.Bottom, bounds.Left + d / 2f, bounds.Bottom);
+            path.AddArc(new RectangleF(bounds.Left, bounds.Bottom - d, d, d), 90, 90);
+            path.AddLine(bounds.Left, bounds.Bottom - d / 2f, bounds.Left, bounds.Top + sh);
+            path.AddBezier(
+                bounds.Left, bounds.Top + sh,
+                bounds.Left, bounds.Top + sh * 0.35f,
+                bounds.Left - shoulderW * 0.35f, bounds.Top,
+                bounds.Left - shoulderW, bounds.Top);
+            path.CloseFigure();
+            return path;
+        }
         path.AddLine(bounds.Left, bounds.Top, bounds.Right, bounds.Top);
         path.AddLine(bounds.Right, bounds.Top, bounds.Right, bounds.Bottom - d / 2f);
         path.AddArc(new RectangleF(bounds.Right - d, bounds.Bottom - d, d, d), 0, 90);
@@ -2200,10 +3403,59 @@ internal static class VectorNotchWindow
     [StructLayout(LayoutKind.Sequential)] private struct BITMAPINFO { public int biSize, biWidth, biHeight; public short biPlanes, biBitCount; public int biCompression, biSizeImage, biXPelsPerMeter, biYPelsPerMeter, biClrUsed, biClrImportant; }
     [StructLayout(LayoutKind.Sequential)] private struct TRACKMOUSEEVENT { public int cbSize; public uint dwFlags; public IntPtr hwndTrack; public uint dwHoverTime; }
 
+    private static bool AreOsAnimationsEnabled(long now)
+    {
+        if (now - _lastAnimCheckTick >= 5000)
+        {
+            _lastAnimCheckTick = now;
+            try
+            {
+                if (SystemParametersInfo(0x1042, 0, out var enabled, 0))
+                {
+                    _osAnimationsEnabled = enabled;
+                }
+            }
+            catch { }
+        }
+        return _osAnimationsEnabled;
+    }
+
+    private static string TrimLeftToFit(Graphics g, string text, Font font, float maxWidth)
+    {
+        if (string.IsNullOrEmpty(text) || maxWidth <= 0) return text;
+        if (g.MeasureString(text, font, int.MaxValue, SfLeftCenter).Width <= maxWidth) return text;
+
+        var lo = 1;
+        var hi = text.Length;
+        var best = "...";
+        while (lo <= hi)
+        {
+            var mid = (lo + hi) / 2;
+            var candidate = "..." + text.Substring(text.Length - mid);
+            if (g.MeasureString(candidate, font, int.MaxValue, SfLeftCenter).Width <= maxWidth)
+            {
+                best = candidate;
+                lo = mid + 1;
+            }
+            else
+            {
+                hi = mid - 1;
+            }
+        }
+        return best;
+    }
+
     [DllImport("gdi32.dll")] private static extern IntPtr CreateDIBSection(IntPtr hdc, ref BITMAPINFO pbmi, uint iUsage, out IntPtr ppvBits, IntPtr hSection, uint dwOffset);
+    [DllImport("user32.dll", SetLastError = true)] private static extern bool SystemParametersInfo(uint uiAction, uint uiParam, out bool pvParam, uint fWinIni);
 
     [DllImport("user32.dll")] private static extern bool GetCursorPos(out POINT lpPoint);
+    [DllImport("user32.dll")] private static extern bool ScreenToClient(IntPtr hWnd, ref POINT lpPoint);
     [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int vKey);
+    [DllImport("user32.dll")] private static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
+    [DllImport("user32.dll")] private static extern bool LockWorkStation();
+    [DllImport("shell32.dll")] private static extern void DragAcceptFiles(IntPtr hWnd, bool fAccept);
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)] private static extern uint DragQueryFile(IntPtr hDrop, uint iFile, System.Text.StringBuilder? lpszFile, uint cch);
+    [DllImport("shell32.dll")] private static extern void DragFinish(IntPtr hDrop);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern ushort RegisterClassEx(ref WNDCLASSEX lpwcx);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr CreateWindowEx(int exStyle, string cls, string title, int style, int x, int y, int w, int h, IntPtr parent, IntPtr menu, IntPtr inst, IntPtr param);
     [DllImport("user32.dll")] private static extern IntPtr DefWindowProc(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
@@ -2216,6 +3468,8 @@ internal static class VectorNotchWindow
     [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] private static extern int GetSystemMetrics(int nIndex);
     [DllImport("user32.dll")] private static extern uint GetDpiForWindow(IntPtr hwnd);
+    [DllImport("shcore.dll")] private static extern int GetDpiForMonitor(IntPtr hmonitor, int dpiType, out uint dpiX, out uint dpiY);
+    [DllImport("user32.dll")] private static extern bool DestroyWindow(IntPtr hWnd);
     [DllImport("user32.dll")] private static extern IntPtr GetDC(IntPtr hWnd);
     [DllImport("user32.dll")] private static extern int ReleaseDC(IntPtr hWnd, IntPtr hDC);
     [DllImport("user32.dll")] private static extern bool UpdateLayeredWindow(IntPtr hwnd, IntPtr hdcDst, ref POINT pptDst, ref SIZE psize, IntPtr hdcSrc, ref POINT pprSrc, int crKey, ref BLENDFUNCTION pblend, int dwFlags);

@@ -478,7 +478,9 @@ class PhoneHub:
                 kind = msg.get("type")
                 if kind == "phone.pair":
                     if _safe(str(msg.get("name") or "")):
+                        self.phones.discard(phone)
                         phone = str(msg["name"])
+                        self.phones.add(phone)
                     await ws.send(
                         json.dumps({"type": "phone.paired", "name": self._name, "history": self.history_rows(10)})
                     )

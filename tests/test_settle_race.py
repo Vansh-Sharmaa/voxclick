@@ -241,7 +241,7 @@ def test_a_frame_captured_before_the_click_is_still_no_change_after_a_later_fail
 
 
 def test_settle_reports_a_verdict_for_the_last_acting_line(monkeypatch):
-    # OpenSky-style per-step verdict: an acting line that leaves the screen
+    # Per-step verdict: an acting line that leaves the screen
     # unchanged says so to the model once, and the verdict names it.
     from test_stop_before_send import build, dispatch
 

@@ -95,9 +95,9 @@ class Executor:
             self.backend.post(ev)
             posted = index
             if self.live and ev.kind == "unicode":
-                # Backends pace each chunk synchronously. Let queued stops run
-                # before the next chunk or a following command such as Enter.
-                await asyncio.sleep(0)
+                # Pace each unicode chunk asynchronously so queued stops and
+                # user-input checks can run before the next chunk or command.
+                await asyncio.sleep(0.004)
                 if self.killswitch.stopped:
                     res.error = "stopped by kill switch"
                     break

@@ -308,7 +308,7 @@ public sealed class OverlayManager : IDisposable
 
         if (_answerHud == null || _answerHud.IsClosed)
         {
-            _answerHud = new VoiceOverlayWindow();
+            _answerHud = new VoiceOverlayWindow(showInitialListening: false);
         }
 
         _answerHud.ShowAnswer(text.Trim());
@@ -342,7 +342,10 @@ public sealed class OverlayManager : IDisposable
     {
         try
         {
-            _answerHud?.HidePill();
+            if (_answerHud != null && !_answerHud.IsClosed && _answerHud.CurrentState == HudState.Answer)
+            {
+                _answerHud.HidePill();
+            }
         }
         catch
         {

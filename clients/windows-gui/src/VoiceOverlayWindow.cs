@@ -79,7 +79,7 @@ public sealed class VoiceOverlayWindow : Window
     private double _capH = 8, _fromCapH = 8, _toCapH = MinHeightDip;
     private bool _hasBodyNow;
 
-    public VoiceOverlayWindow()
+    public VoiceOverlayWindow(bool showInitialListening = true)
     {
         Title = Loc.Get("voice.title");
 
@@ -439,12 +439,16 @@ public sealed class VoiceOverlayWindow : Window
 
         // Delegate initial Listening pill to the unified anti-aliased VectorNotchWindow
         NotchDockWindow.Current?.SetSuppressedByVoice(true);
-        VectorNotchWindow.ShowVoiceState(HudState.Listening, "Listening", null);
+        if (showInitialListening)
+        {
+            VectorNotchWindow.ShowVoiceState(HudState.Listening, "Listening", null);
+        }
         _visible = false;
 
         Closed += (_, _) =>
         {
             _closed = true;
+            VectorNotchWindow.SetSuppressedByAnswer(false);
             VectorNotchWindow.EndVoiceToResting();
             NotchDockWindow.Current?.SetSuppressedByVoice(false);
             if (_themeHandler != null)
@@ -601,8 +605,13 @@ public sealed class VoiceOverlayWindow : Window
                 : new Thickness(14, 5, 14, 7);
         }
 
-        if (state != HudState.Answer)
+        if (state == HudState.Answer)
         {
+            _replyPlacement = NotchTaskStore.Load().ReplyPlacement;
+        }
+        if (state != HudState.Answer || !string.Equals(_replyPlacement, "Cursor", StringComparison.OrdinalIgnoreCase))
+        {
+            VectorNotchWindow.SetSuppressedByAnswer(false);
             if (_visible)
             {
                 _visible = false;
@@ -612,6 +621,7 @@ public sealed class VoiceOverlayWindow : Window
             VectorNotchWindow.ShowVoiceState(state, HudPresentation.ResolveLabel(state, header), body);
             return;
         }
+        VectorNotchWindow.SetSuppressedByAnswer(true);
         VectorNotchWindow.EndVoiceToResting();
         UpdateFaceExpression(state);
 
@@ -1145,6 +1155,7 @@ public sealed class VoiceOverlayWindow : Window
     }
 
     public bool IsClosed => _closed;
+    public HudState CurrentState => _state;
 
     /// <summary>Hides the HUD with a short fade-out, then reuses the window next time.</summary>
     public void HidePill()
@@ -1169,11 +1180,12 @@ public sealed class VoiceOverlayWindow : Window
 
     private async Task CloseAfterRetractAsync()
     {
+        var token = _stateToken;
         try { await Task.Delay(HudMotion.PillExitMs + 45); } catch { return; }
-        if (_closed) return;
+        if (_closed || token != _stateToken) return;
         DispatcherQueue.TryEnqueue(() =>
         {
-            if (_closed) return;
+            if (_closed || token != _stateToken) return;
             try { Close(); } catch { }
         });
     }
@@ -1181,6 +1193,7 @@ public sealed class VoiceOverlayWindow : Window
     private void HidePillCore()
     {
         if (_closed) return;
+        VectorNotchWindow.SetSuppressedByAnswer(false);
         VectorNotchWindow.EndVoiceToResting();
         if (!_visible) return;
 

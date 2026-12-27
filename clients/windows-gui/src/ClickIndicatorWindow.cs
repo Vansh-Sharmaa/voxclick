@@ -45,15 +45,28 @@ internal static class ClickIndicatorWindow
 
     private static IntPtr _hwnd;
     private static WndProcDelegate? _wndProc;
-    private static int _size, _elapsed;
+    private static int _size, _winW, _elapsed;
     private static int _fromX, _fromY, _toX, _toY;
     private static bool _gliding;
+    private static string _label = "";
     private static long _startTick;
     private static long _lastShownTick;
     private static int _lastCenterX, _lastCenterY;
     private static bool _hasLast;
 
-    public static void Show(int screenX, int screenY)
+    internal static (int X, int Y) ComputeArcPoint(int fromX, int fromY, int toX, int toY, double t)
+    {
+        var eased = HudMotion.EaseOutCubic(HudMotion.Clamp01(t));
+        var dx = toX - fromX;
+        var dy = toY - fromY;
+        var dist = Math.Sqrt(dx * dx + dy * dy);
+        var arcLift = Math.Sin(eased * Math.PI) * Math.Min(64.0, dist * 0.22);
+        return (
+            HudMotion.LerpInt(fromX, toX, eased),
+            HudMotion.LerpInt(fromY, toY, eased) - (int)Math.Round(arcLift));
+    }
+
+    public static void Show(int screenX, int screenY, string? label = null)
     {
         EnsureWindow();
         if (_hwnd == IntPtr.Zero)
@@ -64,6 +77,10 @@ internal static class ClickIndicatorWindow
         var dpi = GetDpiForWindow(_hwnd);
         var scale = dpi > 0 ? dpi / 96.0 : 1.0;
         _size = (int)Math.Round(64 * scale);
+        _label = (label ?? string.Empty).Trim();
+        _winW = _label.Length > 0
+            ? _size + (int)Math.Round(Math.Clamp(_label.Length * 7.5 + 24, 56, 180) * scale)
+            : _size;
 
         var now = Environment.TickCount64;
         _toX = screenX - _size / 2;
@@ -83,7 +100,7 @@ internal static class ClickIndicatorWindow
         _elapsed = 0;
         _startTick = now;
 
-        SetWindowPos(_hwnd, HwndTopmost, _fromX, _fromY, _size, _size, SwpNoActivate);
+        SetWindowPos(_hwnd, HwndTopmost, _fromX, _fromY, _winW, _size, SwpNoActivate);
         SetLayeredWindowAttributes(_hwnd, KeyColorRef, 0, LwaColorKey | LwaAlpha);
         ShowWindow(_hwnd, SwShowNoActivate);
         SetTimer(_hwnd, TimerId, HudMotion.FrameMs, IntPtr.Zero);
@@ -160,14 +177,9 @@ internal static class ClickIndicatorWindow
                 {
                     if (_gliding && _elapsed < HudMotion.ClickApproachMs)
                     {
-                        var t = HudMotion.EaseOutCubic(HudMotion.Progress(_elapsed, HudMotion.ClickApproachMs));
-                        var dx = _toX - _fromX;
-                        var dy = _toY - _fromY;
-                        var dist = Math.Sqrt(dx * dx + dy * dy);
-                        var arcLift = Math.Sin(t * Math.PI) * Math.Min(64.0, dist * 0.22);
-                        var x = HudMotion.LerpInt(_fromX, _toX, t);
-                        var y = HudMotion.LerpInt(_fromY, _toY, t) - (int)Math.Round(arcLift);
-                        SetWindowPos(hWnd, HwndTopmost, x, y, _size, _size, SwpNoActivate);
+                        var t = HudMotion.Progress(_elapsed, HudMotion.ClickApproachMs);
+                        var (x, y) = ComputeArcPoint(_fromX, _fromY, _toX, _toY, t);
+                        SetWindowPos(hWnd, HwndTopmost, x, y, _winW, _size, SwpNoActivate);
                     }
                     SetLayeredWindowAttributes(hWnd, KeyColorRef, AlphaAt(_elapsed), LwaColorKey | LwaAlpha);
                     InvalidateRect(hWnd, IntPtr.Zero, false);
@@ -238,6 +250,23 @@ internal static class ClickIndicatorWindow
             using (var ringHalo = new Pen(WithAlpha(haloColor, 230), ringWidth + 2.5f))
             {
                 g.DrawEllipse(ringHalo, cx - ringR, cy - ringR, ringR * 2, ringR * 2);
+            }
+
+            if (_label.Length > 0 && _winW > _size)
+            {
+                var pillRect = new RectangleF(_size * 0.85f, cy - 12f, _winW - _size * 0.90f, 24f);
+                using var pillPath = new GraphicsPath();
+                var d = 24f;
+                pillPath.AddArc(pillRect.X, pillRect.Y, d, d, 90, 180);
+                pillPath.AddArc(pillRect.Right - d, pillRect.Y, d, d, 270, 180);
+                pillPath.CloseFigure();
+                using var bg = new SolidBrush(Color.FromArgb(240, 10, 10, 14));
+                g.FillPath(bg, pillPath);
+                using var pen = new Pen(Color.FromArgb(90, 255, 255, 255), 1f);
+                g.DrawPath(pen, pillPath);
+                using var font = new Font("Segoe UI", 8.5f, FontStyle.Bold);
+                using var textBrush = new SolidBrush(Color.FromArgb(245, 250, 250, 252));
+                g.DrawString(_label, font, textBrush, pillRect, new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter });
             }
             using (var ringPen = new Pen(WithAlpha(ringColor, 255), ringWidth))
             {

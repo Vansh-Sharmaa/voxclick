@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.InteropServices;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.UI.Xaml;
@@ -521,6 +523,19 @@ internal static class SettingsUi
     }
 
     public static TextBlock Caption(string text) => UiKit.Text(text, UiTextStyle.Caption, wrap: true);
+
+    internal static void AttachEscRevert(TextBox box, string initialValue)
+    {
+        var baseline = initialValue ?? string.Empty;
+        box.GotFocus += (_, _) => baseline = box.Text ?? string.Empty;
+        box.KeyDown += (_, e) =>
+        {
+            if (e.Key != global::Windows.System.VirtualKey.Escape) return;
+            box.Text = baseline;
+            box.SelectionStart = baseline.Length;
+            e.Handled = true;
+        };
+    }
 }
 
 // Settings Pages
@@ -629,6 +644,7 @@ public sealed partial class ConnectionSettingsPage : Page, ISettingsPageWithSave
         var baseUrlBox = UiKit.TextInput(
             "e.g. http://localhost:20128/v1 (9Router) — empty = provider default",
             savedBaseUrl);
+        SettingsUi.AttachEscRevert(baseUrlBox, baseUrlBox.Text);
 
         var presetBaseUrls = providers
             .Select(p => ModelEndpoints.NormalizeBaseUrl(BrainLaunch.ProviderForName(p)?.DefaultBaseUrl ?? ""))
@@ -1066,11 +1082,13 @@ public sealed partial class PhoneSettingsPage : Page
         var hubUrl = UiKit.TextInput(
             $"e.g. {BrainLaunch.DefaultBrainUrl}",
             _state?.BrainUrl ?? "");
+        SettingsUi.AttachEscRevert(hubUrl, hubUrl.Text);
 
         // The phone pair URL was generated at pairing time; just show it.
         var pairUrl = UiKit.TextInput(
             "Displays the URL the Android app should open; read-only",
             "");
+        SettingsUi.AttachEscRevert(pairUrl, pairUrl.Text);
 
         var sensitiveSwitch = new ToggleSwitch
         {
@@ -1119,6 +1137,10 @@ public sealed partial class PermissionsSettingsPage : Page
     private ToggleSwitch _autoMicToggle = null!;
     private TextBlock _micStatus = null!;
     private ProgressBar _micLevel = null!;
+    private Border _micGuardBanner = null!;
+    private TextBlock _micGuardText = null!;
+    private int _lastWorkingMicIndex;
+    private int _micProbeSeq;
     private bool _updatingMicControls;
 
     public PermissionsSettingsPage(AppState state)
@@ -1188,7 +1210,10 @@ public sealed partial class PermissionsSettingsPage : Page
                 StreamingMicCapture.WritePreference("");
                 _updatingMicControls = true;
                 _deviceCombo.SelectedIndex = 0;
+                _deviceCombo.IsEnabled = false;
+                _lastWorkingMicIndex = 0;
                 _updatingMicControls = false;
+                _micGuardBanner.Visibility = Visibility.Collapsed;
             }
             else if (_deviceCombo.SelectedIndex <= 0 && _deviceCombo.Items.Count > 1)
             {
@@ -1208,25 +1233,13 @@ public sealed partial class PermissionsSettingsPage : Page
         _deviceCombo.SelectionChanged += (_, _) =>
         {
             if (_updatingMicControls || _deviceCombo.SelectedIndex < 0) return;
-            if (_deviceCombo.SelectedIndex == 0)
-            {
-                _updatingMicControls = true;
-                _autoMicToggle.IsOn = true;
-                _updatingMicControls = false;
-                StreamingMicCapture.WritePreference("");
-                return;
-            }
-            var index = _deviceCombo.SelectedIndex - 1;
-            if (index < 0 || index >= _devices.Count) return;
-            var device = _devices[index];
-            _updatingMicControls = true;
-            _autoMicToggle.IsOn = false;
-            _updatingMicControls = false;
-            _deviceCombo.IsEnabled = true;
-            StreamingMicCapture.WritePreference(device.Id);
-            _micStatus.Text = $"Pinned to {device.Name}. It will be used on the next voice session.";
+            _ = SwitchMicWithGuardAsync(_deviceCombo.SelectedIndex);
         };
         panel.Children.Add(UiKit.Field("Microphone", _deviceCombo));
+
+        _micGuardBanner = UiKit.StatusBanner(out _micGuardText);
+        _micGuardBanner.Visibility = Visibility.Collapsed;
+        panel.Children.Add(_micGuardBanner);
 
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = UiTokens.Space2 };
         var refreshBtn = SettingsUi.SmallButton("Refresh devices");
@@ -1273,6 +1286,7 @@ public sealed partial class PermissionsSettingsPage : Page
             }
             _updatingMicControls = true;
             _deviceCombo.SelectedIndex = selected;
+            _lastWorkingMicIndex = selected;
             _autoMicToggle.IsOn = selected == 0;
             _deviceCombo.IsEnabled = selected != 0;
             _updatingMicControls = false;
@@ -1282,6 +1296,77 @@ public sealed partial class PermissionsSettingsPage : Page
         {
             _micStatus.Text = "Could not list microphones: " + ex.Message;
         }
+    }
+
+    private async Task SwitchMicWithGuardAsync(int targetIndex)
+    {
+        var previousIndex = _lastWorkingMicIndex;
+        if (previousIndex < 0 || previousIndex > _devices.Count) previousIndex = 0;
+        var previousPref = previousIndex == 0 ? "" : _devices[previousIndex - 1].Id;
+        var previousName = previousIndex == 0 ? "Automatic (Windows default)" : _devices[previousIndex - 1].Name;
+
+        if (targetIndex < 0 || targetIndex > _devices.Count) return;
+        var targetPref = targetIndex == 0 ? "" : _devices[targetIndex - 1].Id;
+        var targetName = targetIndex == 0 ? "Automatic (Windows default)" : _devices[targetIndex - 1].Name;
+
+        _updatingMicControls = true;
+        _autoMicToggle.IsOn = targetIndex == 0;
+        _deviceCombo.IsEnabled = targetIndex != 0;
+        _updatingMicControls = false;
+
+        _micGuardBanner.Visibility = Visibility.Visible;
+        UiKit.SetStatusBanner(_micGuardBanner, _micGuardText, $"Testing {targetName}...", UiStatusTone.Pending);
+
+        var seq = Interlocked.Increment(ref _micProbeSeq);
+        StreamingMicCapture.WritePreference(targetPref);
+
+        var opened = false;
+        double peak = 0;
+        try
+        {
+            using var mic = new StreamingMicCapture();
+            opened = await mic.StartAsync(targetPref);
+            if (opened)
+            {
+                await Task.Delay(350);
+                peak = mic.PeakLevel;
+                mic.Stop();
+            }
+        }
+        catch
+        {
+            opened = false;
+        }
+
+        if (seq != _micProbeSeq) return;
+
+        if (!opened || peak <= 0)
+        {
+            StreamingMicCapture.WritePreference(previousPref);
+            _updatingMicControls = true;
+            _deviceCombo.SelectedIndex = previousIndex;
+            _autoMicToggle.IsOn = previousIndex == 0;
+            _deviceCombo.IsEnabled = previousIndex != 0;
+            _updatingMicControls = false;
+
+            var reason = !opened ? "could not open" : "produced zero signal";
+            _micGuardBanner.Visibility = Visibility.Visible;
+            UiKit.SetStatusBanner(_micGuardBanner, _micGuardText,
+                $"'{targetName}' {reason}. Reverted to {previousName}.",
+                UiStatusTone.Error);
+            return;
+        }
+
+        _lastWorkingMicIndex = targetIndex;
+        _micGuardBanner.Visibility = Visibility.Visible;
+        UiKit.SetStatusBanner(_micGuardBanner, _micGuardText,
+            targetIndex == 0
+                ? "Using Automatic (Windows default) microphone."
+                : $"Switched microphone to {targetName}.",
+            UiStatusTone.Success);
+        _micStatus.Text = targetIndex == 0
+            ? "Following Windows default input device."
+            : $"Pinned to {targetName}. It will be used on the next voice session.";
     }
 
     private async Task TestMicAsync(Button button)
@@ -1501,6 +1586,7 @@ public sealed partial class PreferencesSettingsPage : Page
             minHeight: 92);
         wakeBox.AcceptsReturn = true;
         wakeBox.TextWrapping = TextWrapping.Wrap;
+        SettingsUi.AttachEscRevert(wakeBox, wakeBox.Text);
         var wakeStatus = UiKit.Text(
             "The desktop listener owns wake detection; the brain wake gate stays off so a phrase never starts a turn twice.",
             UiTextStyle.Caption,
@@ -1613,6 +1699,7 @@ public sealed partial class PreferencesSettingsPage : Page
         instructionsBox.Height = 108;
         instructionsBox.AcceptsReturn = true;
         instructionsBox.TextWrapping = TextWrapping.Wrap;
+        SettingsUi.AttachEscRevert(instructionsBox, instructionsBox.Text);
         instructionsBox.TextChanged += (s, e) => settings.Set("CustomInstructions", instructionsBox.Text);
 
         var interactionSection = SettingsUi.Card(
@@ -1628,6 +1715,58 @@ public sealed partial class PreferencesSettingsPage : Page
             languageField,
             UiKit.Field("Custom instructions", instructionsBox));
 
+        var notchState = NotchTaskStore.Load();
+        var notchShapeOptions = new[] { "Notch", "Island" };
+        var notchShapeCombo = SettingsUi.Combo(notchShapeOptions);
+        notchShapeCombo.SelectedItem = notchShapeOptions.Contains(notchState.NotchShape) ? notchState.NotchShape : notchShapeOptions[0];
+        notchShapeCombo.SelectionChanged += (_, _) =>
+        {
+            if (notchShapeCombo.SelectedItem is string shape)
+            {
+                var latest = NotchTaskStore.Load();
+                latest.NotchShape = shape;
+                NotchTaskStore.Save(latest);
+                VectorNotchWindow.SetLook(latest.NotchShape, latest.NotchMaterial);
+            }
+        };
+
+        var notchMaterialOptions = new[] { "Solid", "Glass" };
+        var notchMaterialCombo = SettingsUi.Combo(notchMaterialOptions);
+        notchMaterialCombo.SelectedItem = notchMaterialOptions.Contains(notchState.NotchMaterial) ? notchState.NotchMaterial : notchMaterialOptions[0];
+        notchMaterialCombo.SelectionChanged += (_, _) =>
+        {
+            if (notchMaterialCombo.SelectedItem is string material)
+            {
+                var latest = NotchTaskStore.Load();
+                latest.NotchMaterial = material;
+                NotchTaskStore.Save(latest);
+                VectorNotchWindow.SetLook(latest.NotchShape, latest.NotchMaterial);
+            }
+        };
+
+        var snapNotchButton = SettingsUi.SmallButton(
+            "Snap Notch to Top",
+            () => VectorNotchWindow.SnapHome(),
+            AppIconKind.ChevronUp);
+
+        var notchSection = SettingsUi.Card(
+            "Notch",
+            "Shape, material, and screen placement for the desktop notch.",
+            UiKit.Field(
+                "Notch shape",
+                notchShapeCombo,
+                "Notch docks at the top edge with MacBook-style shoulders; Island floats as a rounded capsule."),
+            UiKit.Field(
+                "Notch material",
+                notchMaterialCombo,
+                "Solid uses pure OLED black; Glass uses a frosted translucent finish."),
+            SettingsUi.Divider(),
+            SettingsUi.Row(
+                "Snap to top-center",
+                "Return a detached desktop pill to its top-center home position.",
+                snapNotchButton,
+                AppIconKind.Monitor));
+
         Content = SettingsUi.Page(
             Loc.Get("settings.pagePreferences"),
             Loc.Get("settings.pagePreferencesSubtitle"),
@@ -1635,7 +1774,8 @@ public sealed partial class PreferencesSettingsPage : Page
             voiceSection,
             plansSection,
             interactionSection,
-            assistantSection);
+            assistantSection,
+            notchSection);
     }
 }
 
@@ -1666,6 +1806,7 @@ public sealed partial class PracticeSettingsPage : Page
         toggle.Toggled += (_, _) => status.Text = $"Sample Switch: {(toggle.IsOn ? "ON" : "OFF")}";
 
         var sampleBox = UiKit.TextInput("Sample input box...");
+        SettingsUi.AttachEscRevert(sampleBox, sampleBox.Text);
         var runDemoBtn = UiKit.PrimaryButton("Run \"click Test Button\"", () => _state.Ask("click Test Button"));
         runDemoBtn.HorizontalAlignment = HorizontalAlignment.Left;
 
@@ -1707,6 +1848,7 @@ public sealed partial class MemoryPrivacySettingsPage : Page
 
     private void InitializeComponent()
     {
+        SettingsUi.AttachEscRevert(_factSearchBox, _factSearchBox.Text);
         _factSearchBox.TextChanged += (_, _) => RenderFacts();
 
         var destinationsCard = SettingsUi.Card(
@@ -2124,6 +2266,7 @@ public sealed partial class HistorySettingsPage : Page
     private void InitializeComponent()
     {
         var searchBox = UiKit.TextInput("Search command history...");
+        SettingsUi.AttachEscRevert(searchBox, searchBox.Text);
         var list = new StackPanel { Spacing = 8 };
 
         void Render(string filter)
@@ -2177,6 +2320,7 @@ public sealed partial class AppNotesSettingsPage : Page
         notesBox.Height = 260;
         notesBox.AcceptsReturn = true;
         notesBox.TextWrapping = TextWrapping.Wrap;
+        SettingsUi.AttachEscRevert(notesBox, notesBox.Text);
         notesBox.TextChanged += (_, _) =>
         {
             try
@@ -3373,7 +3517,6 @@ public sealed partial class GeneralSettingsPage : Page
 
 public sealed partial class ModelsSettingsPage : Page, ISettingsPageWithSave
 {
-    private AppState? _state;
     private ComboBox _providerCombo = null!;
     private ComboBox _modelCombo = null!;
     private TextBox _customModelBox = null!;
@@ -3539,6 +3682,7 @@ public sealed partial class ModelsSettingsPage : Page, ISettingsPageWithSave
             Path = new PropertyPath(nameof(AppState.FallbackProviders)),
             Mode = Microsoft.UI.Xaml.Data.BindingMode.TwoWay
         });
+        SettingsUi.AttachEscRevert(fallbackBox, fallbackBox.Text);
         var offlineBox = UiKit.TextInput("e.g. ollama:qwen3:8b");
         offlineBox.SetBinding(TextBox.TextProperty, new Microsoft.UI.Xaml.Data.Binding
         {
@@ -3546,6 +3690,7 @@ public sealed partial class ModelsSettingsPage : Page, ISettingsPageWithSave
             Path = new PropertyPath(nameof(AppState.OfflineProvider)),
             Mode = Microsoft.UI.Xaml.Data.BindingMode.TwoWay
         });
+        SettingsUi.AttachEscRevert(offlineBox, offlineBox.Text);
 
         var fastModelBox = UiKit.TextInput("e.g. gemini:gemini-2.5-flash-lite or claude-haiku-4-5");
         fastModelBox.SetBinding(TextBox.TextProperty, new Microsoft.UI.Xaml.Data.Binding
@@ -3554,6 +3699,7 @@ public sealed partial class ModelsSettingsPage : Page, ISettingsPageWithSave
             Path = new PropertyPath(nameof(AppState.FastModel)),
             Mode = Microsoft.UI.Xaml.Data.BindingMode.TwoWay
         });
+        SettingsUi.AttachEscRevert(fastModelBox, fastModelBox.Text);
 
         var fallbackSection = SettingsUi.Card(
             "Provider Fallback & Offline Degrade",
@@ -3565,6 +3711,7 @@ public sealed partial class ModelsSettingsPage : Page, ISettingsPageWithSave
         Content = SettingsUi.Page(
             Loc.Get("settings.pageModels"),
             Loc.Get("settings.pageModelsSubtitle"),
+            BuildHardwareFitBadge(),
             providerSection,
             fallbackSection,
             keysSection,
@@ -3572,6 +3719,57 @@ public sealed partial class ModelsSettingsPage : Page, ISettingsPageWithSave
             claudeSection,
             usageSection,
             infoSection);
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MEMORYSTATUSEX
+    {
+        public uint dwLength;
+        public uint dwMemoryLoad;
+        public ulong ullTotalPhys;
+        public ulong ullAvailPhys;
+        public ulong ullTotalPageFile;
+        public ulong ullAvailPageFile;
+        public ulong ullTotalVirtual;
+        public ulong ullAvailVirtual;
+        public ulong ullAvailExtendedVirtual;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GlobalMemoryStatusEx(ref MEMORYSTATUSEX lpBuffer);
+
+    private static UIElement BuildHardwareFitBadge()
+    {
+        var mem = new MEMORYSTATUSEX { dwLength = (uint)Marshal.SizeOf<MEMORYSTATUSEX>() };
+        string message;
+        UiStatusTone tone;
+        if (!GlobalMemoryStatusEx(ref mem) || mem.ullTotalPhys == 0)
+        {
+            message = "System RAM: unavailable";
+            tone = UiStatusTone.Neutral;
+        }
+        else
+        {
+            var totalGb = (int)Math.Round(mem.ullTotalPhys / (1024.0 * 1024.0 * 1024.0));
+            if (totalGb < 12)
+            {
+                message = $"System RAM: {totalGb} GB · Tight for 14B+ — cloud or 2B/4B recommended";
+                tone = UiStatusTone.Neutral;
+            }
+            else if (totalGb >= 32)
+            {
+                message = $"System RAM: {totalGb} GB · Fits up to 27B";
+                tone = UiStatusTone.Success;
+            }
+            else
+            {
+                message = $"System RAM: {totalGb} GB · Fits 7B/9B local models";
+                tone = UiStatusTone.Success;
+            }
+        }
+
+        return UiKit.StatusBanner(out _, message, tone);
     }
 
     private UIElement CreateProviderCombo()
@@ -3616,6 +3814,7 @@ public sealed partial class ModelsSettingsPage : Page, ISettingsPageWithSave
             Path = new PropertyPath(nameof(AppState.Model)),
             Mode = Microsoft.UI.Xaml.Data.BindingMode.TwoWay
         });
+        SettingsUi.AttachEscRevert(_customModelBox, _customModelBox.Text);
         return _customModelBox;
     }
 
@@ -3632,6 +3831,7 @@ public sealed partial class ModelsSettingsPage : Page, ISettingsPageWithSave
         if (string.IsNullOrWhiteSpace(saved)) saved = BrainLaunch.BaseUrlForProvider(state?.Provider ?? "OpenRouter");
         _baseUrlBox = UiKit.TextInput("https://openrouter.ai/api/v1 or http://localhost:20128/v1");
         _baseUrlBox.Text = saved;
+        SettingsUi.AttachEscRevert(_baseUrlBox, saved);
         _baseUrlBox.LostFocus += (_, _) =>
         {
             var value = ModelEndpoints.NormalizeBaseUrl(_baseUrlBox.Text);
@@ -4146,6 +4346,7 @@ public sealed partial class VoiceSettingsPage : Page
             HorizontalAlignment = HorizontalAlignment.Stretch,
         };
         var azureRegionBox = UiKit.TextInput("e.g. centralindia", voiceState?.AzureRegion ?? "");
+        SettingsUi.AttachEscRevert(azureRegionBox, azureRegionBox.Text);
         var azureStatus = UiKit.Text(
             voiceState?.AzureConfigured == true
                 ? "Azure Speech is configured. Hindi, Telugu, Bengali and other replies use a matching neural voice."
@@ -4199,6 +4400,8 @@ public sealed partial class VoiceSettingsPage : Page
             azureStatus,
             playTestButton);
 
+        var powerUpsSection = BuildNotchPowerUpsSection();
+
         var modelsPanel = new StackPanel { Spacing = 8 };
         var modelsStatus = UiKit.Text("Checking installed models...", UiTextStyle.Caption, wrap: true);
         var modelsSection = SettingsUi.Card(
@@ -4212,6 +4415,7 @@ public sealed partial class VoiceSettingsPage : Page
             Loc.Get("settings.pageVoiceSubtitle"),
             sttSection,
             spokenSection,
+            powerUpsSection,
             modelsSection);
 
         Loaded += async (_, _) => await RefreshModelsAsync(modelsPanel, modelsStatus);
@@ -4356,6 +4560,136 @@ public sealed partial class VoiceSettingsPage : Page
             row.Children.Add(actions);
             panel.Children.Add(row);
         }
+    }
+
+    private UIElement BuildNotchPowerUpsSection()
+    {
+        var notchData = NotchTaskStore.Load();
+
+        var heardBox = UiKit.TextInput("Heard (e.g. vox click)");
+        var writtenBox = UiKit.TextInput("Written (e.g. VoxClick)");
+        var dictStatus = UiKit.Text($"{notchData.PersonalDictionary.Count} dictionary entry(ies)", UiTextStyle.Caption);
+        var addDictBtn = SettingsUi.SmallButton("Add", null, AppIconKind.Check, primary: true);
+        addDictBtn.Click += (_, _) =>
+        {
+            var heard = (heardBox.Text ?? "").Trim();
+            var written = (writtenBox.Text ?? "").Trim();
+            if (string.IsNullOrEmpty(heard) || string.IsNullOrEmpty(written)) return;
+            var latest = NotchTaskStore.Load();
+            latest.PersonalDictionary[heard] = written;
+            NotchTaskStore.Save(latest);
+            heardBox.Text = "";
+            writtenBox.Text = "";
+            dictStatus.Text = $"Added '{heard}' -> '{written}' ({latest.PersonalDictionary.Count} total)";
+        };
+
+        var dictRow = new Grid { ColumnSpacing = UiTokens.Space2 };
+        dictRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        dictRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        dictRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        Grid.SetColumn(heardBox, 0);
+        Grid.SetColumn(writtenBox, 1);
+        Grid.SetColumn(addDictBtn, 2);
+        dictRow.Children.Add(heardBox);
+        dictRow.Children.Add(writtenBox);
+        dictRow.Children.Add(addDictBtn);
+
+        var triggerBox = UiKit.TextInput("Trigger (e.g. my email)");
+        var expansionBox = UiKit.TextInput("Expansion (e.g. me@example.com)");
+        var snippetStatus = UiKit.Text($"{notchData.Snippets.Count} snippet(s)", UiTextStyle.Caption);
+        var addSnippetBtn = SettingsUi.SmallButton("Add", null, AppIconKind.Check, primary: true);
+        addSnippetBtn.Click += (_, _) =>
+        {
+            var trigger = (triggerBox.Text ?? "").Trim();
+            var expansion = (expansionBox.Text ?? "").Trim();
+            if (string.IsNullOrEmpty(trigger) || string.IsNullOrEmpty(expansion)) return;
+            var latest = NotchTaskStore.Load();
+            latest.Snippets[trigger] = expansion;
+            NotchTaskStore.Save(latest);
+            triggerBox.Text = "";
+            expansionBox.Text = "";
+            snippetStatus.Text = $"Added '{trigger}' ({latest.Snippets.Count} total)";
+        };
+
+        var snippetRow = new Grid { ColumnSpacing = UiTokens.Space2 };
+        snippetRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        snippetRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        snippetRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        Grid.SetColumn(triggerBox, 0);
+        Grid.SetColumn(expansionBox, 1);
+        Grid.SetColumn(addSnippetBtn, 2);
+        snippetRow.Children.Add(triggerBox);
+        snippetRow.Children.Add(expansionBox);
+        snippetRow.Children.Add(addSnippetBtn);
+
+        var latchToggle = new ToggleSwitch
+        {
+            OnContent = "On",
+            OffContent = "Off",
+            IsOn = notchData.DoubleTapLatch,
+            Foreground = UiKit.Brush("AppTextPrimaryBrush"),
+        };
+        latchToggle.Toggled += (_, _) =>
+        {
+            var latest = NotchTaskStore.Load();
+            latest.DoubleTapLatch = latchToggle.IsOn;
+            NotchTaskStore.Save(latest);
+        };
+
+        var probeStatus = UiKit.Text("Ready", UiTextStyle.Caption);
+        probeStatus.VerticalAlignment = VerticalAlignment.Center;
+        var testMicBtn = SettingsUi.SmallButton("Test Microphone", null, AppIconKind.Mic);
+        testMicBtn.Click += async (_, _) =>
+        {
+            testMicBtn.IsEnabled = false;
+            probeStatus.Text = "Probing...";
+            try
+            {
+                using var mic = new StreamingMicCapture();
+                if (!await mic.StartAsync())
+                {
+                    probeStatus.Text = "Silent (Muted or Blocked)";
+                    return;
+                }
+                await Task.Delay(350);
+                var peak = mic.PeakLevel;
+                mic.Stop();
+                probeStatus.Text = peak >= 0.02
+                    ? "OK"
+                    : peak >= 0.002
+                        ? "Quiet"
+                        : "Silent (Muted or Blocked)";
+            }
+            catch
+            {
+                probeStatus.Text = "Silent (Muted or Blocked)";
+            }
+            finally
+            {
+                testMicBtn.IsEnabled = true;
+            }
+        };
+
+        var probeRow = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = UiTokens.Space2,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children = { testMicBtn, probeStatus },
+        };
+
+        return SettingsUi.Card(
+            "Notch & Dictation Power-Ups",
+            "Quick-add personal dictionary corrections, voice snippets, double-tap PTT latch, and a fast mic check.",
+            UiKit.Field("Personal Dictionary", dictRow),
+            dictStatus,
+            SettingsUi.Divider(),
+            UiKit.Field("Snippets", snippetRow),
+            snippetStatus,
+            SettingsUi.Divider(),
+            SettingsUi.Row("Double-Tap PTT Latch", "Double-tap push-to-talk to latch hands-free recording.", latchToggle, AppIconKind.Mic),
+            SettingsUi.Divider(),
+            SettingsUi.Row("Microphone Probe", "350 ms input level check.", probeRow, AppIconKind.Waveform));
     }
 
     private UIElement CreateToggleSetting(string label, string propertyName, string? description = null)
@@ -4512,6 +4846,136 @@ public sealed partial class SafetySettingsPage : Page
             sections.ToArray());
     }
 
+    private UIElement BuildNotchPowerUpsSection()
+    {
+        var notchData = NotchTaskStore.Load();
+
+        var heardBox = UiKit.TextInput("Heard (e.g. vox click)");
+        var writtenBox = UiKit.TextInput("Written (e.g. VoxClick)");
+        var dictStatus = UiKit.Text($"{notchData.PersonalDictionary.Count} dictionary entry(ies)", UiTextStyle.Caption);
+        var addDictBtn = SettingsUi.SmallButton("Add", null, AppIconKind.Check, primary: true);
+        addDictBtn.Click += (_, _) =>
+        {
+            var heard = (heardBox.Text ?? "").Trim();
+            var written = (writtenBox.Text ?? "").Trim();
+            if (string.IsNullOrEmpty(heard) || string.IsNullOrEmpty(written)) return;
+            var latest = NotchTaskStore.Load();
+            latest.PersonalDictionary[heard] = written;
+            NotchTaskStore.Save(latest);
+            heardBox.Text = "";
+            writtenBox.Text = "";
+            dictStatus.Text = $"Added '{heard}' -> '{written}' ({latest.PersonalDictionary.Count} total)";
+        };
+
+        var dictRow = new Grid { ColumnSpacing = UiTokens.Space2 };
+        dictRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        dictRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        dictRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        Grid.SetColumn(heardBox, 0);
+        Grid.SetColumn(writtenBox, 1);
+        Grid.SetColumn(addDictBtn, 2);
+        dictRow.Children.Add(heardBox);
+        dictRow.Children.Add(writtenBox);
+        dictRow.Children.Add(addDictBtn);
+
+        var triggerBox = UiKit.TextInput("Trigger (e.g. my email)");
+        var expansionBox = UiKit.TextInput("Expansion (e.g. me@example.com)");
+        var snippetStatus = UiKit.Text($"{notchData.Snippets.Count} snippet(s)", UiTextStyle.Caption);
+        var addSnippetBtn = SettingsUi.SmallButton("Add", null, AppIconKind.Check, primary: true);
+        addSnippetBtn.Click += (_, _) =>
+        {
+            var trigger = (triggerBox.Text ?? "").Trim();
+            var expansion = (expansionBox.Text ?? "").Trim();
+            if (string.IsNullOrEmpty(trigger) || string.IsNullOrEmpty(expansion)) return;
+            var latest = NotchTaskStore.Load();
+            latest.Snippets[trigger] = expansion;
+            NotchTaskStore.Save(latest);
+            triggerBox.Text = "";
+            expansionBox.Text = "";
+            snippetStatus.Text = $"Added '{trigger}' ({latest.Snippets.Count} total)";
+        };
+
+        var snippetRow = new Grid { ColumnSpacing = UiTokens.Space2 };
+        snippetRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        snippetRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        snippetRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        Grid.SetColumn(triggerBox, 0);
+        Grid.SetColumn(expansionBox, 1);
+        Grid.SetColumn(addSnippetBtn, 2);
+        snippetRow.Children.Add(triggerBox);
+        snippetRow.Children.Add(expansionBox);
+        snippetRow.Children.Add(addSnippetBtn);
+
+        var latchToggle = new ToggleSwitch
+        {
+            OnContent = "On",
+            OffContent = "Off",
+            IsOn = notchData.DoubleTapLatch,
+            Foreground = UiKit.Brush("AppTextPrimaryBrush"),
+        };
+        latchToggle.Toggled += (_, _) =>
+        {
+            var latest = NotchTaskStore.Load();
+            latest.DoubleTapLatch = latchToggle.IsOn;
+            NotchTaskStore.Save(latest);
+        };
+
+        var probeStatus = UiKit.Text("Ready", UiTextStyle.Caption);
+        probeStatus.VerticalAlignment = VerticalAlignment.Center;
+        var testMicBtn = SettingsUi.SmallButton("Test Microphone", null, AppIconKind.Mic);
+        testMicBtn.Click += async (_, _) =>
+        {
+            testMicBtn.IsEnabled = false;
+            probeStatus.Text = "Probing...";
+            try
+            {
+                using var mic = new StreamingMicCapture();
+                if (!await mic.StartAsync())
+                {
+                    probeStatus.Text = "Silent (Muted or Blocked)";
+                    return;
+                }
+                await Task.Delay(350);
+                var peak = mic.PeakLevel;
+                mic.Stop();
+                probeStatus.Text = peak >= 0.02
+                    ? "OK"
+                    : peak >= 0.002
+                        ? "Quiet"
+                        : "Silent (Muted or Blocked)";
+            }
+            catch
+            {
+                probeStatus.Text = "Silent (Muted or Blocked)";
+            }
+            finally
+            {
+                testMicBtn.IsEnabled = true;
+            }
+        };
+
+        var probeRow = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = UiTokens.Space2,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children = { testMicBtn, probeStatus },
+        };
+
+        return SettingsUi.Card(
+            "Notch & Dictation Power-Ups",
+            "Quick-add personal dictionary corrections, voice snippets, double-tap PTT latch, and a fast mic check.",
+            UiKit.Field("Personal Dictionary", dictRow),
+            dictStatus,
+            SettingsUi.Divider(),
+            UiKit.Field("Snippets", snippetRow),
+            snippetStatus,
+            SettingsUi.Divider(),
+            SettingsUi.Row("Double-Tap PTT Latch", "Double-tap push-to-talk to latch hands-free recording.", latchToggle, AppIconKind.Mic),
+            SettingsUi.Divider(),
+            SettingsUi.Row("Microphone Probe", "350 ms input level check.", probeRow, AppIconKind.Waveform));
+    }
+
     private UIElement CreateToggleSetting(string label, string propertyName, string? description = null)
     {
         var toggle = new ToggleSwitch
@@ -4614,8 +5078,233 @@ public sealed partial class PrivacySettingsPage : Page
             Loc.Get("settings.pagePrivacySubtitle"),
             captureSection,
             sharingSection,
+            BuildSentAuditSection(),
             BuildMemorySection(),
-            disclosureSection);
+            disclosureSection,
+            BuildSupportBundleSection());
+    }
+
+    private static UIElement BuildSentAuditSection()
+    {
+        var statusBanner = UiKit.StatusBanner(out var statusText);
+        statusBanner.Visibility = Visibility.Collapsed;
+
+        var logText = UiKit.Text("", UiTextStyle.MonoSmall, wrap: true);
+        var logContainer = new Border
+        {
+            Background = UiKit.Brush("AppSurfaceSunkenBrush"),
+            BorderBrush = UiKit.Brush("AppBorderSubtleBrush"),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(8),
+            Padding = new Thickness(10, 8, 10, 8),
+            Visibility = Visibility.Collapsed,
+            Child = logText,
+        };
+
+        void LoadAuditLog()
+        {
+            try
+            {
+                var entries = ReadSanitizedSentLogLines();
+                if (entries.Count == 0)
+                {
+                    logContainer.Visibility = Visibility.Collapsed;
+                    logText.Text = string.Empty;
+                    UiKit.SetStatusBanner(
+                        statusBanner,
+                        statusText,
+                        "No recent latency, engine, or lrclib network events found in startup-error.log.",
+                        UiStatusTone.Neutral);
+                    return;
+                }
+
+                logText.Text = string.Join(Environment.NewLine, entries);
+                logContainer.Visibility = Visibility.Visible;
+                UiKit.SetStatusBanner(
+                    statusBanner,
+                    statusText,
+                    $"Showing {entries.Count} recent network {(entries.Count == 1 ? "event" : "events")} (timestamp · destination · fields).",
+                    UiStatusTone.Success);
+            }
+            catch (Exception ex)
+            {
+                logContainer.Visibility = Visibility.Collapsed;
+                UiKit.SetStatusBanner(
+                    statusBanner,
+                    statusText,
+                    $"Could not read startup-error.log: {ex.Message}",
+                    UiStatusTone.Error);
+            }
+        }
+
+        var viewButton = SettingsUi.SmallButton("View Sent Log", LoadAuditLog, AppIconKind.History);
+        var refreshButton = SettingsUi.SmallButton("Refresh", LoadAuditLog, AppIconKind.Refresh);
+        var buttonRow = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = UiTokens.Space2,
+        };
+        buttonRow.Children.Add(viewButton);
+        buttonRow.Children.Add(refreshButton);
+
+        return SettingsUi.Card(
+            "What VoxClick Sent",
+            "Outbound policy: VoxClick only sends active audio, transcripts, or screen context when you trigger an action, directly to your configured provider, speech engine, or LRCLIB. Local logs never store user text or API keys.",
+            buttonRow,
+            statusBanner,
+            logContainer);
+    }
+
+    private static List<string> ReadSanitizedSentLogLines()
+    {
+        var logPath = System.IO.Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "VoxClick",
+            "startup-error.log");
+
+        if (!System.IO.File.Exists(logPath))
+        {
+            return new List<string>();
+        }
+
+        var recentLines = new Queue<string>(1000);
+        using (var fs = new System.IO.FileStream(
+            logPath,
+            System.IO.FileMode.Open,
+            System.IO.FileAccess.Read,
+            System.IO.FileShare.ReadWrite))
+        using (var reader = new System.IO.StreamReader(fs))
+        {
+            string? line;
+            while ((line = reader.ReadLine()) != null)
+            {
+                if (recentLines.Count >= 1000) recentLines.Dequeue();
+                recentLines.Enqueue(line);
+            }
+        }
+
+        var timestampRegex = new Regex(@"^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2})\s+(.*)$", RegexOptions.Compiled);
+        var hostRegex = new Regex(@"(?:https?://|host=)([A-Za-z0-9.-]+)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        var fieldRegex = new Regex(@"\b[A-Za-z_][A-Za-z0-9_]*=", RegexOptions.Compiled);
+
+        var grouped = new List<(string Timestamp, string Header, string Body)>();
+        string? curTs = null;
+        string? curHeader = null;
+        var curBody = new System.Text.StringBuilder();
+
+        foreach (var raw in recentLines)
+        {
+            var m = timestampRegex.Match(raw);
+            if (m.Success)
+            {
+                if (curTs != null)
+                {
+                    grouped.Add((curTs, curHeader ?? string.Empty, curBody.ToString()));
+                }
+                curTs = m.Groups[1].Value;
+                curHeader = m.Groups[2].Value.Trim();
+                curBody.Clear();
+            }
+            else if (curTs != null && !string.IsNullOrWhiteSpace(raw))
+            {
+                if (curBody.Length > 0) curBody.Append(' ');
+                curBody.Append(raw.Trim());
+            }
+        }
+        if (curTs != null)
+        {
+            grouped.Add((curTs, curHeader ?? string.Empty, curBody.ToString()));
+        }
+
+        var results = new List<string>();
+        for (var i = grouped.Count - 1; i >= 0 && results.Count < 15; i--)
+        {
+            var (ts, header, body) = grouped[i];
+            var combined = string.IsNullOrEmpty(body) ? header : $"{header} {body}";
+            var hasLatency = combined.Contains("latency", StringComparison.OrdinalIgnoreCase);
+            var hasEngine = combined.Contains("engine", StringComparison.OrdinalIgnoreCase);
+            var hasLrclib = combined.Contains("lrclib", StringComparison.OrdinalIgnoreCase);
+            if (!hasLatency && !hasEngine && !hasLrclib) continue;
+
+            var hostMatch = hostRegex.Match(combined);
+            var destination = hostMatch.Success
+                ? hostMatch.Groups[1].Value.ToLowerInvariant()
+                : hasLrclib
+                    ? "lrclib"
+                    : hasLatency
+                        ? "latency"
+                        : "engine";
+
+            var fieldCount = fieldRegex.Matches(combined).Count;
+            if (fieldCount == 0 && !combined.Contains("(redacted", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(body))
+            {
+                fieldCount = 1;
+            }
+
+            results.Add($"{ts}  ·  {destination}  ·  {fieldCount} {(fieldCount == 1 ? "field" : "fields")}");
+        }
+
+        return results;
+    }
+
+    private UIElement BuildSupportBundleSection()
+    {
+        var statusBanner = UiKit.StatusBanner(out var statusText);
+        statusBanner.Visibility = Visibility.Collapsed;
+
+        var exportButton = UiKit.SecondaryButton("Export Support Bundle", () =>
+        {
+            try
+            {
+                var notch = NotchTaskStore.Load();
+                var dir = System.IO.Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "VoxClick");
+                System.IO.Directory.CreateDirectory(dir);
+                var bundlePath = System.IO.Path.Combine(dir, "support-bundle.json");
+
+                var payload = new
+                {
+                    timestampUtc = DateTime.UtcNow.ToString("o"),
+                    appVersion = typeof(SettingsWindow).Assembly.GetName().Version?.ToString() ?? "unknown",
+                    osVersion = Environment.OSVersion.VersionString,
+                    architecture = System.Runtime.InteropServices.RuntimeInformation.OSArchitecture.ToString(),
+                    activeMode = _state?.Mode.ToString() ?? notch.CoreMode,
+                    provider = _state?.Provider ?? "",
+                    model = _state?.Model ?? "",
+                    dictationStyle = notch.DictationStyle,
+                    totalDictatedWords = notch.TotalDictatedWords,
+                };
+
+                var json = System.Text.Json.JsonSerializer.Serialize(
+                    payload,
+                    new System.Text.Json.JsonSerializerOptions { WriteIndented = true });
+                System.IO.File.WriteAllText(bundlePath, json);
+
+                statusBanner.Visibility = Visibility.Visible;
+                UiKit.SetStatusBanner(statusBanner, statusText, $"Saved to {bundlePath}", UiStatusTone.Success);
+
+                try
+                {
+                    System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(
+                        "explorer.exe", $"/select,\"{bundlePath}\"")
+                    { UseShellExecute = true });
+                }
+                catch { }
+            }
+            catch (Exception ex)
+            {
+                statusBanner.Visibility = Visibility.Visible;
+                UiKit.SetStatusBanner(statusBanner, statusText, $"Export failed: {ex.Message}", UiStatusTone.Error);
+            }
+        }, AppIconKind.Folder);
+        exportButton.HorizontalAlignment = HorizontalAlignment.Left;
+
+        return SettingsUi.Card(
+            "Help & Support Bundle",
+            "Export a text-free diagnostic summary (version, OS, architecture, mode, provider, model, dictation style, and word count). Zero chat text, zero audio, and zero screenshots.",
+            exportButton,
+            statusBanner);
     }
 
     private UIElement BuildMemorySection()
@@ -4701,6 +5390,136 @@ public sealed partial class PrivacySettingsPage : Page
         {
             return Array.Empty<string>();
         }
+    }
+
+    private UIElement BuildNotchPowerUpsSection()
+    {
+        var notchData = NotchTaskStore.Load();
+
+        var heardBox = UiKit.TextInput("Heard (e.g. vox click)");
+        var writtenBox = UiKit.TextInput("Written (e.g. VoxClick)");
+        var dictStatus = UiKit.Text($"{notchData.PersonalDictionary.Count} dictionary entry(ies)", UiTextStyle.Caption);
+        var addDictBtn = SettingsUi.SmallButton("Add", null, AppIconKind.Check, primary: true);
+        addDictBtn.Click += (_, _) =>
+        {
+            var heard = (heardBox.Text ?? "").Trim();
+            var written = (writtenBox.Text ?? "").Trim();
+            if (string.IsNullOrEmpty(heard) || string.IsNullOrEmpty(written)) return;
+            var latest = NotchTaskStore.Load();
+            latest.PersonalDictionary[heard] = written;
+            NotchTaskStore.Save(latest);
+            heardBox.Text = "";
+            writtenBox.Text = "";
+            dictStatus.Text = $"Added '{heard}' -> '{written}' ({latest.PersonalDictionary.Count} total)";
+        };
+
+        var dictRow = new Grid { ColumnSpacing = UiTokens.Space2 };
+        dictRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        dictRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        dictRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        Grid.SetColumn(heardBox, 0);
+        Grid.SetColumn(writtenBox, 1);
+        Grid.SetColumn(addDictBtn, 2);
+        dictRow.Children.Add(heardBox);
+        dictRow.Children.Add(writtenBox);
+        dictRow.Children.Add(addDictBtn);
+
+        var triggerBox = UiKit.TextInput("Trigger (e.g. my email)");
+        var expansionBox = UiKit.TextInput("Expansion (e.g. me@example.com)");
+        var snippetStatus = UiKit.Text($"{notchData.Snippets.Count} snippet(s)", UiTextStyle.Caption);
+        var addSnippetBtn = SettingsUi.SmallButton("Add", null, AppIconKind.Check, primary: true);
+        addSnippetBtn.Click += (_, _) =>
+        {
+            var trigger = (triggerBox.Text ?? "").Trim();
+            var expansion = (expansionBox.Text ?? "").Trim();
+            if (string.IsNullOrEmpty(trigger) || string.IsNullOrEmpty(expansion)) return;
+            var latest = NotchTaskStore.Load();
+            latest.Snippets[trigger] = expansion;
+            NotchTaskStore.Save(latest);
+            triggerBox.Text = "";
+            expansionBox.Text = "";
+            snippetStatus.Text = $"Added '{trigger}' ({latest.Snippets.Count} total)";
+        };
+
+        var snippetRow = new Grid { ColumnSpacing = UiTokens.Space2 };
+        snippetRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        snippetRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        snippetRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        Grid.SetColumn(triggerBox, 0);
+        Grid.SetColumn(expansionBox, 1);
+        Grid.SetColumn(addSnippetBtn, 2);
+        snippetRow.Children.Add(triggerBox);
+        snippetRow.Children.Add(expansionBox);
+        snippetRow.Children.Add(addSnippetBtn);
+
+        var latchToggle = new ToggleSwitch
+        {
+            OnContent = "On",
+            OffContent = "Off",
+            IsOn = notchData.DoubleTapLatch,
+            Foreground = UiKit.Brush("AppTextPrimaryBrush"),
+        };
+        latchToggle.Toggled += (_, _) =>
+        {
+            var latest = NotchTaskStore.Load();
+            latest.DoubleTapLatch = latchToggle.IsOn;
+            NotchTaskStore.Save(latest);
+        };
+
+        var probeStatus = UiKit.Text("Ready", UiTextStyle.Caption);
+        probeStatus.VerticalAlignment = VerticalAlignment.Center;
+        var testMicBtn = SettingsUi.SmallButton("Test Microphone", null, AppIconKind.Mic);
+        testMicBtn.Click += async (_, _) =>
+        {
+            testMicBtn.IsEnabled = false;
+            probeStatus.Text = "Probing...";
+            try
+            {
+                using var mic = new StreamingMicCapture();
+                if (!await mic.StartAsync())
+                {
+                    probeStatus.Text = "Silent (Muted or Blocked)";
+                    return;
+                }
+                await Task.Delay(350);
+                var peak = mic.PeakLevel;
+                mic.Stop();
+                probeStatus.Text = peak >= 0.02
+                    ? "OK"
+                    : peak >= 0.002
+                        ? "Quiet"
+                        : "Silent (Muted or Blocked)";
+            }
+            catch
+            {
+                probeStatus.Text = "Silent (Muted or Blocked)";
+            }
+            finally
+            {
+                testMicBtn.IsEnabled = true;
+            }
+        };
+
+        var probeRow = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = UiTokens.Space2,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children = { testMicBtn, probeStatus },
+        };
+
+        return SettingsUi.Card(
+            "Notch & Dictation Power-Ups",
+            "Quick-add personal dictionary corrections, voice snippets, double-tap PTT latch, and a fast mic check.",
+            UiKit.Field("Personal Dictionary", dictRow),
+            dictStatus,
+            SettingsUi.Divider(),
+            UiKit.Field("Snippets", snippetRow),
+            snippetStatus,
+            SettingsUi.Divider(),
+            SettingsUi.Row("Double-Tap PTT Latch", "Double-tap push-to-talk to latch hands-free recording.", latchToggle, AppIconKind.Mic),
+            SettingsUi.Divider(),
+            SettingsUi.Row("Microphone Probe", "350 ms input level check.", probeRow, AppIconKind.Waveform));
     }
 
     private UIElement CreateToggleSetting(string label, string propertyName, string? description = null)
@@ -4996,6 +5815,7 @@ public sealed partial class AdvancedSettingsPage : Page
             Path = new PropertyPath(nameof(AppState.BrainUrl)),
             Mode = Microsoft.UI.Xaml.Data.BindingMode.TwoWay
         });
+        SettingsUi.AttachEscRevert(brainBox, brainBox.Text);
 
         var connectionSection = SettingsUi.Card(
             "Brain Connection",

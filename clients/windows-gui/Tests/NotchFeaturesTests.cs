@@ -87,4 +87,107 @@ public class NotchFeaturesTests
         gxCenter.Should().Be(0.0);
         gyCenter.Should().Be(0.0);
     }
+
+    [Fact]
+    public void LyricsService_CleansTitles_And_Parses_Synced_Lrc()
+    {
+        LyricsService.CleanTitle("Blinding Lights (Official Audio) - Remastered 2020")
+            .Should().Be("Blinding Lights");
+
+        var (title, artist) = LyricsService.SplitVideoTitle("Daft Punk - Instant Crush (Official Video)", "DaftPunkVEVO");
+        title.Should().Be("Instant Crush");
+        artist.Should().Be("Daft Punk");
+
+        var lrc = "[offset:500]\n[00:10.50]First line\n[00:15.00]Second line";
+        var lines = LyricsService.ParseLrc(lrc);
+        lines.Should().HaveCount(2);
+        lines[0].StartSec.Should().BeApproximately(10.0, 0.01);
+        lines[1].StartSec.Should().BeApproximately(14.5, 0.01);
+
+        LyricsService.ActiveLineIndex(lines, 11.2).Should().Be(0);
+        LyricsService.ActiveLineIndex(lines, 15.0).Should().Be(1);
+        lines[0].Words.Should().NotBeNull();
+        lines[0].Words!.Count.Should().Be(2);
+    }
+
+    [Fact]
+    public void LyricsService_Parses_EnhancedLrc_Ttml_And_Yrc_WordTimings()
+    {
+        var enhanced = "[00:01.00]<00:01.00>Hello <00:01.50>world";
+        var elrc = LyricsService.ParseLrc(enhanced);
+        elrc.Should().HaveCount(1);
+        elrc[0].Words.Should().NotBeNull();
+        elrc[0].Words!.Count.Should().Be(2);
+        elrc[0].Words![0].Text.Should().Be("Hello");
+        elrc[0].Words![1].StartSec.Should().BeApproximately(1.5, 0.01);
+        LyricsService.WordProgress(elrc[0].Words![0], 1.25).Should().BeApproximately(0.5, 0.01);
+
+        var ttml = "<tt><body><div><p begin=\"00:02.00\" end=\"00:03.20\"><span begin=\"00:02.00\" end=\"00:02.60\">Apple </span><span begin=\"00:02.60\" end=\"00:03.20\">Music</span></p></div></body></tt>";
+        var ttmlLines = LyricsService.ParseLrc(ttml);
+        ttmlLines.Should().HaveCount(1);
+        ttmlLines[0].Words!.Count.Should().Be(2);
+        ttmlLines[0].Words![1].Text.Should().Be("Music");
+
+        var yrc = "[5000,1200](5000,400,0)Live (5400,800,0)Lyrics";
+        var yrcLines = LyricsService.ParseLrc(yrc);
+        yrcLines.Should().HaveCount(1);
+        yrcLines[0].StartSec.Should().BeApproximately(5.0, 0.01);
+        yrcLines[0].Words!.Count.Should().Be(2);
+        yrcLines[0].Words![1].EndSec.Should().BeApproximately(6.2, 0.01);
+    }
+
+    [Fact]
+    public void ShelfStore_Adds_Deduplicates_And_Clears_Existing_Files()
+    {
+        var tmpFile = System.IO.Path.GetTempFileName();
+        try
+        {
+            var afterAdd = ShelfStore.AddPath(tmpFile);
+            afterAdd.Should().Contain(i => string.Equals(i.Path, tmpFile, StringComparison.OrdinalIgnoreCase));
+
+            var afterDup = ShelfStore.AddPath(tmpFile);
+            afterDup.FindAll(i => string.Equals(i.Path, tmpFile, StringComparison.OrdinalIgnoreCase)).Count.Should().Be(1);
+        }
+        finally
+        {
+            ShelfStore.Clear();
+            try { System.IO.File.Delete(tmpFile); } catch { }
+        }
+    }
+
+    [Fact]
+    public void DictationFormatter_Applies_Dictionary_Snippets_And_Polished_Style()
+    {
+        var dict = new System.Collections.Generic.Dictionary<string, string>
+        {
+            ["vox click"] = "VoxClick",
+            ["open ai"] = "OpenAI"
+        };
+        var snippets = new System.Collections.Generic.Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["my email"] = "hello@example.com"
+        };
+
+        DictationFormatter.Format("My email.", "Clean", dict, snippets)
+            .Should().Be("hello@example.com");
+
+        DictationFormatter.Format("um i dont think vox click is slow", "Polished", dict, snippets)
+            .Should().Be("I don't think VoxClick is slow.");
+    }
+
+    [Fact]
+    public void ClickIndicatorWindow_ComputeArcPoint_Bows_Upward_MidGlide()
+    {
+        var start = ClickIndicatorWindow.ComputeArcPoint(100, 500, 500, 500, 0.0);
+        start.X.Should().Be(100);
+        start.Y.Should().Be(500);
+
+        var mid = ClickIndicatorWindow.ComputeArcPoint(100, 500, 500, 500, 0.5);
+        mid.X.Should().BeGreaterThan(100);
+        mid.Y.Should().BeLessThan(500); // Arc bows upward
+
+        var end = ClickIndicatorWindow.ComputeArcPoint(100, 500, 500, 500, 1.0);
+        end.X.Should().Be(500);
+        end.Y.Should().Be(500);
+    }
 }

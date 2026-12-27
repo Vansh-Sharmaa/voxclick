@@ -1,4 +1,4 @@
-"""Tests for HeyNixi/OpenSky-inspired upgrades: TargetWindowLock, llama_local, and support bundle."""
+"""Tests for VoxClick upgrades: TargetWindowLock, llama_local, and support bundle."""
 
 import asyncio
 import zipfile

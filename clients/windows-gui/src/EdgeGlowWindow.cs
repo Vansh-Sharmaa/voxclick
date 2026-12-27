@@ -44,6 +44,18 @@ internal static class EdgeGlowWindow
     private static double _angle;
     private static bool _thinking;
 
+    public static void Shutdown()
+    {
+        _active = false;
+        _fadingOut = false;
+        if (_hwnd != IntPtr.Zero)
+        {
+            KillTimer(_hwnd, TimerId);
+            DestroyWindow(_hwnd);
+            _hwnd = IntPtr.Zero;
+        }
+    }
+
     public static void Show(IntPtr foregroundHwnd)
     {
         EnsureWindow();
@@ -212,12 +224,20 @@ internal static class EdgeGlowWindow
             }
         }
 
-        var screenDc = GetDC(IntPtr.Zero);
-        var memDc = CreateCompatibleDC(screenDc);
-        var hBmp = bmp.GetHbitmap(Color.FromArgb(0));
-        var oldBmp = SelectObject(memDc, hBmp);
+        var screenDc = IntPtr.Zero;
+        var memDc = IntPtr.Zero;
+        var hBmp = IntPtr.Zero;
+        var oldBmp = IntPtr.Zero;
         try
         {
+            screenDc = GetDC(IntPtr.Zero);
+            if (screenDc == IntPtr.Zero) return;
+            memDc = CreateCompatibleDC(screenDc);
+            if (memDc == IntPtr.Zero) return;
+            hBmp = bmp.GetHbitmap(Color.FromArgb(0));
+            if (hBmp == IntPtr.Zero) return;
+            oldBmp = SelectObject(memDc, hBmp);
+
             var size = new SIZE { cx = _width, cy = _height };
             var srcPt = new POINT { x = 0, y = 0 };
             var dstPt = new POINT { x = _left, y = _top };
@@ -232,10 +252,10 @@ internal static class EdgeGlowWindow
         }
         finally
         {
-            SelectObject(memDc, oldBmp);
-            DeleteObject(hBmp);
-            DeleteDC(memDc);
-            ReleaseDC(IntPtr.Zero, screenDc);
+            if (memDc != IntPtr.Zero && oldBmp != IntPtr.Zero) SelectObject(memDc, oldBmp);
+            if (hBmp != IntPtr.Zero) DeleteObject(hBmp);
+            if (memDc != IntPtr.Zero) DeleteDC(memDc);
+            if (screenDc != IntPtr.Zero) ReleaseDC(IntPtr.Zero, screenDc);
         }
     }
 
@@ -280,6 +300,7 @@ internal static class EdgeGlowWindow
     [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
     [DllImport("user32.dll")] private static extern IntPtr SetTimer(IntPtr hWnd, int nIDEvent, uint uElapse, IntPtr lpTimerFunc);
     [DllImport("user32.dll")] private static extern bool KillTimer(IntPtr hWnd, int uIDEvent);
+    [DllImport("user32.dll")] private static extern bool DestroyWindow(IntPtr hWnd);
     [DllImport("user32.dll")] private static extern bool SetWindowDisplayAffinity(IntPtr hwnd, uint dwAffinity);
     [DllImport("user32.dll")] private static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint dwFlags);
     [DllImport("user32.dll")] private static extern bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFO lpmi);

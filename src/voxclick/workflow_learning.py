@@ -1,4 +1,4 @@
-"""Learn a workflow by doing it (OpenSky 0.9.8+ workflow-learning.js).
+"""Learn a workflow by doing it.
 
 Typed in the bar while no model is needed:
 
@@ -19,7 +19,7 @@ session route (instant, local, planner) is turned into a workflow step:
 Each typed value and each clicked control becomes its own input ({{text}},
 {{text2}}, {{control}}...), never a recorded literal, coordinate or element
 id. A step outside that vocabulary discards the whole draft: dropping one
-step could turn the next key into a different action (OpenSky keeps the same
+step could turn the next key into a different action (keep the same
 rule). The draft is only text in the bar until the user saves it through the
 normal `save workflow` path, so the safety gate, approvals and validation are
 the same as for a hand-written workflow.
@@ -42,7 +42,7 @@ from .workflows import (
 )
 
 # Keys a learned workflow may press on its own: navigation and editing keys,
-# never a key that can send, pay or delete (OpenSky's fixed phrase vocabulary
+# never a key that can send, pay or delete (fixed phrase vocabulary
 # covers the same set: tabs, address bar, zoom, page up/down, arrows, enter,
 # escape, select all).
 _NAV_KEYS = frozenset(

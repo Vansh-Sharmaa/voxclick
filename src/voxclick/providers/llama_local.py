@@ -10,6 +10,7 @@ import platform
 import shutil
 import subprocess
 import urllib.request
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -215,6 +216,8 @@ class LlamaServerManager:
                 self._proc.wait(timeout=3)
             except Exception:
                 self._proc.kill()
+                with suppress(Exception):
+                    self._proc.wait(timeout=2)
         self._proc = None
 
 
