@@ -1037,7 +1037,7 @@ internal static class VectorNotchWindow
                 FillRounded(g, bRect, 13f * s, Color.FromArgb(18, 255, 255, 255));
             }
             var active = i == activeMode;
-            using (var mf = UiFont(9f, active ? FontStyle.Bold : FontStyle.Regular, s))
+            var mf = UiFont(9f, active ? FontStyle.Bold : FontStyle.Regular, s);
             using (var mb = new SolidBrush(Color.FromArgb(active ? 252 : 162, 245, 248, 255)))
             {
                 g.DrawString(modes[i], mf, mb, bRect, SfCenterCenter);
@@ -1082,12 +1082,12 @@ internal static class VectorNotchWindow
 
         var clockRight = rightX - 4f * (iconSz + iconGap) + iconGap - 12f * s;
         var clockLeft = clockRight - 134f * s;
-        using (var tf = UiFont(10.5f, FontStyle.Bold, s, mono: true))
+        var tf = UiFont(10.5f, FontStyle.Bold, s, mono: true);
         using (var tb = new SolidBrush(Color.FromArgb(246, 250, 250, 252)))
         {
             g.DrawString(DateTime.Now.ToString("HH:mm"), tf, tb, new RectangleF(clockLeft, topY + 1f * s, 134f * s, 15f * s), SfFarCenter);
         }
-        using (var df = UiFont(8f, FontStyle.Regular, s))
+        var df = UiFont(8f, FontStyle.Regular, s);
         using (var db = new SolidBrush(Color.FromArgb(150, 170, 178, 194)))
         {
             g.DrawString(DateTime.Now.ToString("ddd d MMM"), df, db, new RectangleF(clockLeft, topY + 16f * s, 134f * s, 14f * s), SfFarCenter);
@@ -1126,13 +1126,13 @@ internal static class VectorNotchWindow
         var greeting = hour < 12 ? "Good morning" : (hour < 17 ? "Good afternoon" : "Good evening");
         var headline = _timerEndTick > now ? $"Timer  ·  {FormatClockMs(_timerEndTick - now)}" : greeting;
 
-        using (var browFont = UiFont(8f, FontStyle.Bold, s))
+        var browFont = UiFont(8f, FontStyle.Bold, s);
         using (var browBrush = new SolidBrush(Color.FromArgb(200, accent.R, accent.G, accent.B)))
         {
             g.DrawString($"{_coreMode.ToUpperInvariant()}  ·  VOXCLICK", browFont, browBrush,
                 new RectangleF(textX, cardY + 1f * s, textW, 14f * s), SfLeftCenter);
         }
-        using (var hf = UiFont(15f, FontStyle.Bold, s))
+        var hf = UiFont(15f, FontStyle.Bold, s);
         using (var hb = new SolidBrush(Color.FromArgb(250, 252, 255, 255)))
         {
             g.DrawString(headline, hf, hb, new RectangleF(textX, cardY + 17f * s, textW, 28f * s), SfLeftCenter);
@@ -1140,7 +1140,7 @@ internal static class VectorNotchWindow
         var subtitle = _history.Count > 0
             ? $"Press Ctrl+Space to talk  ·  Last: {_history[0]}"
             : $"Press Ctrl+Space to talk  ·  {_dictationStyle} dictation";
-        using (var sf = UiFont(9.2f, FontStyle.Regular, s))
+        var sf = UiFont(9.2f, FontStyle.Regular, s);
         using (var sb = new SolidBrush(Color.FromArgb(176, 176, 186, 202)))
         {
             g.DrawString(subtitle, sf, sb, new RectangleF(textX, cardY + 45f * s, textW, 18f * s), SfLeftCenter);
@@ -1170,7 +1170,7 @@ internal static class VectorNotchWindow
                 FillRounded(g, abRect, btnH / 2f, Color.FromArgb(pressed ? 44 : (hovered ? 30 : 14), 255, 255, 255));
                 StrokeRounded(g, abRect, btnH / 2f, Color.FromArgb(hovered ? 70 : 34, 255, 255, 255), 1f * s);
             }
-            using (var af = UiFont(9f, FontStyle.Bold, s))
+            var af = UiFont(9f, FontStyle.Bold, s);
             using (var at = new SolidBrush(primary ? Color.FromArgb(255, 12, 14, 18) : Color.FromArgb(246, 248, 252, 255)))
             {
                 g.DrawString(actions[a], af, at, abRect, SfCenterCenter);
@@ -1236,12 +1236,12 @@ internal static class VectorNotchWindow
             ? (string.IsNullOrWhiteSpace(_musicArtist) ? (_musicPlaying ? "Now Playing" : "Paused") : $"{_musicArtist}  ·  {(_musicPlaying ? "Now Playing" : "Paused")}")
             : "Play something in Spotify, YouTube or Media Player";
 
-        using (var hf = UiFont(14.5f, FontStyle.Bold, s))
+        var hf = UiFont(14.5f, FontStyle.Bold, s);
         using (var hb = new SolidBrush(Color.FromArgb(250, 252, 255, 255)))
         {
             g.DrawString(title, hf, hb, new RectangleF(textX, cardY + 4f * s, textW, 24f * s), SfLeftCenter);
         }
-        using (var sf = UiFont(9.2f, FontStyle.Regular, s))
+        var sf = UiFont(9.2f, FontStyle.Regular, s);
         using (var sb = new SolidBrush(Color.FromArgb(172, 176, 186, 202)))
         {
             g.DrawString(subtitle, sf, sb, new RectangleF(textX, cardY + 28f * s, textW, 18f * s), SfLeftCenter);
@@ -1297,12 +1297,12 @@ internal static class VectorNotchWindow
     {
         DrawGlowingPillEyes(g, emblemCx, emblemCy, 2.6f * s);
 
-        using (var hf = UiFont(13.5f, FontStyle.Bold, s))
+        var hf = UiFont(13.5f, FontStyle.Bold, s);
         using (var hb = new SolidBrush(Color.FromArgb(250, 252, 255, 255)))
         {
             g.DrawString("Recent Commands", hf, hb, new RectangleF(textX, cardY + 1f * s, textW, 24f * s), SfLeftCenter);
         }
-        using (var sf = UiFont(9.1f, FontStyle.Regular, s))
+        var sf = UiFont(9.1f, FontStyle.Regular, s);
         using (var sb = new SolidBrush(Color.FromArgb(168, 176, 186, 202)))
         {
             g.DrawString("Quickly reuse what you just said", sf, sb, new RectangleF(textX, cardY + 24f * s, textW, 16f * s), SfLeftCenter);
@@ -1310,7 +1310,7 @@ internal static class VectorNotchWindow
 
         if (_history.Count == 0)
         {
-            using var ef = UiFont(9.6f, FontStyle.Regular, s);
+            var ef = UiFont(9.6f, FontStyle.Regular, s);
             using var eb = new SolidBrush(Color.FromArgb(176, 185, 194, 210));
             g.DrawString("No voice commands yet — press Ctrl+Space to start.", ef, eb,
                 new RectangleF(textX, cardY + 50f * s, textW, 22f * s), SfLeftCenter);
@@ -1329,7 +1329,7 @@ internal static class VectorNotchWindow
                 var dr = 2.2f * s;
                 g.FillEllipse(dot, row.X + 10f * s, row.Y + row.Height / 2f - dr, dr * 2, dr * 2);
             }
-            using var rf = UiFont(9.3f, FontStyle.Regular, s);
+            var rf = UiFont(9.3f, FontStyle.Regular, s);
             using var rb = new SolidBrush(Color.FromArgb(214, 232, 236, 244));
             g.DrawString(_history[h], rf, rb, new RectangleF(row.X + 21f * s, row.Y, row.Width - 30f * s, row.Height), SfLeftCenter);
         }
@@ -1384,10 +1384,10 @@ internal static class VectorNotchWindow
 
             var textX = rect.X + 56f * s;
             var availW = Math.Max(24f, rect.Right - textX - 76f * s);
-            using (var font = UiFont(10.5f, FontStyle.Bold, s))
+            var voiceFont = UiFont(10.5f, FontStyle.Bold, s);
             using (var tb = new SolidBrush(Color.FromArgb(248, 250, 252, 255)))
             {
-                g.DrawString(_label, font, tb, new RectangleF(textX, rect.Y, availW, headerH), SfLeftCenter);
+                g.DrawString(_label, voiceFont, tb, new RectangleF(textX, rect.Y, availW, headerH), SfLeftCenter);
             }
 
             DrawVoiceStatusBadge(g, rect, headerH, s, accent);
@@ -1400,7 +1400,7 @@ internal static class VectorNotchWindow
                     g.DrawLine(divPen, rect.X + 20f * s, rect.Y + headerH, rect.Right - 20f * s, rect.Y + headerH);
                 }
                 var bodyRect = new RectangleF(rect.X + 20f * s, bodyTop, rect.Width - 40f * s, rect.Bottom - bodyTop - 12f * s);
-                using var bodyFont = UiFont(10f, FontStyle.Regular, s);
+                var bodyFont = UiFont(10f, FontStyle.Regular, s);
                 using var bodyBrush = new SolidBrush(Color.FromArgb(232, 232, 238, 246));
                 g.DrawString(_body, bodyFont, bodyBrush, bodyRect, SfLeftTopWrap);
             }
@@ -1418,7 +1418,7 @@ internal static class VectorNotchWindow
         var isTimer = _timerEndTick > now;
         var labelX = rect.X + 54f * s;
         var labelW = Math.Max(24f, rect.Right - labelX - 14f * s);
-        using (var font = isTimer ? UiFont(12f, FontStyle.Bold, s, mono: true) : UiFont(10f, FontStyle.Bold, s))
+        var font = isTimer ? UiFont(12f, FontStyle.Bold, s, mono: true) : UiFont(10f, FontStyle.Bold, s);
         using (var brush = new SolidBrush(Color.FromArgb(246, 250, 250, 252)))
         {
             var labelRect = new RectangleF(labelX, rect.Y, labelW, rect.Height - (isTimer ? 4f * s : 0f));
@@ -1459,12 +1459,12 @@ internal static class VectorNotchWindow
         var textW = Math.Max(20f, rect.Right - textX - eqReserve);
         if (peek)
         {
-            using (var tf = UiFont(9.8f, FontStyle.Bold, s))
+            var tf = UiFont(9.8f, FontStyle.Bold, s);
             using (var tb = new SolidBrush(Color.FromArgb(248, 250, 252, 255)))
             {
                 g.DrawString(_trackTitle, tf, tb, new RectangleF(textX, rect.Y + 7f * s, textW, 18f * s), SfLeftCenter);
             }
-            using (var af = UiFont(8.2f, FontStyle.Regular, s))
+            var af = UiFont(8.2f, FontStyle.Regular, s);
             using (var ab = new SolidBrush(Color.FromArgb(164, 170, 178, 196)))
             {
                 g.DrawString(string.IsNullOrWhiteSpace(_musicArtist) ? "Now Playing" : _musicArtist, af, ab,
@@ -1473,7 +1473,7 @@ internal static class VectorNotchWindow
         }
         else
         {
-            using (var tf = UiFont(9.8f, FontStyle.Bold, s))
+            var tf = UiFont(9.8f, FontStyle.Bold, s);
             using (var tb = new SolidBrush(Color.FromArgb(248, 250, 252, 255)))
             {
                 g.DrawString(_trackTitle, tf, tb, new RectangleF(textX, rect.Y, textW, rect.Height), SfLeftCenter);
