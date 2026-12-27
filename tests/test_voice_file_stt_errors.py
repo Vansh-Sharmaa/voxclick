@@ -126,7 +126,7 @@ def test_failure_reasons_are_short_and_never_the_response_text(exc, reason):
     assert issubclass(TranscriptionFailed, RuntimeError)
 
 
-# ------------------------------------------------ more cases from public #251
+# ------------------------------------------------ additional error cases
 SPEECH = silence(0.3) + tone(1.0) + silence(0.8)
 TWO_UTTERANCES = silence(0.3) + tone(1.0) + silence(1.2) + tone(1.0) + silence(0.8)
 

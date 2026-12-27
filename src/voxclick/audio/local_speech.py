@@ -316,8 +316,8 @@ def model_dir(spec: str) -> Path:
 
 
 def other_copies() -> list[Path]:
-    """Model folders of another app that may hold the same files (Handy)."""
-    return [Path.home() / "Library/Application Support/com.pais.handy/models"] if sys.platform == "darwin" else []
+    """Additional local model directories to check for pre-downloaded files."""
+    return []
 
 
 def python_supported() -> bool:

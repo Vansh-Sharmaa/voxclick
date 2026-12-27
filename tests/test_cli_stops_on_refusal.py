@@ -1,6 +1,6 @@
 """The CLI planner stops when an action fails or the user declines it.
 
-Ports public #296 (Theskr142). A declined or failed line inside `point`
+A declined or failed line inside `point`
 already stops the run (#92); this covers every mutating line. The app's
 brain (SessionBrain) stops or recovers on each line itself and is
 unchanged.

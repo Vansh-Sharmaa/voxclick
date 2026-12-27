@@ -1,4 +1,4 @@
-"""Public #391 + #416: a refused action that the planner retries asks the user again.
+"""A refused action that the planner retries asks the user again.
 
 Background mode, a line the gate always asks about (cmd+delete). The user
 writes the same line again. The retry must ask again (no remembered yes, no

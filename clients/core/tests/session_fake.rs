@@ -494,7 +494,7 @@ fn windows_private_session_announces_the_selected_display_before_the_first_frame
 
 #[test]
 fn each_capture_cycle_reads_the_live_display_layout() {
-    // Public #748: a monitor moved after startup. The session refreshes the
+    // When a monitor moves after startup, the session refreshes the
     // layout before it reads bounds, so the frame's region follows the
     // monitor instead of the startup coordinates (Private mode found no
     // target window there before).

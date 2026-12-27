@@ -1,7 +1,7 @@
 //! Differential test: the Rust gate rules against the Python gate's verdicts.
 //!
 //! `tests/fixtures/gate_cases.json` is written by
-//! the dev repo's parity generator (`make parity-fixtures` there) from
+//! the gate parity generator (`make parity-fixtures`) from
 //! the Python gate itself: every input the Python test suite fed the rule
 //! layer, every string literal in tests/, mutations of the denied texts,
 //! sweeps of key combinations and of code points in deny templates, and

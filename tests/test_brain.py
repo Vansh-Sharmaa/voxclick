@@ -203,7 +203,7 @@ def test_early_step_done_below_threshold_lets_the_turn_act():
     decider = FakeDecider({"risk": 0, "step_done": 0.6}, delay_s=0.05)
     brain, provider, backend, _ = make(scripts, decider=decider, app_response_timeout_s=0.05)
     brain.cfg.dry_run = False
-    _screen_moves_after_each_action(brain)  # a click that changes nothing is not done (public #624)
+    _screen_moves_after_each_action(brain)  # a click that changes nothing is not done
     result = asyncio.run(brain.run("t"))
     assert result.status == "done" and result.turns == 2 and result.summary == "x"
     assert len(clicks(backend)) == 2
@@ -464,7 +464,7 @@ def test_press_return_with_no_screen_change_gives_actionable_feedback():
 
 
 def test_no_change_feedback_sends_no_extra_frames():
-    """Public #624: the no-change note is text only; each turn still sends the
+    """The no-change note is text only; each turn still sends the
     model one screenshot, as on a turn whose action changed the screen."""
     brain, provider, _, decider = _live(
         ["click 746 519\n", "click 100 200\n", 'done "opened"\n'],
@@ -481,7 +481,7 @@ def test_no_change_feedback_sends_no_extra_frames():
 
 
 def test_an_action_that_changes_nothing_does_not_finish_the_run():
-    """Public #624: `click; done` in one turn where the click changed nothing
+    """`click; done` in one turn where the click changed nothing
     is not done. The model is told and gets another turn; a done with no
     action after it (the task was already complete) is accepted."""
     brain, provider, backend, _ = _live(

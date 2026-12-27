@@ -11,7 +11,7 @@ check. These only make stopping stricter. No model calls, no OS input.
 In the CLI the user answers a confirmation at the terminal, and the input
 monitor sees those keys ("user key_down"): they are the answer, not a
 takeover, so the approved line is still sent. The kill switch and a mouse
-takeover still skip it (public #327 by Theskr142 found the same case).
+takeover still skip it.
 """
 
 import asyncio
@@ -359,7 +359,7 @@ def test_on_the_app_path_input_during_the_confirmation_still_skips():
 
 @pytest.mark.parametrize("stop", [False, True])
 def test_a_typed_yes_at_the_prompt_types_the_line_in_a_full_run(stop):
-    # Ported from public #327 (Theskr142): the whole CLI loop, not one line.
+    # Full CLI loop, not one line.
     from test_brain import make
 
     brain, _, backend, _ = make(

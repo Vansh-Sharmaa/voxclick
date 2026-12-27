@@ -115,10 +115,3 @@ real Linux, see `clients/README.md`):
 5. Esc twice: XInput2 on X11, the GlobalShortcuts portal on Wayland.
 6. An end-to-end test with Xvfb, at-spi2-core and a GTK fixture app, then an
    AppImage with the brain.
-
-## Credit
-
-The Windows key and pointer mapping (`clients/windows/src/keys.rs`) is ported
-from the Windows port in the aievolutionpl/Voice-control-agent fork
-(`src/voxclick/act/windows.py`, MIT,
-https://github.com/aievolutionpl/Voice-control-agent/blob/main/LICENSE).

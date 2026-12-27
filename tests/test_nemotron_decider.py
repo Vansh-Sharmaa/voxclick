@@ -1,6 +1,6 @@
-"""Nemotron 3.5 Decision (`--decider nemotron`), ported from public #583.
+"""Nemotron 3.5 Decision (`--decider nemotron`).
 
-The VoxClick lead's conditions for the port:
+Requirements:
 - it answers in the same shape as the other deciders (Answer rows, and the
   gate's Verdict);
 - bad, malformed or empty output fails closed: the gate asks, the speech

@@ -6,7 +6,7 @@
 //! the reference: `tests/parity.rs` runs every input the Python test suite
 //! fed the gate (plus sweeps of key combinations and code points) and
 //! requires the same verdict and reason. Regenerate the fixture with
-//! `make parity-fixtures` (dev repo) after any change to the Python gate.
+//! `make parity-fixtures` after any change to the Python gate.
 
 pub mod deny;
 pub mod pattern;

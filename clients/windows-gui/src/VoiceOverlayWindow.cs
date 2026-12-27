@@ -25,7 +25,7 @@ public sealed class VoiceOverlayWindow : Window
     private readonly Border _capsule;
     private readonly Grid _topRow;
     private readonly Border _markBadge;
-    private readonly CuteNixiFace _face;
+    private readonly MascotFace _face;
     private readonly Border _voiceSheen;
     private readonly Border _activityBar;
     private readonly Border _modeBadge;
@@ -90,7 +90,7 @@ public sealed class VoiceOverlayWindow : Window
             VerticalAlignment = VerticalAlignment.Stretch,
         };
 
-        _face = new CuteNixiFace(1.0);
+        _face = new MascotFace(1.0);
         _markBadge = new Border
         {
             Width = 30,

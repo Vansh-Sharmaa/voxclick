@@ -435,7 +435,7 @@ class CommandSink(Protocol):
 
 class Brain:
     # A mutating line, or a line a `point` returns, that is denied, declined
-    # or fails stops the run (public #296): the lines after it were planned
+    # or fails stops the run: the lines after it were planned
     # on it having run, and a failed `open` would leave queued typing aimed
     # at the previous app. The server's brain stops or recovers on each line
     # in its own _dispatch.
@@ -2220,8 +2220,8 @@ class Brain:
 
         changed      the screen changed after the action
         unconfirmed  an acting line (click/double/el_press/Return) left the
-                     screen unchanged: the action probably did not take effect
-                     (public #624); a done written after it is not taken as done
+                     screen unchanged: the action probably did not take effect;
+                     a done written after it is not taken as done
         uncertain    the screen did not change after another acting line (type,
                      scroll, a shortcut): it may still have worked
         none         nothing acting since the last settle, or a dry run
@@ -3046,8 +3046,8 @@ class Brain:
                 summary = self._done_summary
                 acted = self._last_mutating_cmd is not None
                 if (self.cfg.verify_done or acted) and await self._settle() == "unconfirmed":
-                    # The done turn's own action changed nothing on screen
-                    # (public #624): that is not done, whatever the summary says.
+                    # The done turn's own action changed nothing on screen:
+                    # that is not done, whatever the summary says.
                     self.print("done refused: the last action changed nothing on screen")
                     self._log("done_check", ok=False, reason="no visible change after the last action")
                     self.feedback.append(

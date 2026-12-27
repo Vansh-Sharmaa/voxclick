@@ -2,8 +2,7 @@
 
 Windows: the brain's tests below do not pass on Windows yet. Each one is
 skipped there by name, with the reason, so the Windows job stays required and
-blocks every other test (never the whole job). Tracked in issue #63 (Windows
-and Linux: help wanted) on the public repo. Fix the cause, then delete the line.
+blocks every other test (never the whole job). Fix the cause, then delete the line.
 """
 
 from __future__ import annotations

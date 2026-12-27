@@ -19,7 +19,7 @@ def test_a_failed_done_check_does_not_reset_repeated_clicks(limit):
     assert _clicks(backend) == 2 and len(provider.calls) == 3
     assert "click 746 519" in result.error
     feedback = provider.calls[2]["messages"][1].content
-    # The click changed nothing, so done was refused before the verifier (public #624).
+    # The click changed nothing, so done was refused before the verifier.
     assert "changed nothing on screen" in feedback and "exactly the same actions" in feedback
 
 

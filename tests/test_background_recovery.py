@@ -1,6 +1,6 @@
 """Background mode: a refused first step is feedback, not the end of the task.
 
-Reported from the public repo: in Background mode (the app's default) the
+In Background mode (the app's default) the
 planner's habit of opening Spotlight first (`press cmd+space`) came back from
 the client as `no_target_app`, and the task stopped on step 1. Now the app
 client's prompt says `open "Name"` instead of Spotlight, Background mode is

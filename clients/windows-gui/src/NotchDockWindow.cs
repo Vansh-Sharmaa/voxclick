@@ -44,7 +44,7 @@ public sealed class NotchDockWindow : Window
     private readonly AppState? _appState;
     private readonly NotchStateData _data;
     private readonly Border _capsule;
-    private readonly CuteNixiFace _face;
+    private readonly MascotFace _face;
     private readonly Border _miniArtBox;
     private readonly Image _miniArtImg;
     private readonly TextBlock _smallStatusText;
@@ -142,7 +142,7 @@ public sealed class NotchDockWindow : Window
         };
 
         // Cute mascot face
-        _face = new CuteNixiFace(0.88);
+        _face = new MascotFace(0.88);
 
         // Mini album art for collapsed/peek notch
         _miniArtImg = new Image { Stretch = Stretch.UniformToFill };

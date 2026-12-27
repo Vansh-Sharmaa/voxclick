@@ -608,10 +608,10 @@ def test_instant_commands_never_open_live_while_voice_stays_local():
     assert [e for e in sent if e["type"] == "live.state"][-1]["data"]["on"] is False
 
 
-I18N = Path(__file__).resolve().parents[1] / "docs" / "i18n"  # dev repo only, not exported
+I18N = Path(__file__).resolve().parents[1] / "docs" / "i18n"
 
 
-@pytest.mark.skipif(not I18N.is_dir(), reason="translated quick starts live in the dev repo docs/")
+@pytest.mark.skipif(not I18N.is_dir(), reason="translated quick starts live in docs/i18n/")
 @pytest.mark.parametrize("code", ["es", "fr", "de", "pt-BR", "ar", "hi", "zh", "ja", "ko", "ru"])
 def test_translated_quick_starts_match_the_product(code):
     import re
@@ -661,7 +661,7 @@ def test_session_created_reports_whether_voice_stays_local():
         )
         return next(e for e in ws.sent if e["type"] == "session.created")
 
-    # A speech model the brain runs itself (public #115) keeps the voice here too.
+    # A speech model the brain runs itself keeps the voice here too.
     cases = (
         ("whisper-local", True),
         ("parakeet:v3", True),

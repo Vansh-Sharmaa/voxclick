@@ -9,7 +9,7 @@ namespace VoxClick.Windows;
 /// Builds and animates a cute mascot character face (expressive eyes
 /// with specular catchlights, rosy blush cheeks, and reactive mouth).
 /// </summary>
-internal sealed class CuteNixiFace
+internal sealed class MascotFace
 {
     public StackPanel Root { get; }
     private readonly Border _leftEye;
@@ -21,7 +21,7 @@ internal sealed class CuteNixiFace
     private readonly Border _mouth;
     private readonly TranslateTransform _tx = new();
 
-    public CuteNixiFace(double scale = 1.0)
+    public MascotFace(double scale = 1.0)
     {
         _leftShine = new Border
         {

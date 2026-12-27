@@ -48,7 +48,7 @@ irm https://raw.githubusercontent.com/Vansh-Sharmaa/voxclick/main/install.ps1 | 
    dotnet build clients\windows-gui\VoxClick.Windows.csproj -c Release -r win-x64
    ```
 
-3. Start the app by launching `clients\windows-gui\bin\Release\net9.0-windows10.0.19041.0\win-x64\VoxClick.Windows.exe`.
+3. Start the app by launching `clients\windows-gui\bin\Release\net9.0-windows10.0.22621.0\win-x64\VoxClick.exe`.
 
 On first launch, onboarding walks you through picking a model and pasting a key (stored in Windows Credential Manager). Pick **Demo** to try it with no key and no network. The brain and the engine are started for you; the app lives in the tray after that.
 
@@ -435,7 +435,7 @@ Speech-to-text (`--stt`) for push to talk: `openai:gpt-4o-mini-transcribe` by de
 | `whisper:small` | 250 MB | 99 languages, weaker on single words |
 | `whisper:turbo` | 1.1 GB | 99 languages, slow on Intel Macs |
 
-In the app, download and pick one in Settings > Voice. From the command line: `VoxClick speech-model install parakeet:v3`, then `VoxClick serve --stt parakeet:v3`. The speech engine (ONNX Runtime, about 121 MB) comes with VoxClick.dmg; a source install adds it when its Python is 3.12 or 3.13 (`make app`, or `pip install -e '.[local-stt]'`). Nothing installs Python packages later: Settings > Voice only downloads the model. While a model here is in use, your voice stays on this Mac and Live mode stays off. Files come from Hugging Face, pinned to a revision and checked by SHA-256; a copy already downloaded by Handy is reused. After that, transcription is offline. Parakeet and Canary are by NVIDIA (CC BY 4.0), Whisper by OpenAI; the ONNX files are by istupakov and onnx-community.
+In the app, download and pick one in Settings > Voice. From the command line: `VoxClick speech-model install parakeet:v3`, then `VoxClick serve --stt parakeet:v3`. The speech engine (ONNX Runtime, about 121 MB) comes with VoxClick.dmg; a source install adds it when its Python is 3.12 or 3.13 (`make app`, or `pip install -e '.[local-stt]'`). Nothing installs Python packages later: Settings > Voice only downloads the model. While a model here is in use, your voice stays on this Mac and Live mode stays off. Files come from Hugging Face, pinned to a revision and checked by SHA-256. After that, transcription is offline. Parakeet and Canary are by NVIDIA (CC BY 4.0), Whisper by OpenAI; the ONNX files are by istupakov and onnx-community.
 
 To remove a downloaded model, run `VoxClick speech-model remove <model>`, for example `VoxClick speech-model remove parakeet:v3`. If Windows says a file is in use, close the program using the model and retry. The command prints `missing` once the model folder is gone.
 
@@ -451,21 +451,6 @@ Pointer lane (optional): with `VOXCLICK_POINTER=dexter` and `VOXCLICK_DEXTER_URL
 - **Risk checks overlap with streaming.** Each command is assessed as soon as its line arrives, so safety does not wait for the whole reply.
 
 Measured from the end of speech to feedback, the first action and the first answer: [BENCHMARKS.md](BENCHMARKS.md). The benchmark runs offline with no model or network (`make bench-speed`), and the page is rendered from the committed raw runs.
-
-## VoxClick compared
-
-<p align="center">
-  <img src="assets/VoxClick-feature-compare.png" alt="VoxClick compared with the two products in the table below on open source, models, platforms and price. VoxClick: MIT, any model, macOS, free apart from your model usage.">
-</p>
-
-| | VoxClick | OpenAI Skydive | HeyClicky |
-|---|---|---|---|
-| Open source | Yes, MIT | No | No (an old MIT snapshot exists) |
-| Models | Any: OpenAI, Anthropic, Gemini, OpenRouter, local | OpenAI only | Chosen by the vendor |
-| Platforms | macOS; Windows and Linux in preview | macOS | macOS and Windows |
-| Price | Free, you pay your model usage | ChatGPT Pro, from $100 a month | Free tier, $20 and $100 plans |
-
-Details for other products as of December 2026.
 
 ## Command grammar
 
@@ -577,7 +562,7 @@ To completely remove VoxClick on Windows:
 
 ## Contributing
 
-Pull requests are welcome. Tests run offline with no network and no real input. Read [CONTRIBUTING.md](CONTRIBUTING.md) for setup and the rules that keep this safe to run on people's machines.
+Pull requests are welcome. Tests run offline with no network and no real input.
 
 ```bash
 make test                     # Python tests, then Swift tests (CI runs the same on macOS)

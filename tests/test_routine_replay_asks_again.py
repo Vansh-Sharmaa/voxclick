@@ -1,4 +1,4 @@
-"""Release-lead checks for saved-task replay (#138, public #539).
+"""Release checks for saved-task replay.
 
 Each replayed step goes through the safety gate as if it were new. A yes
 given while recording or in an earlier replay is never reused: sends,
