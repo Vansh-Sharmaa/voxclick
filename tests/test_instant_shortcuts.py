@@ -19,7 +19,13 @@ MAC = {
     "forward": ("cmd", "]"),
     "reload": ("cmd", "r"),
     "new_tab": ("cmd", "t"),
+    "close_tab": ("cmd", "w"),
+    "reopen_tab": ("cmd", "shift", "t"),
     "undo": ("cmd", "z"),
+    "copy": ("cmd", "c"),
+    "paste": ("cmd", "v"),
+    "select_all": ("cmd", "a"),
+    "save": ("cmd", "s"),
 }
 OTHER = {
     "find": ("control", "f"),
@@ -27,7 +33,13 @@ OTHER = {
     "forward": ("alt", "right"),
     "reload": ("control", "r"),
     "new_tab": ("control", "t"),
+    "close_tab": ("control", "w"),
+    "reopen_tab": ("control", "shift", "t"),
     "undo": ("control", "z"),
+    "copy": ("control", "c"),
+    "paste": ("control", "v"),
+    "select_all": ("control", "a"),
+    "save": ("control", "s"),
 }
 
 PHRASES = [
@@ -57,6 +69,12 @@ PHRASES = [
     ("undo", "undo"),
     ("Undo that, please", "undo"),
     ("Deshacer", "undo"),
+    ("close tab", "close_tab"),
+    ("reopen closed tab", "reopen_tab"),
+    ("copy that", "copy"),
+    ("paste here", "paste"),
+    ("select all", "select_all"),
+    ("save file", "save"),
     ("¡Deshaz eso!", None),  # imperative "deshaz" is not in the list: the model decides
 ]
 

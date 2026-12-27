@@ -367,12 +367,10 @@ class Config:
     # replan_check: "auto" (live mode only), "on" or "off". replan_min_area: the
     # smallest screen change, as a share of the frame, that triggers a re-plan.
     verify_done: bool = True
-    # Opt-in: run final step_done verification after the reply so it never adds
-    # a model round-trip to the task's end. OFF by default because final
-    # verification is a correctness gate (low p must continue / unverified).
-    # Non-blocking verification on acting turns is already handled by
-    # early_done_threshold. When enabling this, failures are logged, not gated.
     verify_done_async: bool = False
+    # Skip sending screenshots on turn 2+ when the accessibility table
+    # already has elements and no zoom/error feedback is pending.
+    a11y_first: bool = True
     # Optional faster/cheaper model tier for short single-action requests:
     # "" (off, the default), "vendor:model", or a bare model name inheriting
     # the primary provider's vendor. Risky verbs and multi-step requests

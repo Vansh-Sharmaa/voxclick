@@ -180,3 +180,27 @@ def test_skills_cli_install_preview_and_remove(tmp_path, monkeypatch, capsys):
 
     assert cli.main(["skills", "remove", "quick note", "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["removed"] == "quick note"
+
+
+def test_fetch_skill_url_rejects_oversized_stream():
+    import pytest
+    from contextlib import contextmanager
+    from voxclick.skills import MAX_SKILL_BYTES, SkillError, fetch_skill
+
+    class _FakeResp:
+        status_code = 200
+        headers = {}
+
+        def raise_for_status(self):
+            return None
+
+        def iter_bytes(self):
+            yield b"a" * (MAX_SKILL_BYTES + 10)
+
+    class _FakeClient:
+        @contextmanager
+        def stream(self, method, url):
+            yield _FakeResp()
+
+    with pytest.raises(SkillError, match="exceeds"):
+        fetch_skill("https://example.com/SKILL.md", client=_FakeClient())

@@ -28,6 +28,7 @@ from ..audio.stt import AudioTooLong, MissingSTTKey, make_stt, transcribe_pinned
 from ..audio.utterance import heard_speech, is_stop, sanitize_transcript
 from ..audio.wake import strip_wake
 from ..brain import BrainConfig
+from ..brain.harness import GoalStore, MemoryDreamer
 from ..brain.lang import LanguageLock
 from ..brain.prompt import BACKGROUND_HINT
 from ..brain.realtime import FreshnessPolicy, pick_fresh_frame
@@ -438,6 +439,8 @@ class Session:
         self.toolbelt = ToolBelt.from_env()
         self.browser_settings = BrowserSettings.from_config(cfg) if hasattr(cfg, "browser") else BrowserSettings()
         self.memory_store = MemoryStore(Path(cfg.data_dir) / "memory.db")
+        self.goals = GoalStore(Path(cfg.data_dir))
+        self.dreamer = MemoryDreamer()
         self.memory_turns: list[str] = []
         self.memory_extractor = None  # optional callable(transcript) -> dict used at session end
         # A session may be built off-loop (tests, CLI helpers). The ticker is
@@ -1042,12 +1045,16 @@ class Session:
         self._schedule_http_prewarm()
 
     def _schedule_http_prewarm(self):
-        """Best-effort TCP+TLS warm-up for non-scripted planner/decider origins."""
+        """Best-effort TCP+TLS warm-up for configured planner/decider origins."""
+        if scripted(self.cfg.provider):
+            return
         for spec in (self.cfg.provider, getattr(self.cfg, "fast_model", ""), self.cfg.decider):
             if not spec or scripted(spec):
                 continue
             vendor = split_spec(spec)[0]
             if vendor in WARM_VENDORS:
+                continue
+            if not self.cfg.api_key(vendor):
                 continue
             url = self.cfg.base_url(vendor)
             if url:
@@ -1654,6 +1661,7 @@ class Session:
                 loop_trace=cfg.loop_trace,
                 verify_done=cfg.verify_done,
                 verify_done_async=cfg.verify_done_async,
+                a11y_first=cfg.a11y_first,
                 done_threshold=cfg.done_threshold,
                 early_done_threshold=cfg.early_done_threshold or None,
                 replan_check={"auto": None, "on": True, "off": False}.get(cfg.replan_check),
@@ -2108,10 +2116,14 @@ class Session:
             except Exception:
                 extracted = None
         if extracted is not None:
-            return await asyncio.to_thread(
+            res = await asyncio.to_thread(
                 self.memory_store.consolidate_session, turns, extractor=lambda _transcript: extracted
             )
-        return await asyncio.to_thread(self.memory_store.consolidate_session, turns)
+        else:
+            res = await asyncio.to_thread(self.memory_store.consolidate_session, turns)
+        with suppress(Exception):
+            await asyncio.to_thread(self.dreamer.consolidate_store, self.memory_store)
+        return res
 
     async def _open_browser(self):
         """Open one page for a browser plan step: (page, closer)."""
@@ -2480,7 +2492,10 @@ class Session:
                 self.ring,
                 self.clock,
                 fresh_after=self.fresh_after,
-                policy=FreshnessPolicy(max_age_s=2.0, wait_s=1.2),
+                policy=FreshnessPolicy(
+                    max_age_s=self.cfg.observation_max_age_s,
+                    wait_s=self.cfg.observation_wait_s,
+                ),
             )
             if frame is None or frame.t <= self.fresh_after:
                 raise ValueError("waiting for a fresh frame")
@@ -2515,6 +2530,10 @@ class Session:
                 await self.fresh()
                 if not background:
                     self.planning = b
+                goal = None
+                if routine is None and walkthrough is None and not background:
+                    with suppress(Exception):
+                        goal = self.goals.create(t.title, max_steps=max(6, b.cfg.max_turns * 3), replace=True)
                 try:
                     if routine is None and walkthrough is None:
                         self.attach_context_images(b)
@@ -2547,6 +2566,12 @@ class Session:
                     if not background:
                         self.planning = None
             status = result.status
+            if goal is not None:
+                with suppress(Exception):
+                    if status == "done":
+                        self.goals.complete(goal.id, result.summary or "")
+                    else:
+                        self.goals.block(goal.id, result.error or status)
             reply = " ".join(b.said[-2:])
             error = result.error or ""
             if b.cfg.guide:

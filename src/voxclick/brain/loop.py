@@ -132,6 +132,8 @@ class BrainConfig:
     dry_run: bool = True
     verify_done: bool = True
     verify_done_async: bool = False
+    a11y_first: bool = True
+    interrupt_idle_s: float = 0.4
     done_threshold: float = 0.5  # step_done below this: keep going, or report unverified
     # After a turn that acted but did not say done, ask step_done about the
     # whole task while the next planner turn starts; at or above this the task
@@ -570,6 +572,9 @@ class Brain:
         # right after an action: a video, a ticker, an animated ad.
         self._changing_areas: list[list[int]] = []
         self._repeat_blocked: list[str] = []  # display lines for the stuck result
+        from .harness import LoopGuard
+
+        self._loop_guard = LoopGuard(max_steps=max(4, self.cfg.max_turns * 2), max_repeat_failures=3)
         if self.cfg.tool_pipeline is not None and self.cfg.named_tools and not self.cfg.guide and not self.cfg.lite_mode:
             hint = self.cfg.tool_pipeline.registry.prompt_hint()
             if hint:
@@ -1685,8 +1690,16 @@ class Brain:
             if self.telemetry is not None
             else ""
         )
+        had_feedback = bool(self.feedback)
         self.feedback = []
-        images = [] if self.cfg.lite_mode else (list(frames) + self.extra_images)
+        skip_vision = (
+            self.cfg.a11y_first
+            and turn > 1
+            and bool(table)
+            and not self.extra_images
+            and not had_feedback
+        )
+        images = [] if (self.cfg.lite_mode or skip_vision) else (list(frames) + self.extra_images)
         self.extra_images = []
         prompt = system_prompt(
             self.space,
@@ -2073,6 +2086,11 @@ class Brain:
         if len(self._repeat_blocked) == len(acts):
             result.status = "stuck"
             result.error = ("skipped a third attempt at the same actions: " + "; ".join(self._repeat_blocked))[:300]
+            return True
+        guard = self._loop_guard.record("; ".join(acts), ok=moved)
+        if guard.stalled and guard.reason.startswith("oscillation:"):
+            result.status = "stuck"
+            result.error = f"detected action loop ({guard.reason})"[:300]
             return True
         if self._repeat_streak == 1:
             self.feedback.append(
@@ -2903,8 +2921,8 @@ class Brain:
                 released = self.executor.release_all()
                 if released:
                     self.print(f"released held input: {' '.join(e.describe() for e in released)}")
-                self.print("interrupted: waiting for the user to be idle for 1.5 s")
-                while self.user_idle and self.user_idle() < 1.5 and not self.killswitch.stopped:
+                self.print(f"interrupted: waiting for the user to be idle for {self.cfg.interrupt_idle_s:.1f} s")
+                while self.user_idle and self.user_idle() < self.cfg.interrupt_idle_s and not self.killswitch.stopped:
                     await asyncio.sleep(0.1)
                 self.interrupted.clear()
                 self.feedback.append("The user interrupted; re-check the screen before acting.")
@@ -2919,8 +2937,10 @@ class Brain:
                 and not self.cfg.dry_run
             ):
                 # Overlap: the planner starts on the same frame while step_done
-                # judges it; the planner's commands wait for the answer.
-                self._hold = asyncio.Event()
+                # judges it. In verify_done_async (System 1/2) mode, commands
+                # execute immediately without waiting for the decider hold.
+                if not self.cfg.verify_done_async:
+                    self._hold = asyncio.Event()
                 early = asyncio.create_task(self._early_done())
             self._turn_mutated = False
             self._inspected = self._showed = self._refused_turn = False
@@ -2952,8 +2972,9 @@ class Brain:
                     result.summary = f"verified complete by step_done (p={p:.2f}) without another planner turn"
                     turn -= 1  # that planner turn was abandoned before it acted
                     break
-                self._hold.set()
-                self._hold = None
+                if self._hold is not None:
+                    self._hold.set()
+                    self._hold = None
             try:
                 n, stopped = await turn_task
             except Exception as exc:

@@ -24,11 +24,15 @@ public sealed class VoiceOverlayWindow : Window
 
     private readonly Border _capsule;
     private readonly Border _markBadge;
+    private readonly Border _leftEye;
+    private readonly Border _rightEye;
+    private readonly Border _modeBadge;
+    private readonly TextBlock _modeText;
     private readonly TextBlock _stateText;
     private readonly TextBlock _hintText;
     private readonly Grid _glyphHost;
     private readonly StackPanel _wavePanel;
-    private readonly Border[] _waveBars = new Border[7];
+    private readonly Border[] _waveBars = new Border[9];
     private readonly ScrollViewer _bodyScroller;
     private readonly TextBlock _bodyText;
     private readonly DispatcherQueueTimer _animTimer;
@@ -37,7 +41,10 @@ public sealed class VoiceOverlayWindow : Window
     private HudState _state = HudState.Listening;
     private int _stateToken;
     private double _level;
+    private double _smoothedLevel;
     private int _wavePhase;
+    private long _nextBlinkTick;
+    private long _blinkEndTick;
     private bool _bodyInterim;
     private bool _closed;
 
@@ -66,14 +73,44 @@ public sealed class VoiceOverlayWindow : Window
             VerticalAlignment = VerticalAlignment.Stretch,
         };
 
+        var leftEye = new Border
+        {
+            Width = 4.5,
+            Height = 7,
+            CornerRadius = new CornerRadius(2.25),
+            Background = NotchBrush(0xFF, 0x60, 0xA5, 0xFA),
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        var rightEye = new Border
+        {
+            Width = 4.5,
+            Height = 7,
+            CornerRadius = new CornerRadius(2.25),
+            Background = NotchBrush(0xFF, 0x60, 0xA5, 0xFA),
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        _leftEye = leftEye;
+        _rightEye = rightEye;
+
+        var faceEyes = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 4.5,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        faceEyes.Children.Add(_leftEye);
+        faceEyes.Children.Add(_rightEye);
+
         _markBadge = new Border
         {
-            Width = 24,
-            Height = 24,
-            CornerRadius = new CornerRadius(12),
-            Background = UiKit.Brush("AppAccentBrush"),
+            Width = 26,
+            Height = 22,
+            CornerRadius = new CornerRadius(8),
+            Background = NotchBrush(0x00, 0x00, 0x00, 0x00),
+            BorderThickness = new Thickness(0),
             VerticalAlignment = VerticalAlignment.Center,
-            Child = AppIcons.Create(AppIconKind.Mark, 13, UiKit.Brush("AppAccentTextBrush")),
+            Child = faceEyes,
         };
 
         _glyphHost = new Grid
@@ -87,7 +124,7 @@ public sealed class VoiceOverlayWindow : Window
         {
             Orientation = Orientation.Horizontal,
             Spacing = 2.5,
-            Height = 18,
+            Height = 20,
             VerticalAlignment = VerticalAlignment.Center,
             Visibility = Visibility.Collapsed,
         };
@@ -97,8 +134,8 @@ public sealed class VoiceOverlayWindow : Window
             {
                 Width = 2.5,
                 Height = 4,
-                CornerRadius = new CornerRadius(2),
-                Background = UiKit.Brush("AppAccentBrush"),
+                CornerRadius = new CornerRadius(1.5),
+                Background = WaveBarBrush(i, _waveBars.Length),
                 VerticalAlignment = VerticalAlignment.Center,
             };
             _waveBars[i] = bar;
@@ -107,26 +144,56 @@ public sealed class VoiceOverlayWindow : Window
 
         var activityHost = new Grid
         {
-            Width = 34,
-            Height = 18,
+            Width = 46,
+            Height = 20,
             VerticalAlignment = VerticalAlignment.Center,
         };
         activityHost.Children.Add(_glyphHost);
         activityHost.Children.Add(_wavePanel);
 
         _stateText = UiKit.Text(Loc.Get("voice.listening"), UiTextStyle.BodyStrong);
+        _stateText.Foreground = NotchBrush(0xFF, 0xFA, 0xFA, 0xFC);
         _stateText.VerticalAlignment = VerticalAlignment.Center;
+
+        _modeText = new TextBlock
+        {
+            FontFamily = new FontFamily(UiTokens.FontTextFamily),
+            FontSize = 10,
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            Foreground = NotchBrush(0xFF, 0x60, 0xA5, 0xFA),
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        _modeBadge = new Border
+        {
+            Background = NotchBrush(0x2E, 0x38, 0x82, 0xF6),
+            BorderBrush = NotchBrush(0x4D, 0x38, 0x82, 0xF6),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(8),
+            Padding = new Thickness(6, 2, 6, 2),
+            VerticalAlignment = VerticalAlignment.Center,
+            Visibility = Visibility.Collapsed,
+            Child = _modeText,
+        };
+
+        var labelRow = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 7,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        labelRow.Children.Add(_stateText);
+        labelRow.Children.Add(_modeBadge);
 
         _hintText = UiKit.Text(Loc.Get("voice.release"), UiTextStyle.Caption);
         _hintText.FontSize = 11;
-        _hintText.Opacity = 0.7;
+        _hintText.Foreground = NotchBrush(0xB8, 0xD1, 0xD5, 0xDB);
         _hintText.VerticalAlignment = VerticalAlignment.Center;
         _hintText.HorizontalAlignment = HorizontalAlignment.Right;
-        _hintText.Margin = new Thickness(10, 0, 0, 0);
+        _hintText.Margin = new Thickness(8, 0, 0, 0);
 
         var topRow = new Grid
         {
-            ColumnSpacing = 8,
+            ColumnSpacing = 9,
             ColumnDefinitions =
             {
                 new ColumnDefinition { Width = GridLength.Auto },
@@ -139,8 +206,8 @@ public sealed class VoiceOverlayWindow : Window
         topRow.Children.Add(_markBadge);
         Grid.SetColumn(activityHost, 1);
         topRow.Children.Add(activityHost);
-        Grid.SetColumn(_stateText, 2);
-        topRow.Children.Add(_stateText);
+        Grid.SetColumn(labelRow, 2);
+        topRow.Children.Add(labelRow);
         Grid.SetColumn(_hintText, 3);
         topRow.Children.Add(_hintText);
 
@@ -151,7 +218,7 @@ public sealed class VoiceOverlayWindow : Window
             FontFamily = new FontFamily(UiTokens.FontTextFamily),
             FontSize = UiTokens.FontBody,
             LineHeight = UiTokens.LineBody,
-            Foreground = UiKit.Brush("AppTextPrimaryBrush"),
+            Foreground = NotchBrush(0xFF, 0xF4, 0xF4, 0xF6),
             MaxWidth = 448,
             HorizontalAlignment = HorizontalAlignment.Left,
             TextAlignment = TextAlignment.Left,
@@ -183,13 +250,13 @@ public sealed class VoiceOverlayWindow : Window
 
         _capsule = new Border
         {
-            Background = UiKit.Brush("AppHudSurfaceBrush"),
-            BorderBrush = UiKit.Brush("AppBorderStrongBrush"),
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(22),
-            Padding = new Thickness(12, 8, 14, 8),
+            Background = NotchBrush(0xFA, 0x05, 0x05, 0x07),
+            BorderBrush = NotchRimBrush(HudState.Listening),
+            BorderThickness = new Thickness(1, 0, 1, 1),
+            CornerRadius = new CornerRadius(0, 0, 20, 20),
+            Padding = new Thickness(14, 5, 14, 7),
             MinWidth = HudPresentation.CapsuleMinWidthDip,
-            MaxWidth = HudPresentation.CapsuleMaxWidthDip,
+            MaxWidth = 340,
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Top,
             Child = capsuleGrid,
@@ -223,9 +290,10 @@ public sealed class VoiceOverlayWindow : Window
         _animTimer.Tick += (_, _) => OnAnimTick();
 
         _waveTimer = DispatcherQueue.CreateTimer();
-        _waveTimer.Interval = TimeSpan.FromMilliseconds(50);
+        _waveTimer.Interval = TimeSpan.FromMilliseconds(33);
         _waveTimer.IsRepeating = true;
         _waveTimer.Tick += (_, _) => OnWaveTick();
+        _nextBlinkTick = Environment.TickCount64 + 2400;
 
         RenderState(HudState.Listening, null, interim: false, header: "Listening", animate: false);
 
@@ -319,10 +387,10 @@ public sealed class VoiceOverlayWindow : Window
         {
             area = null;
         }
-        var work = area?.WorkArea ?? DisplayArea.Primary?.WorkArea ?? new RectInt32(0, 0, 1920, 1080);
+        var bounds = area?.OuterBounds ?? DisplayArea.Primary?.OuterBounds ?? new RectInt32(0, 0, 1920, 1080);
         return (
-            work.X + Math.Max(0, (work.Width - physW) / 2),
-            work.Y + (int)Math.Round(HudPresentation.TopOffsetDip * scale),
+            bounds.X + Math.Max(0, (bounds.Width - physW) / 2),
+            bounds.Y + (int)Math.Round(HudPresentation.TopOffsetDip * scale),
             physW,
             physH);
     }
@@ -341,8 +409,9 @@ public sealed class VoiceOverlayWindow : Window
         _state = state;
         var spec = HudPresentation.Spec(state);
         _stateText.Text = HudPresentation.ResolveLabel(state, header);
+        var hasBody = !string.IsNullOrWhiteSpace(body);
         _hintText.Text = spec.Hint;
-        _hintText.Visibility = spec.Hint.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        _hintText.Visibility = hasBody && spec.Hint.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
 
         _wavePanel.Visibility = spec.ShowWaveform ? Visibility.Visible : Visibility.Collapsed;
         _glyphHost.Visibility = spec.ShowWaveform ? Visibility.Collapsed : Visibility.Visible;
@@ -351,20 +420,24 @@ public sealed class VoiceOverlayWindow : Window
             UpdateGlyph();
         }
 
-        var hasBody = !string.IsNullOrWhiteSpace(body);
         _bodyScroller.Visibility = hasBody ? Visibility.Visible : Visibility.Collapsed;
         _bodyText.Text = hasBody ? body!.Trim() : string.Empty;
         _bodyInterim = interim;
         _bodyText.Foreground = BodyBrush();
-        _capsule.CornerRadius = new CornerRadius(hasBody ? 18 : 22);
+        _capsule.BorderBrush = NotchRimBrush(state);
+        _capsule.CornerRadius = new CornerRadius(0, 0, hasBody ? 22 : 20, hasBody ? 22 : 20);
         if (!_orbMode)
         {
+            _capsule.MinWidth = hasBody ? 360 : HudPresentation.CapsuleMinWidthDip;
+            _capsule.MaxWidth = hasBody ? HudPresentation.CapsuleMaxWidthDip : 340;
             _capsule.Padding = hasBody
-                ? new Thickness(14, 10, 16, 10)
-                : new Thickness(12, 8, 14, 8);
+                ? new Thickness(16, 6, 16, 12)
+                : new Thickness(14, 5, 14, 7);
         }
 
-        if (state == HudState.Listening && _visible) StartWaveTimer();
+        UpdateFaceExpression(state);
+
+        if ((state == HudState.Listening || state == HudState.Thinking) && _visible) StartWaveTimer();
         else StopWaveTimer();
         if (spec.ShowWaveform)
         {
@@ -373,6 +446,11 @@ public sealed class VoiceOverlayWindow : Window
         }
 
         var token = ++_stateToken;
+        if (state == HudState.Done && IsFullscreenForegroundActive())
+        {
+            HidePillCore();
+            return;
+        }
         var linger = spec.LingerMs;
         if (linger > 0)
         {
@@ -396,34 +474,142 @@ public sealed class VoiceOverlayWindow : Window
         _ => AppIconKind.Waveform,
     };
 
-    private static string IconBrushFor(HudState state) =>
-        state is HudState.Thinking or HudState.Acting ? "AppTextSecondaryBrush" : "AppTextPrimaryBrush";
+    private static SolidColorBrush NotchBrush(byte a, byte r, byte g, byte b) =>
+        new(global::Windows.UI.Color.FromArgb(a, r, g, b));
+
+    private static SolidColorBrush NotchRimBrush(HudState state) => state switch
+    {
+        HudState.Listening => NotchBrush(0x73, 0x38, 0x82, 0xF6),
+        HudState.Thinking => NotchBrush(0x73, 0x03, 0x8B, 0xB8),
+        HudState.Acting => NotchBrush(0x66, 0x38, 0x82, 0xF6),
+        HudState.Done => NotchBrush(0x73, 0x34, 0xC7, 0x59),
+        HudState.NeedsPermission => NotchBrush(0x80, 0xF5, 0x9E, 0x0B),
+        HudState.Error => NotchBrush(0x8C, 0xFF, 0x3B, 0x30),
+        _ => NotchBrush(0x38, 0xFF, 0xFF, 0xFF),
+    };
+
+    private static SolidColorBrush WaveBarBrush(int index, int total)
+    {
+        var mid = (total - 1) / 2.0;
+        var dist = Math.Abs(index - mid) / Math.Max(1.0, mid);
+        return dist switch
+        {
+            <= 0.25 => NotchBrush(0xFF, 0x38, 0x82, 0xF6), // #3882F6 primary blue center
+            <= 0.60 => NotchBrush(0xFF, 0x38, 0xBD, 0xF8), // sky cyan mid
+            _ => NotchBrush(0xEB, 0x03, 0x8B, 0xB8),       // #038BB8 teal outer
+        };
+    }
+
+    private SolidColorBrush StateGlyphBrush() => _state switch
+    {
+        HudState.Thinking => NotchBrush(0xFF, 0x38, 0xBD, 0xF8),
+        HudState.Acting => NotchBrush(0xFF, 0x60, 0xA5, 0xFA),
+        HudState.Done => NotchBrush(0xFF, 0x34, 0xC7, 0x59),
+        HudState.NeedsPermission => NotchBrush(0xFF, 0xF5, 0x9E, 0x0B),
+        HudState.Error => NotchBrush(0xFF, 0xFF, 0x3B, 0x30),
+        _ => NotchBrush(0xFF, 0xFA, 0xFA, 0xFC),
+    };
 
     private void UpdateGlyph()
     {
         _glyphHost.Children.Clear();
-        _glyphHost.Children.Add(AppIcons.Create(IconFor(_state), 16, UiKit.Brush(IconBrushFor(_state))));
+        _glyphHost.Children.Add(AppIcons.Create(IconFor(_state), 16, StateGlyphBrush()));
     }
 
-    private SolidColorBrush BodyBrush() => UiKit.Brush(
+    private void UpdateFaceExpression(HudState state, bool blinking = false)
+    {
+        if (_closed) return;
+        SolidColorBrush eyeBrush = state switch
+        {
+            HudState.Listening => NotchBrush(0xFF, 0x60, 0xA5, 0xFA),
+            HudState.Thinking => NotchBrush(0xFF, 0x22, 0xD3, 0xEE),
+            HudState.Acting => NotchBrush(0xFF, 0x38, 0x82, 0xF6),
+            HudState.Done => NotchBrush(0xFF, 0x34, 0xC7, 0x59),
+            HudState.NeedsPermission => NotchBrush(0xFF, 0xF5, 0x9E, 0x0B),
+            HudState.Error => NotchBrush(0xFF, 0xFF, 0x3B, 0x30),
+            _ => NotchBrush(0xFF, 0xE5, 0xE7, 0xEB),
+        };
+
+        _leftEye.Background = eyeBrush;
+        _rightEye.Background = eyeBrush;
+        _markBadge.BorderBrush = NotchRimBrush(state);
+
+        if (blinking)
+        {
+            _leftEye.Width = 5.5;
+            _rightEye.Width = 5.5;
+            _leftEye.Height = 1.8;
+            _rightEye.Height = 1.8;
+            _leftEye.CornerRadius = new CornerRadius(1);
+            _rightEye.CornerRadius = new CornerRadius(1);
+            return;
+        }
+
+        switch (state)
+        {
+            case HudState.Listening:
+                var boost = Math.Clamp(_smoothedLevel, 0, 1) * 2.5;
+                _leftEye.Width = 4.5;
+                _rightEye.Width = 4.5;
+                _leftEye.Height = 7.0 + boost;
+                _rightEye.Height = 7.0 + boost;
+                _leftEye.CornerRadius = new CornerRadius(2.25);
+                _rightEye.CornerRadius = new CornerRadius(2.25);
+                break;
+            case HudState.Thinking:
+                var pulse = Math.Sin(_wavePhase * 0.25) * 1.5;
+                _leftEye.Width = 4.5;
+                _rightEye.Width = 4.5;
+                _leftEye.Height = 5.5 + Math.Max(0, pulse);
+                _rightEye.Height = 5.5 + Math.Max(0, -pulse);
+                _leftEye.CornerRadius = new CornerRadius(2.25);
+                _rightEye.CornerRadius = new CornerRadius(2.25);
+                break;
+            case HudState.Done:
+                _leftEye.Width = 5.5;
+                _rightEye.Width = 5.5;
+                _leftEye.Height = 3.2;
+                _rightEye.Height = 3.2;
+                _leftEye.CornerRadius = new CornerRadius(2);
+                _rightEye.CornerRadius = new CornerRadius(2);
+                break;
+            case HudState.Error:
+                _leftEye.Width = 5.0;
+                _rightEye.Width = 5.0;
+                _leftEye.Height = 4.0;
+                _rightEye.Height = 4.0;
+                _leftEye.CornerRadius = new CornerRadius(1.5);
+                _rightEye.CornerRadius = new CornerRadius(1.5);
+                break;
+            default:
+                _leftEye.Width = 4.5;
+                _rightEye.Width = 4.5;
+                _leftEye.Height = 6.5;
+                _rightEye.Height = 6.5;
+                _leftEye.CornerRadius = new CornerRadius(2.25);
+                _rightEye.CornerRadius = new CornerRadius(2.25);
+                break;
+        }
+    }
+
+    private SolidColorBrush BodyBrush() =>
         _bodyInterim || _state is HudState.Thinking or HudState.Acting
-            ? "AppTextSecondaryBrush"
-            : "AppTextPrimaryBrush");
+            ? NotchBrush(0xCC, 0xCB, 0xD5, 0xE1)
+            : NotchBrush(0xFF, 0xF8, 0xFA, 0xFC);
 
     private void ApplyTheme()
     {
         if (_closed) return;
-        _markBadge.Background = UiKit.Brush("AppAccentBrush");
-        _markBadge.Child = AppIcons.Create(AppIconKind.Mark, 13, UiKit.Brush("AppAccentTextBrush"));
-        _capsule.Background = UiKit.Brush("AppHudSurfaceBrush");
-        _capsule.BorderBrush = UiKit.Brush("AppBorderStrongBrush");
-        _stateText.Foreground = UiKit.Brush("AppTextPrimaryBrush");
-        _hintText.Foreground = UiKit.Brush("AppTextMutedBrush");
-        foreach (var bar in _waveBars)
+        _capsule.Background = NotchBrush(0xFA, 0x05, 0x05, 0x07);
+        _capsule.BorderBrush = NotchRimBrush(_state);
+        _stateText.Foreground = NotchBrush(0xFF, 0xFA, 0xFA, 0xFC);
+        _hintText.Foreground = NotchBrush(0xB8, 0xD1, 0xD5, 0xDB);
+        for (var i = 0; i < _waveBars.Length; i++)
         {
-            bar.Background = UiKit.Brush("AppAccentBrush");
+            _waveBars[i].Background = WaveBarBrush(i, _waveBars.Length);
         }
         _bodyText.Foreground = BodyBrush();
+        UpdateFaceExpression(_state);
         if (_glyphHost.Visibility == Visibility.Visible)
         {
             UpdateGlyph();
@@ -459,22 +645,57 @@ public sealed class VoiceOverlayWindow : Window
     {
         if (_closed || !_visible) return;
         _wavePhase++;
-        UpdateWaveBars();
+        _smoothedLevel += (_level - _smoothedLevel) * 0.38;
+
+        var now = Environment.TickCount64;
+        var blinking = false;
+        if (_state == HudState.Listening)
+        {
+            if (now >= _nextBlinkTick)
+            {
+                _blinkEndTick = now + 130;
+                _nextBlinkTick = now + 3100;
+            }
+            blinking = now < _blinkEndTick;
+        }
+
+        UpdateFaceExpression(_state, blinking);
+        if (_wavePanel.Visibility == Visibility.Visible)
+        {
+            UpdateWaveBars();
+        }
     }
 
     private void UpdateWaveBars()
     {
         if (_closed) return;
-        var drive = Math.Clamp(_level, 0, 1);
-        var amplitude = 0.35 + Math.Pow(drive, 0.7) * 0.65;
+        var drive = Math.Clamp(_smoothedLevel, 0, 1);
+        var amplitude = 0.22 + Math.Pow(drive, 0.65) * 0.78;
         var mid = (_waveBars.Length - 1) / 2.0;
         for (var i = 0; i < _waveBars.Length; i++)
         {
-            var centerWeight = 1.0 - 0.35 * (Math.Abs(i - mid) / Math.Max(1.0, mid));
-            var shape = 0.25 + 0.75 * Math.Abs(Math.Sin(_wavePhase * 0.55 + i * 1.15) * Math.Cos(_wavePhase * 0.33 + 0.9 + i * 0.35));
-            var height = 3.5 + 14.5 * shape * amplitude * centerWeight;
-            _waveBars[i].Height = Math.Clamp(height, 3, 18);
+            var centerWeight = 1.0 - 0.42 * (Math.Abs(i - mid) / Math.Max(1.0, mid));
+            var shape = 0.22 + 0.78 * Math.Abs(Math.Sin(_wavePhase * 0.38 + i * 0.95) * Math.Cos(_wavePhase * 0.22 + 0.6 + i * 0.3));
+            var height = 3.5 + 16.5 * shape * amplitude * centerWeight;
+            _waveBars[i].Height = Math.Clamp(height, 3, 20);
         }
+    }
+
+    /// <summary>Displays a compact mode pill (e.g. Command, Guide, Auto) inside the listening notch.</summary>
+    public void SetModeLabel(string? modeLabel)
+    {
+        EnqueueState(() =>
+        {
+            var clean = (modeLabel ?? string.Empty).Trim();
+            if (clean.Length == 0)
+            {
+                _modeBadge.Visibility = Visibility.Collapsed;
+                _modeText.Text = string.Empty;
+                return;
+            }
+            _modeText.Text = clean.ToUpperInvariant();
+            _modeBadge.Visibility = Visibility.Visible;
+        });
     }
 
     /// <summary>Feed the live microphone level (0..1) into the HUD waveform.</summary>

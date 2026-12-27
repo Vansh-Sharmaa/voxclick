@@ -284,6 +284,32 @@ class MCPConnectionManager:
         self._save(servers)
         return cfg
 
+    @staticmethod
+    def _validate_url(url: str, token_env: str = "") -> str:
+        import ipaddress
+        from urllib.parse import urlsplit
+
+        u = (url or "").strip()
+        parsed = urlsplit(u)
+        if parsed.scheme not in ("http", "https"):
+            raise ValueError("MCP server URL must start with http:// or https://.")
+        host = (parsed.hostname or "").strip().lower()
+        if not host:
+            raise ValueError("MCP server URL must include a hostname.")
+        is_loopback = host in ("localhost", "127.0.0.1", "::1")
+        try:
+            ip = ipaddress.ip_address(host)
+            if ip.is_loopback:
+                is_loopback = True
+            elif ip.is_link_local or ip.is_unspecified:
+                raise ValueError(f"Blocked unsafe MCP server address: {host}")
+        except ValueError as exc:
+            if "Blocked unsafe" in str(exc):
+                raise
+        if token_env.strip() and parsed.scheme == "http" and not is_loopback:
+            raise ValueError("Refusing to send a bearer token over plaintext http:// to a non-loopback host; use https://.")
+        return u
+
     def add_url(
         self,
         name: str,
@@ -294,9 +320,7 @@ class MCPConnectionManager:
         timeout_s: float = DEFAULT_TIMEOUT_S,
     ) -> MCPServerConfig:
         key = normalize_server_name(name)
-        u = (url or "").strip()
-        if not (u.startswith("http://") or u.startswith("https://")):
-            raise ValueError("MCP server URL must start with http:// or https://.")
+        u = self._validate_url(url, token_env=token_env)
         if transport not in ("streamable_http", "sse", "http"):
             raise ValueError("transport must be streamable_http, sse, or http")
         servers = self._load()

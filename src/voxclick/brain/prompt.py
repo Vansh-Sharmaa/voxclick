@@ -73,6 +73,7 @@ done "summary"            (the whole task is complete)
 How to work:
 - Start with the single most useful command immediately; speed matters.
 - Emit only the next few commands you are confident about (at most 6), then stop. You will get a fresh screenshot showing the result.
+- Batch obvious UIA/keyboard steps into one turn (for example click a field, type text, and press return together) instead of stopping after every single action.
 - End the turn after anything that changes the screen a lot (opening an app, loading a page, a dialog).
 {shortcuts}
 - Click the center of targets. Never guess coordinates outside the screenshot.

@@ -64,3 +64,13 @@ def test_export_support_bundle_redacts_secrets(tmp_path):
         assert {"privacy_report.json", "system_info.json", "logs_redacted.txt"} <= names
         log_text = zf.read("logs_redacted.txt").decode("utf-8")
         assert "sk-secret-1234567890abcdef" not in log_text
+
+
+def test_llama_local_provider_registry():
+    from voxclick.providers import get_provider
+
+    p = get_provider("llama-local:qwen3.5-2b-q4")
+    assert p.model == "qwen3.5-2b-q4"
+    assert p.base_url.endswith("/v1")
+    p_default = get_provider("llama-local:")
+    assert p_default.model

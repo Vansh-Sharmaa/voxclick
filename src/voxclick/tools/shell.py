@@ -79,7 +79,8 @@ class ShellTool:
         with suppress(ProcessLookupError, OSError):
             proc.kill()
         with suppress(Exception):
-            await asyncio.wait_for(proc.wait(), 3)
+            async with asyncio.timeout(3):
+                await proc.wait()
 
     async def _run(self, command: str, work: Path, timeout: float) -> dict[str, Any]:
         proc = await asyncio.create_subprocess_shell(
@@ -94,12 +95,14 @@ class ShellTool:
         out, err = b"", b""
         timed_out = False
         try:
-            out, err = await asyncio.wait_for(proc.communicate(), timeout)
+            async with asyncio.timeout(timeout):
+                out, err = await proc.communicate()
         except (TimeoutError, asyncio.TimeoutError):
             timed_out = True
             await self._kill(proc)
             with suppress(Exception):
-                out, err = await asyncio.wait_for(proc.communicate(), 2)
+                async with asyncio.timeout(2):
+                    out, err = await proc.communicate()
         text_out = (out or b"").decode("utf-8", errors="replace")
         text_err = (err or b"").decode("utf-8", errors="replace")
         truncated = len(text_out) > self.max_output or len(text_err) > self.max_output

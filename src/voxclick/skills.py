@@ -143,6 +143,37 @@ def fetch_skill(url: str, *, client: httpx.Client | None = None) -> dict[str, An
     try:
         current = target
         for _ in range(5):
+            if hasattr(http, "stream"):
+                with http.stream("GET", current) as resp:
+                    if resp.status_code in (301, 302, 303, 307, 308):
+                        loc = resp.headers.get("location", "").strip()
+                        if not loc:
+                            raise SkillError("Redirect response missing Location header.")
+                        from urllib.parse import urljoin
+
+                        next_url = urljoin(current, loc)
+                        try:
+                            current = normalize_skill_url(next_url)
+                        except ToolUnavailable as exc:
+                            raise SkillError(f"Blocked unsafe redirect: {exc}") from exc
+                        continue
+                    resp.raise_for_status()
+                    cl = resp.headers.get("content-length")
+                    if cl is not None:
+                        try:
+                            if int(cl) > MAX_SKILL_BYTES:
+                                raise SkillError(f"Skill file exceeds {MAX_SKILL_BYTES // 1024} KB limit.")
+                        except ValueError:
+                            pass
+                    chunks: list[bytes] = []
+                    total = 0
+                    for chunk in resp.iter_bytes():
+                        total += len(chunk)
+                        if total > MAX_SKILL_BYTES:
+                            raise SkillError(f"Skill file exceeds {MAX_SKILL_BYTES // 1024} KB limit.")
+                        chunks.append(chunk)
+                    raw = b"".join(chunks).decode("utf-8", errors="replace")
+                    return parse_skill_payload(raw, source_url=current)
             resp = http.get(current)
             if resp.status_code in (301, 302, 303, 307, 308):
                 loc = resp.headers.get("location", "").strip()

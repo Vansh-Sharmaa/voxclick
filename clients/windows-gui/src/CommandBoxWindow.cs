@@ -1393,7 +1393,19 @@ public sealed partial class CommandBoxWindow : Window
         // StartLocalVoice is called on the UI thread (mic button, Ctrl+Space),
         // so the pill is created here with no race against the capture task.
         VoiceOverlayWindow? overlay = null;
-        try { overlay = new VoiceOverlayWindow(); } catch { }
+        try
+        {
+            overlay = new VoiceOverlayWindow();
+            overlay.SetModeLabel(_state?.Mode switch
+            {
+                InputMode.Drive => "Command",
+                InputMode.Guide => "Guide",
+                InputMode.Background => "Auto",
+                InputMode.DryRun => "Dry Run",
+                _ => null,
+            });
+        }
+        catch { }
 
         _ = System.Threading.Tasks.Task.Run(async () =>
         {

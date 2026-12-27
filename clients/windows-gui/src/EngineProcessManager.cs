@@ -219,7 +219,7 @@ public sealed class EngineProcessManager : IDisposable
             if (!string.IsNullOrEmpty(e.Data))
             {
                 Debug.WriteLine($"[engine] {e.Data}");
-                StartupLog.Note("engine", e.Data);
+                StartupLog.Transcript("engine", e.Data);
             }
         };
         process.ErrorDataReceived += (_, e) =>
@@ -230,7 +230,7 @@ public sealed class EngineProcessManager : IDisposable
             }
 
             Debug.WriteLine($"[engine stderr] {e.Data}");
-            StartupLog.Note("engine stderr", e.Data);
+            StartupLog.Transcript("engine stderr", e.Data);
             lock (_lock)
             {
                 _stderrTail.Add(e.Data);

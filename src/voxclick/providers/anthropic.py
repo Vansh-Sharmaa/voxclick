@@ -25,9 +25,11 @@ def build_payload(model: str, messages: list[Message], images: Sequence[Frame], 
         ]
         # Images before the text of the last user turn, as Anthropic recommends.
         convo[-1]["content"] = blocks + convo[-1]["content"]
+    if len(convo) >= 2 and convo[-2]["content"]:
+        convo[-2]["content"][-1]["cache_control"] = {"type": "ephemeral"}
     payload = {"model": model, "max_tokens": max_tokens, "messages": convo, "stream": True}
     if system:
-        if len(system) >= 4096:
+        if len(system) >= 2048:
             payload["system"] = [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}]
         else:
             payload["system"] = system

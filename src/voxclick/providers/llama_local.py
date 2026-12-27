@@ -216,3 +216,17 @@ class LlamaServerManager:
             except Exception:
                 self._proc.kill()
         self._proc = None
+
+
+def create(model: str, config: Any) -> Any:
+    """Create an OpenAI-compatible provider targeting the local llama-server endpoint."""
+    from .openai_compatible import OpenAICompatibleProvider
+
+    chosen = (model or "").strip() or recommend_model(detect_hardware()).id
+    base = ""
+    if config is not None and hasattr(config, "base_url"):
+        base = config.base_url("llama-local") or ""
+    if not base:
+        data_dir = Path(getattr(config, "data_dir", "") or (Path.home() / ".voxclick"))
+        base = LlamaServerManager(data_dir / "models").endpoint_url()
+    return OpenAICompatibleProvider(chosen, api_key="local", base_url=base, vendor="llama-local")

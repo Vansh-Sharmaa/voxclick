@@ -80,17 +80,21 @@ class ToolRegistry:
             for spec in self._tools.values()
         ]
 
-    def prompt_hint(self, *, limit: int = 40) -> str:
+    def prompt_hint(self, *, limit: int = 40, max_desc: int = 80) -> str:
         if not self._tools:
             return ""
         lines = [
             "Named tools you can call (use a plan step with worker 'tool' and instruction "
             "`tool <name> {json args}`; side effects marked ask still need the user's yes):"
         ]
+        compact = len(self._tools) > 12
         for spec in list(self._tools.values())[:limit]:
             params = ", ".join((spec.parameters.get("properties") or {}).keys())
             note = " (asks first)" if spec.mutating else ""
-            lines.append(f"- {spec.name}({params}){note}: {spec.description}")
+            desc = " ".join(spec.description.split())
+            if compact and len(desc) > max_desc:
+                desc = desc[: max_desc - 1].rstrip() + "…"
+            lines.append(f"- {spec.name}({params}){note}: {desc}")
         if len(self._tools) > limit:
             lines.append(f"- ... and {len(self._tools) - limit} more")
         return "\n".join(lines)

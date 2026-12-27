@@ -128,3 +128,17 @@ def test_mcp_connections_cli_parity(tmp_path, monkeypatch, capsys):
 
     assert cli.main(["connections", "remove", "demo", "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["removed"] == "demo"
+
+
+def test_mcp_add_url_validates_ssrf_and_plaintext_token(tmp_path):
+    import pytest
+    from voxclick.mcp.client import MCPConnectionManager
+
+    mgr = MCPConnectionManager(tmp_path)
+    with pytest.raises(ValueError, match="Blocked unsafe"):
+        mgr.add_url("meta", "http://169.254.169.254/latest")
+    with pytest.raises(ValueError, match="plaintext http"):
+        mgr.add_url("remote", "http://mcp.example.com/sse", token_env="MY_TOKEN")
+    # Loopback http with token_env and remote https with token_env are allowed
+    assert mgr.add_url("local", "http://127.0.0.1:8080/mcp", token_env="MY_TOKEN").name == "local"
+    assert mgr.add_url("prod", "https://mcp.example.com/mcp", token_env="MY_TOKEN").name == "prod"

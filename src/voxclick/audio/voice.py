@@ -284,7 +284,11 @@ class VoicePipeline:
                 # No wake/active evidence: fall through to the decider so
                 # background chatter that happens to look like a command is
                 # still judged, even below the four-word gate.
-            elif len(text.split()) < self.min_words_for_intent:
+            # Smart Turn: a 2+ word partial ending with terminal punctuation (.?!)
+            # is likely a complete short utterance; allow it to be judged early.
+            has_terminal_punct = text.rstrip().endswith((".", "?", "!"))
+            word_count = len(text.split())
+            if word_count < self.min_words_for_intent and not (has_terminal_punct and word_count >= 2):
                 return
             p, dms = await self._addressed(text, partial=True)
             if accept_partials and p is not None and p >= self.act_threshold and not self._fired:

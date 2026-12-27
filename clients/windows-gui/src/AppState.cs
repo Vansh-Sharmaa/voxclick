@@ -7815,12 +7815,12 @@ public sealed class AppState : INotifyPropertyChanged
         _engine.Log += log =>
         {
             Debug.WriteLine($"[engine {log.Level}] {log.Message}");
-            StartupLog.Note("engine log", $"[{log.Level}] {log.Message}");
+            StartupLog.Transcript("engine log", $"[{log.Level}] {log.Message}");
         };
         _engine.Unhandled += message =>
         {
             Debug.WriteLine($"[engine] {message}");
-            StartupLog.Note("engine unhandled", message);
+            StartupLog.Transcript("engine unhandled", message);
         };
     }
 

@@ -108,7 +108,8 @@ class SubagentManager:
         if job.task is not None and not job.task.done():
             wait_for = self.timeout_s if timeout is None else max(0.1, min(float(timeout), self.timeout_s))
             with suppress(TimeoutError, asyncio.TimeoutError, asyncio.CancelledError):
-                await asyncio.wait_for(asyncio.shield(job.task), wait_for)
+                async with asyncio.timeout(wait_for):
+                    await asyncio.shield(job.task)
         return job.as_dict()
 
     def list(self) -> list[dict[str, Any]]:

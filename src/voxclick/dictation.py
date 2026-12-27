@@ -550,3 +550,48 @@ async def paste_text(
     result = await executor.execute(cmd, None)
     if result.error:
         raise DictationError(result.error)
+
+
+async def stream_write_text(
+    cfg,
+    chunks,
+    *,
+    live: bool = True,
+    expected_lock: TargetWindowLock | None = None,
+) -> str:
+    """Stream text chunks into the focused app, halting fail-closed on window change.
+
+    Returns the concatenated text written so far before completion or abort.
+    """
+    from .act.backend import make_input_backend
+    from .act.executor import Executor
+    from .clock import SessionClock
+    from .commands import Command, parse_line, quote
+
+    lock = expected_lock if expected_lock is not None else (TargetWindowLock.capture_foreground() if live else None)
+    executor = Executor(make_input_backend(live), SessionClock(), live=live)
+    written: list[str] = []
+
+    async def _emit_chunk(raw: str) -> None:
+        chunk = str(raw or "")
+        if not chunk:
+            return
+        if live and lock is not None and not lock.verify():
+            raise DictationError(
+                f"target window changed during write (expected {lock.title or lock.hwnd!r}); halted"
+            )
+        cmd = parse_line("type " + quote(chunk))
+        if not isinstance(cmd, Command):
+            raise DictationError(f"cannot stream chunk: {getattr(cmd, 'reason', 'invalid text')}")
+        res = await executor.execute(cmd, None)
+        if res.error:
+            raise DictationError(res.error)
+        written.append(chunk)
+
+    if hasattr(chunks, "__aiter__"):
+        async for part in chunks:
+            await _emit_chunk(part)
+    else:
+        for part in chunks:
+            await _emit_chunk(part)
+    return "".join(written)

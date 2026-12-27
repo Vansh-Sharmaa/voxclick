@@ -339,6 +339,9 @@ class Scheduler:
         report = PlanReport()
         results: dict[str, StepResult] = {}
         finished = {s.id: asyncio.Event() for s in plan}
+        # Deduplicate identical dependency-free read-only steps within one plan
+        # so repeated queries/reads share one execution instead of paying N calls.
+        read_cache: dict[tuple[str, str, str, str], asyncio.Future[Any]] = {}
         sem = asyncio.Semaphore(self.concurrency)
         lock = asyncio.Lock()
         if context is None:
@@ -378,18 +381,41 @@ class Scheduler:
                         try:
                             # Tool workers can have side effects (mail, MCP, shell, files): never replay them.
                             limit = self.retries + 1 if step.retryable and step.worker not in TOOL_WORKERS else 1
+                            cache_key = (
+                                (step.action, step.line, step.instruction, step.worker)
+                                if (
+                                    step.action in {"query", "read", "inspect"}
+                                    and not step.depends_on
+                                    and step.worker not in {"shell", "files", "mcp"}
+                                )
+                                else None
+                            )
+                            if cache_key is not None and cache_key in read_cache:
+                                value = await read_cache[cache_key]
+                                record(StepResult(step.id, True, value=value, attempts=1))
+                                return
+                            fut: asyncio.Future[Any] | None = None
+                            if cache_key is not None:
+                                fut = asyncio.get_running_loop().create_future()
+                                read_cache[cache_key] = fut
                             for attempt in range(limit):
                                 attempts += 1
                                 if cancel is not None and cancel.is_set():
                                     raise asyncio.CancelledError()
                                 try:
                                     value = await execute(step, context)
+                                    if fut is not None and not fut.done():
+                                        fut.set_result(value)
                                     record(StepResult(step.id, True, value=value, attempts=attempts))
                                     return
                                 except asyncio.CancelledError:
+                                    if fut is not None and not fut.done():
+                                        fut.cancel()
                                     raise
                                 except Exception as exc:  # bounded, opt-in retry
                                     if attempt + 1 >= limit:
+                                        if fut is not None and not fut.done():
+                                            fut.set_exception(exc)
                                         record(StepResult(step.id, False, error=str(exc), attempts=attempts))
                                         return
                         finally:

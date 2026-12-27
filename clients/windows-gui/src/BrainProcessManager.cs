@@ -204,7 +204,7 @@ public sealed class BrainProcessManager : IDisposable
         {
             // A windowed app has no console, so the brain's own words go where
             // the rest of startup trouble goes.
-            StartupLog.Note("brain output", Tail(TailLines, "\n"));
+            StartupLog.Transcript("brain output", Tail(TailLines, "\n"));
             throw;
         }
     }
@@ -264,7 +264,7 @@ public sealed class BrainProcessManager : IDisposable
 
     private void Append(string line)
     {
-        StartupLog.Note("brain", line);
+        StartupLog.Transcript("brain", line);
         lock (_lock)
         {
             _output.Add(line);

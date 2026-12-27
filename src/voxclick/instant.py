@@ -105,7 +105,13 @@ _SHORTCUT_PHRASES = {
         r"|(?:recarga|recargar|actualiza|actualizar)(?:\s+(?:la|esta)\s+p[aá]gina)?"
     ),
     "new_tab": r"(?:open\s+)?(?:a\s+)?new\s+tab|(?:abr[ea]\s+)?(?:una\s+)?nueva\s+pesta[nñ]a",
+    "close_tab": r"close\s+(?:this\s+|the\s+)?tab",
+    "reopen_tab": r"reopen\s+(?:the\s+)?(?:last\s+|closed\s+)?tab",
     "undo": r"undo(?:\s+(?:that|it|this))?|deshac(?:er|e)(?:\s+eso)?",
+    "copy": r"copy\s+(?:that|this|it|selection)",
+    "paste": r"paste(?:\s+(?:that|this|it|here))?",
+    "select_all": r"select\s+all",
+    "save": r"save(?:\s+(?:that|this|it|file))?",
 }
 _SHORTCUT = re.compile("^(?:" + "|".join(f"(?P<{name}>{rx})" for name, rx in _SHORTCUT_PHRASES.items()) + ")$", re.I)
 # These keys mean something else outside a browser: cmd+r is Run in Xcode and
@@ -113,7 +119,7 @@ _SHORTCUT = re.compile("^(?:" + "|".join(f"(?P<{name}>{rx})" for name, rx in _SH
 # in Mail, cmd+f finds in the source, not on a page. They run locally only
 # when the app input goes to is a known browser; anywhere else (or when the
 # brain does not know the app) the phrase goes to the model. Undo is global.
-BROWSER_ONLY = frozenset({"find", "back", "forward", "reload", "new_tab"})
+BROWSER_ONLY = frozenset({"find", "back", "forward", "reload", "new_tab", "close_tab", "reopen_tab"})
 # Browser app names as the clients report them (macOS localizedName, the
 # Windows and Linux target's name), lowercased, without ".exe".
 _BROWSER_NAMES = frozenset(
@@ -160,12 +166,25 @@ def is_browser(app: str | None) -> bool:
 
 def _shortcut_keys(name: str, platform: str | None) -> tuple[str, ...]:
     mac = resolve_platform(platform) == "macos"
+    mod = "cmd" if mac else "control"
     if name == "back":
         return ("cmd", "[") if mac else ("alt", "left")
     if name == "forward":
         return ("cmd", "]") if mac else ("alt", "right")
-    key = {"find": "f", "reload": "r", "new_tab": "t", "undo": "z"}[name]
-    return ("cmd" if mac else "control", key)
+    if name == "reopen_tab":
+        return (mod, "shift", "t")
+    key = {
+        "find": "f",
+        "reload": "r",
+        "new_tab": "t",
+        "close_tab": "w",
+        "undo": "z",
+        "copy": "c",
+        "paste": "v",
+        "select_all": "a",
+        "save": "s",
+    }[name]
+    return (mod, key)
 
 
 _REPEAT = re.compile(
