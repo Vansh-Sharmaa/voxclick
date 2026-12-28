@@ -2058,6 +2058,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     dc = sub.add_parser("document", help="read a whole PDF, Word, Excel, PowerPoint or text file (redacted)")
     dc.add_argument("path")
+    dc.add_argument("--structured", action="store_true", help="return structured sheets/pages/sections")
     dc.add_argument("--json", action="store_true")
     dc.set_defaults(func=cmd_document)
 
@@ -3787,14 +3788,14 @@ def cmd_voice_id(args) -> int:
 
 
 def cmd_document(args) -> int:
-    from .documents import DocumentError, read
+    from .documents import DocumentError, read, read_document_structured
 
     try:
-        data = read(args.path)
+        data = read_document_structured(args.path) if getattr(args, "structured", False) else read(args.path)
     except DocumentError as exc:
         print(f"document: {exc}", file=sys.stderr)
         return 2
-    if getattr(args, "json", False):
+    if getattr(args, "json", False) or getattr(args, "structured", False):
         print(json.dumps(data, ensure_ascii=False, indent=2))
     else:
         print(f"{data['title']} ({data['type']}, {data['items']} items, {data['chars']} chars"

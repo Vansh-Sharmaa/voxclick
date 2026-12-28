@@ -135,6 +135,7 @@ internal static class VectorNotchWindow
     private static bool _detached;
     private static double _detachedXFrac = 0.5;
     private static double _detachedYFrac = 0.08;
+    private static IntPtr _activeMonitor;
 
     // Pointer drag state (2D move: horizontal along top edge, or detached anywhere in work area)
     private static bool _dragging;
@@ -224,6 +225,7 @@ internal static class VectorNotchWindow
         _lastTickMs = Environment.TickCount64;
         _visible = true;
 
+        FollowCursorDisplay();
         ShowWindow(_hwnd, SwShowNoActivate);
         RenderFrame();
     }
@@ -335,6 +337,8 @@ internal static class VectorNotchWindow
     {
         _detached = false;
         _horizontalOffsetDip = 0;
+        _activeMonitor = IntPtr.Zero;
+        FollowCursorDisplay();
         var d = NotchTaskStore.Load();
         d.Detached = false;
         d.HorizontalOffsetDip = 0;
@@ -391,6 +395,7 @@ internal static class VectorNotchWindow
             _tgtH = 40;
             if (!_fullscreenHidden && !_suppressedByAnswer)
             {
+                FollowCursorDisplay();
                 ShowWindow(_hwnd, SwShowNoActivate);
             }
         }
@@ -480,6 +485,7 @@ internal static class VectorNotchWindow
         }
         else if (state == HudState.Error) { _lingerTotalMs = 6000; _lingerUntilTick = Environment.TickCount64 + _lingerTotalMs; }
 
+        FollowCursorDisplay();
         ShowWindow(_hwnd, SwShowNoActivate);
         _forceRender = true;
     }
@@ -513,6 +519,7 @@ internal static class VectorNotchWindow
             _contentFade = 0.15;
             _rippleProgress = 0.0;
             _helloUntilTick = 0;
+            FollowCursorDisplay();
             if (_hwnd != IntPtr.Zero) ShowWindow(_hwnd, SwShowNoActivate);
         }
         else
@@ -603,6 +610,7 @@ internal static class VectorNotchWindow
         _tgtW = 640;
         _tgtH = 104;
         _forceRender = true;
+        FollowCursorDisplay();
         ShowWindow(_hwnd, SwShowNoActivate);
     }
 
@@ -992,7 +1000,8 @@ internal static class VectorNotchWindow
             }
             var idleCursorMs = now - _lastCursorMoveTick;
 
-            var mon = MonitorFromWindow(GetForegroundWindow(), MonitorDefaultToNearest);
+            var mon = _activeMonitor != IntPtr.Zero ? _activeMonitor : FollowCursorDisplay();
+            if (mon == IntPtr.Zero) mon = MonitorFromWindow(GetForegroundWindow(), MonitorDefaultToNearest);
             _scale = GetMonitorScale(mon);
             var mi = new MONITORINFO { cbSize = Marshal.SizeOf<MONITORINFO>() };
             int mx = 0, my = 0, mw = GetSystemMetrics(0);
@@ -1050,7 +1059,22 @@ internal static class VectorNotchWindow
                 }
                 else
                 {
-                    insideNotch = IsPointInHoverZone(cur.x, cur.y, mx, my, mw, _curW, _curH, _scale, _open, _horizontalOffsetDip * _scale);
+                    var hoverMon = !_open ? MonitorFromPoint(cur, MonitorDefaultToNearest) : mon;
+                    if (hoverMon == IntPtr.Zero) hoverMon = mon;
+                    int hmx = mx, hmy = my, hmw = mw;
+                    var hoverScale = _scale;
+                    if (hoverMon != mon && hoverMon != IntPtr.Zero)
+                    {
+                        hoverScale = GetMonitorScale(hoverMon);
+                        var hmi = new MONITORINFO { cbSize = Marshal.SizeOf<MONITORINFO>() };
+                        if (GetMonitorInfo(hoverMon, ref hmi))
+                        {
+                            hmx = hmi.rcMonitor.Left;
+                            hmy = hmi.rcMonitor.Top;
+                            hmw = Math.Max(640, hmi.rcMonitor.Right - hmi.rcMonitor.Left);
+                        }
+                    }
+                    insideNotch = IsPointInHoverZone(cur.x, cur.y, hmx, hmy, hmw, _curW, _curH, hoverScale, _open, _horizontalOffsetDip * hoverScale);
                 }
 
                 if (!_open)
@@ -1334,6 +1358,7 @@ internal static class VectorNotchWindow
         }
         var mon = MonitorFromPoint(cp, MonitorDefaultToNearest);
         if (mon == IntPtr.Zero) mon = MonitorFromWindow(GetForegroundWindow(), MonitorDefaultToNearest);
+        if (mon != IntPtr.Zero) _activeMonitor = mon;
         var mi = new MONITORINFO { cbSize = Marshal.SizeOf<MONITORINFO>() };
         int monX = 0, monY = 0, monW = Math.Max(640, GetSystemMetrics(0));
         int workX = 0, workY = 0, workW = monW, workH = Math.Max(480, GetSystemMetrics(1));
@@ -1394,6 +1419,39 @@ internal static class VectorNotchWindow
         NotchTaskStore.Save(d);
     }
 
+    /// <summary>
+    /// Resolves the display monitor under the cursor (via GetCursorPos + MonitorFromPoint)
+    /// unless the notch is detached/pinned, and latches it as the active display.
+    /// </summary>
+    internal static IntPtr FollowCursorDisplay()
+    {
+        if (_detached)
+        {
+            if (_activeMonitor != IntPtr.Zero) return _activeMonitor;
+            var pinnedMon = _hwnd != IntPtr.Zero
+                ? MonitorFromWindow(_hwnd, MonitorDefaultToNearest)
+                : MonitorFromWindow(GetForegroundWindow(), MonitorDefaultToNearest);
+            if (pinnedMon != IntPtr.Zero) _activeMonitor = pinnedMon;
+            return pinnedMon;
+        }
+
+        var mon = IntPtr.Zero;
+        if (GetCursorPos(out var cur))
+        {
+            mon = MonitorFromPoint(cur, MonitorDefaultToNearest);
+        }
+        if (mon == IntPtr.Zero)
+        {
+            mon = MonitorFromWindow(GetForegroundWindow(), MonitorDefaultToNearest);
+        }
+        if (mon != IntPtr.Zero && mon != _activeMonitor)
+        {
+            _activeMonitor = mon;
+            _forceRender = true;
+        }
+        return mon;
+    }
+
     private static double GetMonitorScale(IntPtr mon)
     {
         if (mon != IntPtr.Zero)
@@ -1412,7 +1470,8 @@ internal static class VectorNotchWindow
     private static void RenderFrame()
     {
         if (_hwnd == IntPtr.Zero) return;
-        var mon = MonitorFromWindow(GetForegroundWindow(), MonitorDefaultToNearest);
+        var mon = _activeMonitor != IntPtr.Zero ? _activeMonitor : FollowCursorDisplay();
+        if (mon == IntPtr.Zero) mon = MonitorFromWindow(GetForegroundWindow(), MonitorDefaultToNearest);
         _scale = GetMonitorScale(mon);
 
         var s = (float)_scale;
@@ -1536,6 +1595,7 @@ internal static class VectorNotchWindow
         {
             g.DrawPath(rimPen, pillPath);
         }
+        DrawWorkingSweep(g, pillPath, rect, s, accent);
         if (isGlass)
         {
             var specSave = g.Save();
@@ -3536,6 +3596,54 @@ internal static class VectorNotchWindow
         var box = new RectangleF(bounds.X + 10f * s, bounds.Y + (bounds.Height - 10f * s) / 2f, 10f * s, 10f * s);
         if (checkedBox) FillRounded(g, box, 2f * s, accent ?? VcAccent);
         else StrokeRounded(g, box, 2f * s, VcMuted, 1f * s);
+    }
+
+    private static void DrawWorkingSweep(Graphics g, GraphicsPath pillPath, RectangleF rect, float s, Color accent)
+    {
+        if (!_voiceActive || !_osAnimationsEnabled) return;
+        if (_hudState is not (HudState.Thinking or HudState.Listening)) return;
+        if (rect.Width < 2f || rect.Height < 2f) return;
+
+        var isThinking = _hudState == HudState.Thinking;
+        // Travelling sweep center in [-0.25, 1.25] across the notch width.
+        var period = isThinking ? 1.55 : 2.35;
+        var sweepFrac = (float)(((_phase * (1.0 / period)) % 1.5) - 0.25);
+        var sigma = isThinking ? 0.17f : 0.22f;
+        var peakAlpha = isThinking
+            ? 185
+            : Math.Clamp(115 + (int)(_smoothedLevel * 70.0), 115, 185);
+
+        var hotColor = Color.FromArgb(
+            255,
+            Math.Min(255, accent.R + (255 - accent.R) / 3),
+            Math.Min(255, accent.G + (255 - accent.G) / 3),
+            Math.Min(255, accent.B + (255 - accent.B) / 3));
+
+        float[] positions = { 0f, 0.16f, 0.33f, 0.5f, 0.67f, 0.84f, 1f };
+        var colors = new Color[positions.Length];
+        for (var i = 0; i < positions.Length; i++)
+        {
+            var d = (positions[i] - sweepFrac) / sigma;
+            var intensity = (float)Math.Exp(-(d * d));
+            var a = Math.Clamp((int)(peakAlpha * intensity), 0, 255);
+            colors[i] = Color.FromArgb(a, hotColor.R, hotColor.G, hotColor.B);
+        }
+
+        using var sweepBrush = new LinearGradientBrush(rect, Color.Transparent, Color.Transparent, 0f);
+        sweepBrush.InterpolationColors = new ColorBlend { Positions = positions, Colors = colors };
+        using var sweepPen = new Pen(sweepBrush, (isThinking ? 1.6f : 1.35f) * s)
+        {
+            LineJoin = LineJoin.Round,
+        };
+        g.DrawPath(sweepPen, pillPath);
+
+        // Subtle inner rim shimmer clipped to the capsule so the active edge feels alive.
+        var shimmerSave = g.Save();
+        g.SetClip(pillPath, CombineMode.Intersect);
+        var cx = rect.X + sweepFrac * rect.Width;
+        var glowR = Math.Max(14f * s, rect.Height * 0.95f);
+        DrawRadialGlow(g, cx, rect.Bottom - 1f * s, glowR, accent, isThinking ? 38 : 26);
+        g.Restore(shimmerSave);
     }
 
     private static float EaseOutCubic(float t)

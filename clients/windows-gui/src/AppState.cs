@@ -159,6 +159,7 @@ public sealed class AppState : INotifyPropertyChanged
     private string _userAddressAs = "";
     private string _userRole = "";
     private string _userGender = "";
+    private string _animationMode = "auto";
     private DateTime _lastUpdateCheckUtc = DateTime.MinValue;
     private double[]? _pendingRegion;
     private string? _pendingReferenceImage;
@@ -530,9 +531,6 @@ public sealed class AppState : INotifyPropertyChanged
     public void OnVoiceTurnStarted()
     {
         try { _wakeListener?.Pause(); } catch { }
-        // Buddy-style readAhead: prime the planner with max_tokens=1 while the
-        // user is still talking so first headers are ready on transcript end.
-        try { _engine.SendReadaheadPrime(); } catch { }
         // Speculative context prep (Phase 3) & warm live session (Phase 5)
         // in parallel while the user is still speaking. Capture the frame and
         // the UIA tree together so the first vision step can reuse both (0 ms)
@@ -557,6 +555,11 @@ public sealed class AppState : INotifyPropertyChanged
                 var uiaTask = CollectUiaAsync(CancellationToken.None);
                 var ocrTask = CollectOcrAsync(bounds, CancellationToken.None);
                 var frame = await frameTask.ConfigureAwait(false);
+                // Prefix-locked readAhead: prime with the exact same screen
+                // JPEG step 0 will reuse, so the provider's cached prefix
+                // (canonical system prompt + image tokens) is already hot when
+                // the final transcript arrives. Best-effort, never blocks.
+                try { _engine.SendReadaheadPrime(frame.Base64); } catch { }
                 var elements = await uiaTask.ConfigureAwait(false);
                 var ocr = await ocrTask.ConfigureAwait(false);
                 var perception = PerceptionMap.Fuse(elements, ocr);
@@ -1260,6 +1263,22 @@ public sealed class AppState : INotifyPropertyChanged
                 System.Text.Json.JsonSerializer.Serialize(payload));
         }
         catch { }
+    }
+
+    public string AnimationMode
+    {
+        get => _animationMode;
+        set
+        {
+            var norm = (value ?? "auto").Trim().ToLowerInvariant();
+            if (norm is not ("auto" or "fast" or "threejs" or "manim")) norm = "auto";
+            if (SetProperty(ref _animationMode, norm))
+            {
+                _settingsManager.Set("animationMode", norm);
+                Environment.SetEnvironmentVariable("VOXCLICK_ANIMATION_MODE", norm);
+                BrainSettingsChanged();
+            }
+        }
     }
 
     public void SpeakSampleGreeting()
@@ -2367,6 +2386,8 @@ public sealed class AppState : INotifyPropertyChanged
                                 _speculativeContext = null;
                             }
                         }
+                        LatencyTrace.AddCurrentMetric(
+                            specHit ? "speculative_frame_hits" : "speculative_frame_misses", 1);
                         trace.Mark(specHit ? "spec-hit" : specPresent ? "spec-miss" : "spec-none");
                     }
 
@@ -2405,6 +2426,7 @@ public sealed class AppState : INotifyPropertyChanged
                     if (reuseCapture)
                     {
                         shot = captured;
+                        LatencyTrace.AddCurrentMetric("frame_cache_hits", 1);
                         if (step == 0) trace.Mark("frame-reuse");
                     }
                     else
@@ -7504,6 +7526,40 @@ public sealed class AppState : INotifyPropertyChanged
     /// <summary>Open a model-driven live 3D lesson ("explain how X works").</summary>
     public void ShowLesson(string question) => _engine.SendExplain3DShow(question);
 
+    /// <summary>Opens a local CSV/XLSX/Markdown/DOCX/PDF file in the in-app DocumentViewerWindow.</summary>
+    public async void OpenDocumentViewer(string filePath)
+    {
+        if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath)) return;
+        try
+        {
+            var res = await BrainCli.RunAsync("document", filePath, "--structured", "--json");
+            if (res.ExitCode == 0 && !string.IsNullOrWhiteSpace(res.Stdout))
+            {
+                _dispatcher.TryEnqueue(() =>
+                {
+                    var win = new UI.DocumentViewerWindow(Path.GetFileName(filePath));
+                    win.LoadStructuredJson(res.Stdout, filePath);
+                    win.Activate();
+                });
+                return;
+            }
+        }
+        catch { }
+        _dispatcher.TryEnqueue(() =>
+        {
+            var win = new UI.DocumentViewerWindow(Path.GetFileName(filePath));
+            try
+            {
+                win.LoadText(Path.GetFileName(filePath), File.ReadAllText(filePath));
+            }
+            catch (Exception ex)
+            {
+                win.LoadText(Path.GetFileName(filePath), $"Unable to preview file: {ex.Message}");
+            }
+            win.Activate();
+        });
+    }
+
     /// <summary>Pause, resume, rewind, replay, slow down, speed up or close the 3D lesson.</summary>
     public void LessonControl(string action)
     {
@@ -8091,19 +8147,24 @@ public sealed class AppState : INotifyPropertyChanged
             var url = data.GetProperty("url").GetString();
             if (string.IsNullOrWhiteSpace(url)) return;
             var mode = data.TryGetProperty("mode", out var m) ? m.GetString() : "";
+            var title = data.TryGetProperty("title", out var ti) ? ti.GetString() ?? "" : "";
             _lessonToken = data.TryGetProperty("token", out var t) ? t.GetString() ?? "" : "";
             _lessonActive = mode == "lesson" && !string.IsNullOrEmpty(_lessonToken);
             var uri = new Uri(url);
             _lessonStagePort = uri.IsLoopback ? uri.Port.ToString() : "";
             try
             {
-                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url)
-                {
-                    UseShellExecute = true
-                });
+                _dispatcher.TryEnqueue(() => UI.LessonStageWindow.ShowOrUpdate(url, title));
                 SetVoiceStatus(_lessonActive ? "3D lesson opened" : "3D explainer opened");
             }
-            catch { }
+            catch
+            {
+                try
+                {
+                    System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true });
+                }
+                catch { }
+            }
             if (_lessonActive) StartLessonUiPoll();
             else StopLessonUiPoll();
         };
@@ -8117,6 +8178,7 @@ public sealed class AppState : INotifyPropertyChanged
                 StopSpeaking();
                 _lessonActive = false;
                 StopLessonUiPoll();
+                _dispatcher.TryEnqueue(() => UI.LessonStageWindow.CloseActive());
                 SetVoiceStatus("3D lesson closed");
                 return;
             }
@@ -9052,6 +9114,8 @@ public sealed class AppState : INotifyPropertyChanged
         _userAddressAs = _settingsManager.Get("userAddressAs", "");
         _userRole = _settingsManager.Get("userRole", "");
         _userGender = _settingsManager.Get("userGender", "");
+        _animationMode = _settingsManager.Get("animationMode", "auto");
+        Environment.SetEnvironmentVariable("VOXCLICK_ANIMATION_MODE", _animationMode);
         _blackout = _settingsManager.GetBool("blackout", false);
         if (_blackout)
         {

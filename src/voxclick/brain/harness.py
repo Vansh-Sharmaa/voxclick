@@ -11,7 +11,10 @@ from collections import deque
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from ..job_workspace import JobWorkspace
 
 
 def _utc_now() -> str:
@@ -35,10 +38,37 @@ class Goal:
 class GoalStore:
     """Atomic JSON store for durable multi-step agent goals."""
 
-    def __init__(self, data_dir: str | os.PathLike):
-        self.path = Path(data_dir) / "goals.json"
+    def __init__(self, data_dir: str | os.PathLike, *, use_workspace: bool = False):
+        self.data_dir = Path(data_dir)
+        self.path = self.data_dir / "goals.json"
+        self.use_workspace = bool(use_workspace)
         self._goals: dict[str, Goal] = {}
+        self._workspaces: dict[str, JobWorkspace] = {}
         self._load()
+
+    def workspace(self, goal_id: str | None = None) -> JobWorkspace | None:
+        """Return the JobWorkspace for `goal_id` (or active goal) if enabled or present on disk."""
+        gid = goal_id or (self.active().id if self.active() else None)
+        if not gid:
+            return None
+        if gid in self._workspaces:
+            return self._workspaces[gid]
+        from ..job_workspace import JobWorkspace
+
+        ws = JobWorkspace.open(self.data_dir, gid)
+        if ws is None and self.use_workspace and gid in self._goals:
+            goal = self._goals[gid]
+            ws = JobWorkspace(
+                self.data_dir,
+                goal.id,
+                goal.objective,
+                status=goal.status,
+                acceptance=goal.acceptance,
+                create=True,
+            )
+        if ws is not None:
+            self._workspaces[gid] = ws
+        return ws
 
     def _load(self) -> None:
         try:
@@ -102,6 +132,7 @@ class GoalStore:
         acceptance: str = "",
         max_steps: int = 20,
         replace: bool = False,
+        workspace: bool | None = None,
     ) -> Goal:
         clean_obj = " ".join(str(objective or "").split())
         if not clean_obj:
@@ -112,6 +143,9 @@ class GoalStore:
                 raise ValueError(f"active goal already exists: {existing.id}")
             existing.status = "cancelled"
             existing.updated_at = _utc_now()
+            existing_ws = self.workspace(existing.id)
+            if existing_ws is not None:
+                existing_ws.finalize("cancelled", "replaced by new goal")
         goal = Goal(
             id=uuid.uuid4().hex[:12],
             objective=clean_obj,
@@ -120,6 +154,20 @@ class GoalStore:
         )
         self._goals[goal.id] = goal
         self._save()
+        use_ws = self.use_workspace if workspace is None else bool(workspace)
+        if use_ws:
+            from ..job_workspace import JobWorkspace
+
+            ws = JobWorkspace(
+                self.data_dir,
+                goal.id,
+                goal.objective,
+                status=goal.status,
+                acceptance=goal.acceptance,
+                create=True,
+            )
+            ws.log_event("goal_created", goal.objective, max_steps=goal.max_steps)
+            self._workspaces[goal.id] = ws
         return goal
 
     def checkpoint(self, goal_id: str, note: str, *, step_delta: int = 1) -> Goal:
@@ -135,6 +183,11 @@ class GoalStore:
             goal.status = "blocked"
             goal.evidence = f"step budget reached ({goal.steps_taken}/{goal.max_steps})"
         self._save()
+        ws = self.workspace(goal_id)
+        if ws is not None:
+            ws.log_step(goal.steps_taken, goal.last_checkpoint, status=goal.status)
+            if goal.status == "blocked":
+                ws.finalize("blocked", goal.evidence)
         return goal
 
     def complete(self, goal_id: str, evidence: str = "") -> Goal:
@@ -145,6 +198,9 @@ class GoalStore:
         goal.evidence = str(evidence or "").strip()
         goal.updated_at = _utc_now()
         self._save()
+        ws = self.workspace(goal_id)
+        if ws is not None:
+            ws.finalize("completed", goal.evidence)
         return goal
 
     def block(self, goal_id: str, reason: str) -> Goal:
@@ -155,6 +211,9 @@ class GoalStore:
         goal.evidence = str(reason or "").strip()
         goal.updated_at = _utc_now()
         self._save()
+        ws = self.workspace(goal_id)
+        if ws is not None:
+            ws.finalize("blocked", goal.evidence)
         return goal
 
     def cancel(self, goal_id: str, reason: str = "") -> Goal:
@@ -166,6 +225,9 @@ class GoalStore:
             goal.evidence = str(reason).strip()
         goal.updated_at = _utc_now()
         self._save()
+        ws = self.workspace(goal_id)
+        if ws is not None:
+            ws.finalize("cancelled", goal.evidence)
         return goal
 
 

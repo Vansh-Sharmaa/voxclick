@@ -6,6 +6,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Shapes;
+using SkiaSharp;
 using Windows.Graphics;
 using VoxClick.Windows.UI;
 
@@ -16,6 +17,7 @@ public sealed class OverlayManager : IDisposable
     private AppState? _state;
     private Window? _overlayWindow;
     private Canvas? _canvas;
+    private SkiaScreenOverlay? _skiaOverlay;
     private readonly Dictionary<string, UIElement> _elements = new();
     private bool _disposed = false;
     private bool _visible = true;
@@ -29,6 +31,7 @@ public sealed class OverlayManager : IDisposable
     {
         _state = state;
         CreateOverlayWindow();
+        _skiaOverlay = new SkiaScreenOverlay(_overlayWindow?.DispatcherQueue);
     }
 
     private void CreateOverlayWindow()
@@ -124,53 +127,21 @@ public sealed class OverlayManager : IDisposable
 
     public void ShowTarget(double x, double y, double width, double height, string label)
     {
-        if (_paused || !_visible || _canvas == null) return;
-
-        var target = new Grid
-        {
-            Width = width,
-            Height = height,
-        };
-        target.Children.Add(new Border
-        {
-            BorderBrush = UiKit.Brush("AppAccentTextBrush"),
-            BorderThickness = new Thickness(2),
-            CornerRadius = new CornerRadius(UiTokens.RadiusSmall),
-            Margin = new Thickness(-3),
-        });
-        target.Children.Add(new Border
-        {
-            BorderBrush = UiKit.Brush("AppAccentBrush"),
-            BorderThickness = new Thickness(1.5),
-            CornerRadius = new CornerRadius(6),
-        });
-        target.Children.Add(new Border
-        {
-            Background = UiKit.Brush("AppAccentBrush"),
-            CornerRadius = new CornerRadius(6),
-            Padding = new Thickness(8, 3, 8, 4),
-            Margin = new Thickness(6),
-            HorizontalAlignment = HorizontalAlignment.Left,
-            VerticalAlignment = VerticalAlignment.Top,
-            Child = new TextBlock
-            {
-                Text = label,
-                FontSize = UiTokens.FontMeta,
-                FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
-                Foreground = UiKit.Brush("AppAccentTextBrush"),
-                FontFamily = new FontFamily(UiTokens.FontTextFamily),
-            },
-        });
-
-        Canvas.SetLeft(target, x);
-        Canvas.SetTop(target, y);
-
-        _canvas.Children.Add(target);
-        _elements[$"target_{Guid.NewGuid()}"] = target;
+        if (_paused || !_visible) return;
+        _skiaOverlay?.AddBox(
+            (float)x,
+            (float)y,
+            (float)width,
+            (float)height,
+            ToSkColor(UiKit.Color("AppAccentBrush")),
+            string.IsNullOrWhiteSpace(label) ? null : label,
+            2f,
+            SkiaScreenOverlay.MarkCategory.Target);
     }
 
     public void ClearTargets()
     {
+        _skiaOverlay?.ClearCategory(SkiaScreenOverlay.MarkCategory.Target);
         var keysToRemove = new List<string>();
         foreach (var key in _elements.Keys)
         {
@@ -187,70 +158,59 @@ public sealed class OverlayManager : IDisposable
 
     public void DrawLine(double x1, double y1, double x2, double y2, global::Windows.UI.Color color, double thickness = 2)
     {
-        if (_paused || !_visible || _canvas == null) return;
-        var ink = MonochromeInk(color);
-
-        var line = new Line
-        {
-            X1 = x1,
-            Y1 = y1,
-            X2 = x2,
-            Y2 = y2,
-            Stroke = new SolidColorBrush(ink),
-            StrokeThickness = thickness,
-            StrokeDashArray = new DoubleCollection { 8, 4 }
-        };
-        
-        _canvas.Children.Add(line);
-        _elements[$"line_{Guid.NewGuid()}"] = line;
+        if (_paused || !_visible) return;
+        _skiaOverlay?.AddPenStroke(
+            new[] { new SKPoint((float)x1, (float)y1), new SKPoint((float)x2, (float)y2) },
+            ToSkColor(color),
+            (float)thickness,
+            SkiaScreenOverlay.MarkCategory.Drawing);
     }
 
     public void DrawCircle(double x, double y, double radius, global::Windows.UI.Color color, double thickness = 2)
     {
-        if (_paused || !_visible || _canvas == null) return;
-        var ink = MonochromeInk(color);
-
-        var ellipse = new Ellipse
-        {
-            Width = radius * 2,
-            Height = radius * 2,
-            Stroke = new SolidColorBrush(ink),
-            StrokeThickness = thickness,
-            Fill = new SolidColorBrush(Microsoft.UI.Colors.Transparent)
-        };
-        
-        Canvas.SetLeft(ellipse, x - radius);
-        Canvas.SetTop(ellipse, y - radius);
-        
-        _canvas.Children.Add(ellipse);
-        _elements[$"circle_{Guid.NewGuid()}"] = ellipse;
+        if (_paused || !_visible) return;
+        _skiaOverlay?.AddRing(
+            (float)x,
+            (float)y,
+            (float)radius,
+            ToSkColor(color),
+            (float)thickness,
+            SkiaScreenOverlay.MarkCategory.Drawing);
     }
 
     public void DrawArrow(double x1, double y1, double x2, double y2, global::Windows.UI.Color color, double thickness = 2)
     {
-        if (_paused || !_visible || _canvas == null) return;
-        var ink = MonochromeInk(color);
-        
-        // Draw line
-        DrawLine(x1, y1, x2, y2, ink, thickness);
-        
-        // Draw arrowhead
-        var angle = Math.Atan2(y2 - y1, x2 - x1);
-        var headSize = 12;
-        var x3 = x2 - headSize * Math.Cos(angle - Math.PI / 6);
-        var y3 = y2 - headSize * Math.Sin(angle - Math.PI / 6);
-        var x4 = x2 - headSize * Math.Cos(angle + Math.PI / 6);
-        var y4 = y2 - headSize * Math.Sin(angle + Math.PI / 6);
-        
-        var polygon = new Polygon
-        {
-            Points = new PointCollection { new global::Windows.Foundation.Point(x2, y2), new global::Windows.Foundation.Point(x3, y3), new global::Windows.Foundation.Point(x4, y4) },
-            Fill = new SolidColorBrush(ink)
-        };
-        
-        _canvas.Children.Add(polygon);
-        _elements[$"arrowhead_{Guid.NewGuid()}"] = polygon;
+        if (_paused || !_visible) return;
+        _skiaOverlay?.AddArrow(
+            (float)x1,
+            (float)y1,
+            (float)x2,
+            (float)y2,
+            ToSkColor(color),
+            (float)thickness,
+            SkiaScreenOverlay.MarkCategory.Drawing);
     }
+
+    public void DrawPen(IReadOnlyList<SKPoint> points, global::Windows.UI.Color color, double thickness = 3)
+    {
+        if (_paused || !_visible) return;
+        _skiaOverlay?.AddPenStroke(points, ToSkColor(color), (float)thickness, SkiaScreenOverlay.MarkCategory.Drawing);
+    }
+
+    public void DrawMarker(IReadOnlyList<SKPoint> points, global::Windows.UI.Color color, double thickness = 18)
+    {
+        if (_paused || !_visible) return;
+        _skiaOverlay?.AddMarkerStroke(points, ToSkColor(color), (float)thickness, SkiaScreenOverlay.MarkCategory.Drawing);
+    }
+
+    public void DrawLabel(double x, double y, string text, global::Windows.UI.Color color)
+    {
+        if (_paused || !_visible) return;
+        _skiaOverlay?.AddLabel((float)x, (float)y, text, ToSkColor(color), SkiaScreenOverlay.MarkCategory.Drawing);
+    }
+
+    private static SKColor ToSkColor(global::Windows.UI.Color color)
+        => new(color.R, color.G, color.B, color.A);
 
     /// <summary>Keeps model-supplied drawing colors on the monochrome palette.</summary>
     internal static global::Windows.UI.Color MonochromeInk(global::Windows.UI.Color color)
@@ -264,6 +224,7 @@ public sealed class OverlayManager : IDisposable
 
     public void ClearDrawings()
     {
+        _skiaOverlay?.ClearCategory(SkiaScreenOverlay.MarkCategory.Drawing);
         var keysToRemove = new List<string>();
         foreach (var key in _elements.Keys)
         {
@@ -373,25 +334,13 @@ public sealed class OverlayManager : IDisposable
     public void SetVisible(bool visible)
     {
         _visible = visible;
-        if (_overlayWindow != null)
-        {
-            _overlayWindow.DispatcherQueue.TryEnqueue(() =>
-            {
-                if (visible)
-                {
-                    _overlayWindow.ShowWindow();
-                }
-                else
-                {
-                    _overlayWindow.HideWindow();
-                }
-            });
-        }
+        _skiaOverlay?.SetVisible(visible);
     }
 
     public void SetPaused(bool paused)
     {
         _paused = paused;
+        _skiaOverlay?.SetPaused(paused);
         if (paused)
         {
             ClearAll();
@@ -400,6 +349,7 @@ public sealed class OverlayManager : IDisposable
 
     private void ClearAll()
     {
+        _skiaOverlay?.ClearAll();
         if (_canvas != null)
         {
             _canvas.Children.Clear();
@@ -410,58 +360,43 @@ public sealed class OverlayManager : IDisposable
     public void ShowGuideStep(GuideWalkthroughSession session)
     {
         ClearGuideStep();
-        if (_paused || !_visible || _canvas == null || !session.IsActive || session.CurrentStep == null)
+        if (_paused || !_visible || !session.IsActive || session.CurrentStep == null)
             return;
 
-        UpdateWindowBounds();
-        var vLeft = GetSystemMetrics(76);
-        var vTop = GetSystemMetrics(77);
         var step = session.CurrentStep;
         var rect = step.TargetRect;
+        var guideGreen = new SKColor(0x30, 0xD1, 0x58, 0xEE);
 
         if (rect.Width > 0 && rect.Height > 0)
         {
-            var box = new Border
-            {
-                Width = rect.Width + 8,
-                Height = rect.Height + 8,
-                BorderBrush = new SolidColorBrush(global::Windows.UI.Color.FromArgb(0xEE, 0x30, 0xD1, 0x58)),
-                BorderThickness = new Thickness(2.5),
-                CornerRadius = new CornerRadius(10),
-                Background = new SolidColorBrush(global::Windows.UI.Color.FromArgb(0x1E, 0x30, 0xD1, 0x58)),
-                IsHitTestVisible = false,
-            };
-            Canvas.SetLeft(box, rect.X - vLeft - 4);
-            Canvas.SetTop(box, rect.Y - vTop - 4);
-            _canvas.Children.Add(box);
-            _elements["guide_box"] = box;
+            _skiaOverlay?.AddBox(
+                rect.X - 4f,
+                rect.Y - 4f,
+                rect.Width + 8f,
+                rect.Height + 8f,
+                guideGreen,
+                null,
+                2.5f,
+                SkiaScreenOverlay.MarkCategory.Guide);
 
             ClickIndicatorWindow.Show(rect.X + rect.Width / 2, rect.Y + rect.Height / 2);
         }
 
-        var banner = new Border
-        {
-            Padding = new Thickness(10, 6, 10, 6),
-            CornerRadius = new CornerRadius(8),
-            Background = UiKit.Brush("AppSurfaceBrush"),
-            BorderBrush = UiKit.Brush("AppAccentBrush"),
-            BorderThickness = new Thickness(1),
-            IsHitTestVisible = false,
-            Child = UiKit.Text(
-                string.IsNullOrWhiteSpace(session.Notice)
-                    ? $"{session.StepBanner}: {step.Instruction}"
-                    : $"{session.StepBanner}: {step.Instruction}\n{session.Notice}",
-                UiTextStyle.BodyStrong,
-                wrap: true),
-        };
-        Canvas.SetLeft(banner, Math.Max(8, rect.X - vLeft));
-        Canvas.SetTop(banner, Math.Max(8, rect.Y - vTop - 38));
-        _canvas.Children.Add(banner);
-        _elements["guide_banner"] = banner;
+        var bannerText = string.IsNullOrWhiteSpace(session.Notice)
+            ? $"{session.StepBanner}: {step.Instruction}"
+            : $"{session.StepBanner}: {step.Instruction}\n{session.Notice}";
+
+        _skiaOverlay?.AddLabel(
+            Math.Max(8f, rect.X),
+            Math.Max(8f, rect.Y - 38f),
+            bannerText,
+            ToSkColor(UiKit.Color("AppAccentBrush")),
+            SkiaScreenOverlay.MarkCategory.Guide);
     }
 
     public void ClearGuideStep()
     {
+        _skiaOverlay?.ClearCategory(SkiaScreenOverlay.MarkCategory.Guide);
         RemoveElement("guide_box");
         RemoveElement("guide_banner");
     }
@@ -500,6 +435,8 @@ public sealed class OverlayManager : IDisposable
         if (_disposed) return;
         _disposed = true;
 
+        _skiaOverlay?.Dispose();
+        _skiaOverlay = null;
         try { _answerHud?.Close(); } catch { }
         _answerHud = null;
         _overlayWindow?.Close();

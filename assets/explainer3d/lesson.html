@@ -1,0 +1,770 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>VoxClick — Live 3D Lesson</title>
+<style>
+  :root {
+    --bg:#0a0a0b; --panel:#141416; --hair:#2a2a2e; --ink:#ededed;
+    --muted:#7b7b82; --accent:#fd4157; --blue:#3882f6; --green:#4ade80;
+    --font:"Cascadia Mono","Segoe UI",Consolas,monospace;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{height:100%;background:var(--bg);color:var(--ink);font-family:var(--font);overflow:hidden}
+  #stage{position:fixed;inset:0;width:100%;height:100%;display:block;cursor:grab;touch-action:none;user-select:none;-webkit-user-select:none}
+  #stage:active{cursor:grabbing}
+  .bar{position:fixed;left:0;right:0;height:50px;display:flex;align-items:center;gap:12px;
+    padding:0 20px;background:rgba(10,10,11,.88);border-bottom:1px solid var(--hair);
+    z-index:3;font-size:11px;letter-spacing:.14em;text-transform:uppercase}
+  .dot{width:6px;height:6px;border-radius:50%;background:var(--accent)}
+  .brand{font-weight:700}.sep{color:var(--hair)}.title{color:var(--blue);max-width:45%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .status{margin-left:auto;color:var(--muted);font-size:10px}
+  .status.live{color:var(--green)}
+  #bottom{position:fixed;left:18px;right:18px;bottom:18px;z-index:3;background:rgba(20,20,22,.94);
+    border:1px solid var(--hair);border-radius:12px;padding:14px 18px;display:flex;align-items:center;gap:16px}
+  #caption{flex:1;min-width:0}
+  #beat{font-size:10px;letter-spacing:.16em;color:var(--accent);text-transform:uppercase;margin-bottom:6px}
+  #say{font-size:14px;line-height:1.5;color:var(--ink);min-height:21px}
+  .controls{display:flex;gap:6px;align-items:center}
+  button.ctrl{cursor:pointer;border:1px solid var(--hair);border-radius:8px;background:#1b1b1e;
+    color:var(--ink);padding:8px 10px;font-family:var(--font);font-size:10px;letter-spacing:.08em;text-transform:uppercase}
+  button.ctrl:hover{border-color:var(--blue)}
+  button.ctrl.on{border-color:var(--accent);color:var(--accent)}
+  #hint{position:fixed;right:20px;top:62px;z-index:3;color:var(--muted);font-size:10px;letter-spacing:.1em;text-transform:uppercase}
+  #codePanel{position:fixed;left:18px;top:66px;z-index:3;max-width:340px;background:rgba(20,20,22,.90);
+    border:1px solid var(--hair);border-radius:10px;padding:12px 14px;display:none;
+    font-size:11.5px;line-height:1.55;color:var(--ink);white-space:pre-wrap;backdrop-filter:blur(8px)}
+  #codePanel .codeHdr{font-size:9.5px;letter-spacing:.14em;color:var(--blue);text-transform:uppercase;margin-bottom:6px}
+  #codePanel .codeActive{color:var(--accent);font-weight:700}
+</style>
+</head>
+<body>
+<canvas id="stage"></canvas>
+<div class="bar">
+  <span class="dot"></span><span class="brand">VOXCLICK</span><span class="sep">/</span>
+  <span>LIVE 3D LESSON</span><span class="sep">/</span><span class="title" id="title">Loading…</span>
+  <span class="status" id="status">CONNECTING</span>
+</div>
+<div id="hint">DRAG TO ORBIT · SCROLL TO ZOOM · CLICK A PART</div>
+<div id="codePanel"><div class="codeHdr">ALGORITHM / CODE</div><div id="codeBody"></div></div>
+<div id="bottom">
+  <div id="caption"><div id="beat">BEAT 0 / 0</div><div id="say">Preparing the stage…</div></div>
+  <div class="controls">
+    <button class="ctrl" id="bBack" title="Previous sentence">Back</button>
+    <button class="ctrl on" id="bPause" title="Pause animation">Pause</button>
+    <button class="ctrl" id="bRestart" title="Play from the start">Restart</button>
+    <button class="ctrl" id="bSlower">Slower</button>
+    <button class="ctrl" id="bFaster">Faster</button>
+  </div>
+</div>
+<script>
+(() => {
+"use strict";
+const qs = new URLSearchParams(location.search);
+const TOKEN = qs.get('token') || '';
+const canvas = document.getElementById('stage');
+const ctx = canvas.getContext('2d');
+const titleEl = document.getElementById('title');
+const statusEl = document.getElementById('status');
+const beatEl = document.getElementById('beat');
+const sayEl = document.getElementById('say');
+const codePanel = document.getElementById('codePanel');
+const codeBody = document.getElementById('codeBody');
+const bPause = document.getElementById('bPause');
+
+const PALETTE = {
+  yellow:'#f5c542', red:'#fd4157', cyan:'#42d9e8', blue:'#3882f6',
+  green:'#4ade80', magenta:'#e66ae6', orange:'#f59a4b', purple:'#a78bfa',
+  white:'#ededed', grey:'#8b8d96', black:'#35353c', acid:'#c6f542'
+};
+const color = v => PALETTE[String(v||'').toLowerCase()] || (String(v||'').startsWith('#') ? v : '#9aa0aa');
+const num = (v, d=0) => { const n = parseFloat(v); return Number.isFinite(n) ? n : d; };
+const nums = s => String(s||'').split(/[\s,;]+/).map(Number).filter(Number.isFinite);
+const yes = v => !!v && !/^(no|off|false|0)$/i.test(String(v));
+const TAU = Math.PI * 2;
+const ease = x => 1 - Math.pow(1 - x, 3);
+const spring = x => x >= 1 ? 1 : 1 + 2.2*Math.pow(x-1,3) + 1.2*Math.pow(x-1,2);
+const V = (x=0,y=0,z=0) => ({x,y,z});
+const add = (a,b) => V(a.x+b.x,a.y+b.y,a.z+b.z);
+const sub = (a,b) => V(a.x-b.x,a.y-b.y,a.z-b.z);
+const mul = (a,k) => V(a.x*k,a.y*k,a.z*k);
+const lerp = (a,b,t) => V(a.x+(b.x-a.x)*t,a.y+(b.y-a.y)*t,a.z+(b.z-a.z)*t);
+const clamp = (x,a,b) => Math.max(a,Math.min(b,x));
+const len = a => Math.hypot(a.x,a.y,a.z) || 1;
+
+// Camera and draw queue
+let cam = {az:0.34, el:0.24, zoom:1, targetAz:0.34, targetEl:0.24, on:null};
+let W = 0, H = 0, DPR = 1, scale = 90, cx = 0, cy = 0;
+let world = new Map(), title = '', paused = false, pace = 1, time = 0, last = performance.now();
+let applied = 0, cursor = 0, beats = [], revision = -1, serverRevision = -1, ready = false;
+let queue = [], labels = [], uiSent = {};
+
+function resize(){
+  DPR = Math.min(2, window.devicePixelRatio || 1);
+  W = innerWidth; H = innerHeight;
+  canvas.width = Math.round(W*DPR); canvas.height = Math.round(H*DPR);
+  ctx.setTransform(DPR,0,0,DPR,0,0);
+  scale = Math.min(W/9.2, H/6.8);
+  cx = W/2; cy = H/2 + 12;
+}
+addEventListener('resize', resize); resize();
+
+function project(p){
+  const ca = Math.cos(cam.az), sa = Math.sin(cam.az);
+  const x1 = p.x*ca - p.z*sa, z1 = p.x*sa + p.z*ca;
+  const ce = Math.cos(cam.el), se = Math.sin(cam.el);
+  const y2 = p.y*ce - z1*se, z2 = p.y*se + z1*ce;
+  const persp = 10 / (10 - z2*0.55);
+  return {x: cx + x1*scale*cam.zoom*persp, y: cy - y2*scale*cam.zoom*persp, z:z2, k:cam.zoom*persp};
+}
+function shade(hex, factor){
+  const h = hex.replace('#','');
+  const r = clamp(parseInt(h.slice(0,2),16)*factor|0,0,255);
+  const g = clamp(parseInt(h.slice(2,4),16)*factor|0,0,255);
+  const b = clamp(parseInt(h.slice(4,6),16)*factor|0,0,255);
+  return `rgb(${r},${g},${b})`;
+}
+function poly(pts, col, alpha=1, stroke=null, glow=0){
+  const p = pts.map(project);
+  queue.push({z: p.reduce((s,q)=>s+q.z,0)/p.length, kind:'poly', p, col, alpha, stroke, glow});
+}
+function line(pts, col, width=2, alpha=1, dash=null){
+  const p = pts.map(project);
+  queue.push({z: p.reduce((s,q)=>s+q.z,0)/p.length + 0.01, kind:'line', p, col, width, alpha, dash});
+}
+function dot(p, r, col, alpha=1, glow=0){
+  const q = project(p);
+  queue.push({z:q.z+0.02, kind:'dot', p:q, r:r*q.k, col, alpha, glow});
+}
+function label(p, text, col='#ededed', size=11){
+  if(!text) return;
+  const q = project(p);
+  labels.push({x:q.x, y:q.y-12*q.k, text:String(text), col, size:Math.max(9,Math.min(15,size*q.k))});
+}
+
+// Primitive builders in world space
+const LIGHT = V(-0.45, 0.75, 0.65);
+function box(center, w, h, d, col, alpha=1, glow=0, rot=0){
+  const hw=w/2, hh=h/2, hd=d/2, cr=Math.cos(rot), sr=Math.sin(rot);
+  const corner = (x,y,z) => V(x*cr - z*sr, y, x*sr + z*cr);
+  const c = [
+    corner(-hw,-hh,-hd), corner(hw,-hh,-hd), corner(hw,hh,-hd), corner(-hw,hh,-hd),
+    corner(-hw,-hh, hd), corner(hw,-hh, hd), corner(hw,hh, hd), corner(-hw,hh, hd)
+  ].map(p => add(p, center));
+  const faces = [
+    [4,5,6,7], [1,0,3,2], [0,4,7,3], [5,1,2,6], [3,7,6,2], [0,1,5,4]
+  ];
+  const normals = [V(0,0,1),V(0,0,-1),V(-1,0,0),V(1,0,0),V(0,1,0),V(0,-1,0)];
+  faces.forEach((f,i) => {
+    const n = normals[i], ca=Math.cos(cam.az), sa=Math.sin(cam.az), ce=Math.cos(cam.el), se=Math.sin(cam.el);
+    const x1=n.x*ca-n.z*sa, z1=n.x*sa+n.z*ca, y2=n.y*ce-z1*se;
+    const lit = 0.55 + 0.45*clamp(y2*LIGHT.y + x1*LIGHT.x + z1*LIGHT.z, -0.2, 1);
+    poly(f.map(k=>c[k]), shade(col, lit), alpha, 'rgba(255,255,255,0.08)', glow);
+  });
+}
+function sphere(center, r, col, alpha=1, glow=0){
+  const segs = 14;
+  for(let i=0;i<segs;i++){
+    const a0=i/segs*TAU, a1=(i+1)/segs*TAU, am=(a0+a1)/2;
+    const lit = 0.6 + 0.4*clamp(Math.cos(am)*0.7 + 0.5, 0, 1);
+    const pts=[];
+    for(let k=0;k<=4;k++) pts.push(V(Math.cos(a0+k*(a1-a0)/4)*r, Math.sin(a0+k*(a1-a0)/4)*r, 0));
+    poly(pts.map(p=>add(p,center)), shade(col,lit), alpha, null, glow);
+  }
+  dot(center, r*0.92, col, alpha, glow);
+}
+function ring(center, r, col, width=2, segments=36){
+  const pts=[];
+  for(let i=0;i<=segments;i++){ const a=i/segments*TAU; pts.push(add(center, V(Math.cos(a)*r, Math.sin(a)*r, 0))); }
+  line(pts, col, width);
+}
+function helix(center, r, height, turns, col, phase=0, width=2){
+  const pts=[];
+  for(let i=0;i<=64;i++){
+    const t=i/64, a=t*turns*TAU+phase;
+    pts.push(add(center, V(Math.cos(a)*r, (t-0.5)*height, Math.sin(a)*r)));
+  }
+  line(pts, col, width);
+}
+function arrow(a, b, col, width=2.4){
+  line([a,b], col, width);
+  const dir = sub(b,a), L=len(dir), u=mul(dir,1/L);
+  const side = Math.abs(u.y)>0.9 ? V(1,0,0) : V(0,1,0);
+  const head = 0.22;
+  line([b, add(b, add(mul(u,-head), mul(side,head*0.55)))], col, width);
+  line([b, add(b, add(mul(u,-head), mul(side,-head*0.55)))], col, width);
+}
+function anchor(thing, name){
+  const p = thing.pos, s = thing.size;
+  const n = String(name||'').toLowerCase();
+  if(n==='plus'||n==='+') return add(p, V(0,-0.55*s,0));
+  if(n==='minus'||n==='-') return add(p, V(0,0.55*s,0));
+  return p;
+}
+function endpoint(text, self){
+  const key = String(text||'').trim().toLowerCase();
+  const other = world.get(key) || [...world.values()].find(t=>t.id===key || t.p.label?.toLowerCase()===key);
+  if(other && other!==self) return {thing:other, p:anchor(other)};
+  const n = nums(text);
+  if(n.length>=2) return {p:V(n[0],n[1],n[2]||0)};
+  return null;
+}
+
+class Thing {
+  constructor(kind, id, props){
+    this.kind=kind; this.id=id; this.p={...props};
+    const a=nums(this.p.at);
+    this.target=V(a[0]||0,a[1]||0,a[2]||0);
+    this.pos=V(this.target.x, this.target.y, this.target.z);
+    this.growth=0; this.leaving=false; this.age=0; this.turn=0;
+    this.size=num(this.p.size,1); this.targetSize=this.size;
+    this.glow=num(this.p.glow,0); this.targetGlow=this.glow;
+    this.v={};
+    this.values=(this.p.values||'').split(',').map(x=>num(x,2));
+    this.highlight=(this.p.highlight||'').split(',').filter(Boolean).map(Number);
+    this.done=(this.p.done||'').split(',').filter(Boolean).map(Number);
+    this.phase=0;
+  }
+  update(dt){
+    this.age += dt;
+    this.growth = this.leaving ? Math.max(0, 1-this.age/0.28) : Math.min(1, this.growth + dt/0.55);
+    const k = Math.min(1, dt*4.5);
+    const a = nums(this.p.at);
+    this.target = V(a[0]||0, a[1]||0, a[2]||0);
+    this.pos = lerp(this.pos, this.target, k);
+    this.targetSize = num(this.p.size,1);
+    this.targetGlow = num(this.p.glow,0);
+    this.size += (this.targetSize-this.size)*k;
+    this.glow += (this.targetGlow-this.glow)*k;
+    const spin = this.p.spin ? (yes(this.p.spin) ? 0.28 : num(this.p.spin,0.28)) : 0;
+    let speed = num(this.p.speed, 0);
+    if(this.kind==='gear' && this.p.mesh){
+      const m = world.get(this.p.mesh);
+      if(m) speed = -num(m.p.speed,1) * num(m.p.teeth,12) / num(this.p.teeth,12);
+    }
+    this.turn += dt*(spin + speed*0.45);
+    this.phase += dt*num(this.p.speed,1);
+  }
+  vnum(key, def){
+    const goal = num(this.p[key], def), old = this.v[key];
+    return (this.v[key] = old===undefined ? goal : old+(goal-old)*0.15);
+  }
+  col(def){ return color(this.p.color || def); }
+  draw(dt){
+    const pop = Math.max(0.001, this.leaving ? this.growth : spring(this.growth));
+    const beat = yes(this.p.pulse) ? 1 + 0.07*Math.sin(time*5) : 1;
+    const s = pop * beat * this.size;
+    const c = this.pos, col=this.col('#9aa0aa'), g=this.glow;
+    const k=this.kind;
+    const alpha = this.leaving ? this.growth : yes(this.p.ghost) ? 0.42 : 1;
+    const txt = (x,y,z,t,c2=col,sz=11) => label(add(c,V(x*s,y*s,z*s)), t, c2, sz);
+    const P = (x,y,z) => add(c, V(x*s,y*s,z*s));
+
+    if(k==='text'){
+      label(c, String(this.p.text||''), col, 16);
+      return;
+    }
+    if(k==='box'||k==='battery'||k==='resistor'||k==='switch'||k==='speaker'||
+       k==='phone'||k==='computer'||k==='router'||k==='house'||k==='cloud'||
+       k==='tree'||k==='person'||k==='airplane'||k==='compressor'||k==='cabinet'||
+       k==='plate'||k==='magnet'||k==='eye'){
+      const w = num(this.p.width, k==='battery'?1.1:0.9), h = num(this.p.height, k==='battery'?1.5:0.9);
+      const defCol = k==='battery'?'#8b8d96':k==='magnet'?(String(this.p.pole).toUpperCase()==='S'?'#fd4157':'#3882f6'):'#9aa0aa';
+      const use = this.p.color ? col : defCol;
+      box(c, w*s, h*s, 0.55*s, use, alpha, g, num(this.p.rotate,0)*Math.PI/180);
+      if(k==='battery'){ box(P(0,h*0.55+0.08,0), 0.36*s,0.16*s,0.3*s,'#ededed',alpha); txt(0,0,0.32,this.p.label||'Battery','#ededed'); }
+      else if(k==='switch'){ const o=yes(this.p.open); line([P(-0.35,0.15,0.3),P(0.35,o?0.55:0.15,0.3)],'#f5c542',3); }
+      else if(k==='person'){ sphere(P(0,0.55,0),0.28*s,'#ededed',alpha); box(P(0,-0.25,0),0.55*s,0.75*s,0.35*s,use,alpha); }
+      else if(k==='tree'){ box(P(0,-0.5,0),0.2*s,0.8*s,0.2*s,'#8b6b4a',alpha); sphere(P(0,0.35,0),0.55*s,'#4ade80',alpha); }
+      else if(k==='cloud'){ sphere(P(-0.3,0,0),0.4*s,'#ededed',alpha*0.8); sphere(P(0.25,0.1,0),0.48*s,'#ededed',alpha*0.8); }
+      else if(k==='eye'){ ring(P(0,0,0),0.45*s,'#ededed',2); dot(P(0,0,0.05),0.2*s,'#3882f6',alpha); }
+      else if(k==='magnet') txt(0,0,0.35,String(this.p.pole||'').toUpperCase(),'#ededed',14);
+      if(this.p.label && k!=='battery' && k!=='magnet') txt(0,-h*0.5-0.25,0.3,this.p.label,'#ededed');
+      return;
+    }
+    if(k==='bulb'||k==='ball'||k==='sun'||k==='nucleus'||k==='planet'){
+      const r = k==='sun' ? num(this.p.size,1.1)*0.95 : k==='planet' ? num(this.p.size,0.45)*0.9 : 0.42;
+      let pc = c;
+      if(k==='planet' && this.p.orbit){
+        const host = world.get(this.p.orbit);
+        if(host){ const rr=num(this.p.radius,2.4), sp=num(this.p.speed,1), a=time*sp*0.7+(this.id||'').length;
+          pc = add(host.pos, V(Math.cos(a)*rr, Math.sin(a)*rr*num(this.p.ellipse,1), Math.sin(a)*rr*0.15)); }
+      }
+      const base = k==='sun'?'#f5c542':k==='bulb'?'#f5c542':k==='nucleus'?'#e66ae6':col;
+      if(g>0.05){ dot(pc, (r*s)*(1.3+g*0.4), base, 0.12*Math.min(1,g), g); }
+      sphere(pc, r*s, base, alpha, g);
+      if(k==='bulb'){ box(add(pc,V(0,-r*s-0.14*s,0)),0.36*s,0.28*s,0.36*s,'#8b8d96',alpha); }
+      if(k==='sun'){ for(let i=0;i<12;i++){ const a=i/12*TAU+time*0.1;
+        line([add(pc,V(Math.cos(a)*r*s*1.25,Math.sin(a)*r*s*1.25,0)),add(pc,V(Math.cos(a)*r*s*1.6,Math.sin(a)*r*s*1.6,0))],'#f5c542',2,0.7); } }
+      if(this.p.label) label(add(pc,V(0,-r*s-0.26*s,0)),this.p.label,'#ededed');
+      return;
+    }
+    if(k==='ring'||k==='membrane'){
+      ring(c, num(this.p.radius,1.4)*s, col, 2.4);
+      if(this.p.label) txt(0,-num(this.p.radius,1.4)-0.2,0.2,this.p.label);
+      return;
+    }
+    if(k==='coil'||k==='tube'){
+      const turns=num(this.p.turns,6), h=num(this.p.length,1.8), r=num(this.p.radius,0.55);
+      const pts=[];
+      for(let i=0;i<=48;i++){ const u=i/48, a=u*turns*TAU+this.turn;
+        pts.push(add(c,V(Math.cos(a)*r*s,(u-0.5)*h*s,Math.sin(a)*r*s))); }
+      this.path=pts;
+      line(pts, col, 2.6, alpha);
+      if(this.p.label) txt(0,-h*0.6-0.2,0.2,this.p.label);
+      return;
+    }
+    if(k==='cone'){
+      const r=0.6*s, h=1.4*s, seg=12;
+      for(let i=0;i<seg;i++){ const a=i/seg*TAU,b=(i+1)/seg*TAU;
+        poly([P(0,h/2,0),P(Math.cos(a)*r,-h/2,Math.sin(a)*r),P(Math.cos(b)*r,-h/2,Math.sin(b)*r)],shade(col,0.6+0.4*Math.cos(a)),alpha); }
+      return;
+    }
+    if(k==='gear'){
+      const teeth=Math.round(num(this.p.teeth,12)), r=0.52*s, seg=teeth*2;
+      const pts=[];
+      for(let i=0;i<=seg;i++){ const a=i/seg*TAU+this.turn, rad=(i%2?r*1.18:r); pts.push(add(c,V(Math.cos(a)*rad,Math.sin(a)*rad,0))); }
+      poly(pts, shade(col,0.9), alpha, 'rgba(255,255,255,0.18)', g);
+      ring(c, 0.18*s, '#0a0a0b', 2);
+      if(this.p.label) txt(0,-r-0.28,0.1,this.p.label,'#ededed');
+      return;
+    }
+    if(k==='loop'){
+      const pts=[];
+      for(let i=0;i<=40;i++){ const a=i/40*TAU+this.turn; pts.push(add(c,V(Math.cos(a)*0.85*s,Math.sin(a)*0.55*s,Math.sin(a)*0.2*s))); }
+      this.path=pts;
+      line(pts, col, 3, alpha);
+      if(this.p.label) txt(0,-0.9,0.15,this.p.label);
+      return;
+    }
+    if(k==='field'){
+      const a=endpoint(this.p.from,this), b=endpoint(this.p.to,this);
+      if(a&&b){ for(let j=-2;j<=2;j++){ const off=V(0,j*0.24,0);
+        line([add(a.p,off),add(b.p,off)],col,1.4,0.45); } }
+      return;
+    }
+    if(k==='wire'||k==='line'){
+      const a=endpoint(this.p.from,this), b=endpoint(this.p.to,this);
+      let pts=[];
+      if(k==='line' && this.p.points){
+        const raw = nums(this.p.points.replace(/;/g,',')).reduce((arr,_,i,all)=>i%2===0?arr.concat(V(all[i],all[i+1],0)):arr,[]);
+        // Smooth sparse point lists (e.g. a hand-written helix) into a curve.
+        if(raw.length>=3 && raw.length<=12){
+          pts=[raw[0]];
+          for(let i=0;i<raw.length-1;i++){
+            const p0=raw[Math.max(0,i-1)], p1=raw[i], p2=raw[i+1], p3=raw[Math.min(raw.length-1,i+2)];
+            for(let s=1;s<=8;s++){
+              const t=s/8, t2=t*t, t3=t2*t;
+              pts.push(V(0.5*((2*p1.x)+(-p0.x+p2.x)*t+(2*p0.x-5*p1.x+4*p2.x-p3.x)*t2+(-p0.x+3*p1.x-3*p2.x+p3.x)*t3),
+                         0.5*((2*p1.y)+(-p0.y+p2.y)*t+(2*p0.y-5*p1.y+4*p2.y-p3.y)*t2+(-p0.y+3*p1.y-3*p2.y+p3.y)*t3),0));
+            }
+          }
+        } else pts=raw;
+      }
+      else if(a&&b){
+        const via=nums(this.p.via);
+        if(via.length>=2) pts=[a.p,V(via[0],via[1],0),b.p];
+        else { const mid=V((a.p.x+b.p.x)/2, a.p.y, 0); pts=[a.p,mid,b.p]; }
+      }
+      this.path = pts.length>=2 ? pts : [];
+      if(pts.length>=2) line(pts, col, 2.6, alpha);
+      return;
+    }
+    if(k==='circuit'){
+      const ids=String(this.p.parts||'').split(',').map(x=>x.trim()).filter(Boolean);
+      const pts=ids.map(id=>anchor(world.get(id)||this)).filter(Boolean);
+      this.path = pts.length>=2 ? [...pts,pts[0]] : [];
+      if(this.path.length>=2) line(this.path, col, 2.6, alpha);
+      return;
+    }
+    if(k==='flow'||k==='arrow'){
+      let path=[];
+      if(this.p.along){ path = String(this.p.along).split(',').map(x=>x.trim()).flatMap(id=>{
+        const t=world.get(id); return t ? (t.path ? t.path : [t.pos]) : [];
+      }); }
+      const a=endpoint(this.p.from,this), b=endpoint(this.p.to||this.p.toward,this);
+      if(!path.length && a&&b) path=this.kind==='wire' ? [a.p,V((a.p.x+b.p.x)/2,a.p.y,0),b.p] : [a.p,b.p];
+      if(!path.length && this.p.at){ const n=nums(this.p.at), dir=this.p.dir||'right', L=num(this.p.length,1.2);
+        const d = {up:V(0,L),down:V(0,-L),left:V(-L,0),right:V(L,0)}[dir]||V(L,0);
+        path=[V(n[0]||0,n[1]||0,0),add(V(n[0]||0,n[1]||0,0),d)]; }
+      if(k==='arrow' && path.length>=2) arrow(path[0],path[path.length-1],col,2.6);
+      else if(path.length>=2){
+        line(path, col, 1.5, 0.35);
+        const speed=Math.max(0.1,num(this.p.speed,1)), count=5;
+        for(let i=0;i<count;i++){
+          const t=(this.phase*speed*0.28 + i/count)%1;
+          const seg=t*(path.length-1), si=Math.min(path.length-2,Math.floor(seg)), f=seg-si;
+          dot(lerp(path[si],path[si+1],f),0.09,col,1,0.8);
+        }
+      }
+      if(this.p.label && path.length) label(path[Math.floor(path.length/2)],this.p.label,col);
+      return;
+    }
+    if(k==='wave'){
+      const f=nums(this.p.from), t=nums(this.p.to), h=num(this.p.height,0.5), wl=num(this.p.length,1.4);
+      const x0=f[0]??-2.5, y0=f[1]??0, x1=t[0]??2.5, y1=t[1]??0, speed=num(this.p.speed,1);
+      const pts=[];
+      for(let i=0;i<=60;i++){ const u=i/60, x=x0+(x1-x0)*u, y=y0+(y1-y0)*u + Math.sin(u*TAU*(x1-x0)/wl - time*speed*3)*h;
+        pts.push(V(x,y,Math.cos(u*TAU*2-time*speed)*0.18)); }
+      line(pts, col, 3);
+      if(this.p.label) label(V((x0+x1)/2, Math.max(y0,y1)+h+0.3,0), this.p.label, col);
+      return;
+    }
+    if(k==='lens'){
+      const concave=String(this.p.kind||'').includes('concave');
+      const pts=[];
+      for(let i=0;i<=24;i++){ const u=(i/24-0.5)*2, x=u*0.3, y=u*1.3;
+        pts.push(V((x+(concave?Math.abs(u)*0.18:(1-u*u)*0.32))*s, y*s, 0)); }
+      line(pts, col, 3, 0.9);
+      return;
+    }
+    if(k==='rays'){
+      const host=world.get(this.p.through), focal=num(this.p.focal,2.2);
+      if(host){ for(let j=-2;j<=2;j++){
+        const start=add(host.pos,V(-1.4,j*0.4,0)), hit=add(host.pos,V(0,j*0.4,0));
+        line([start,hit],col,1.6,0.7);
+        line([hit,add(host.pos,V(0,0,-focal),0)],col,1.6,0.5);
+      } }
+      return;
+    }
+    if(k==='layers'){
+      const items=String(this.p.items||'N,P,N').split(',').map(x=>x.trim());
+      const cols=(this.p.colors||'cyan,red,cyan').split(',').map(color);
+      const up=String(this.p.direction||'').toLowerCase()==='up';
+      items.forEach((it,i)=>{
+        const off=(i-(items.length-1)/2)*0.55;
+        const p=up?V(0,off,0):V(off,0,0);
+        box(add(c,p), up?1.4:0.48, up?0.48:1.3, 0.5, cols[i%cols.length], alpha);
+      });
+      if(this.p.label) txt(0,-1.05,0.2,this.p.label);
+      return;
+    }
+    if(k==='bars'){
+      const vals=this.values.length?this.values:[3,6,4];
+      vals.forEach((v,i)=>{
+        const x=(i-(vals.length-1)/2)*0.75;
+        const hl=this.highlight.includes(i+1), done=this.done.includes(i+1);
+        const bc=hl?'#fd4157':done?'#4ade80':col;
+        box(add(c,V(x,(v/2)*0.42,0)),0.48,v*0.42,0.4,bc,alpha,hl?g:0);
+        label(add(c,V(x,-0.22,0.3)),String(v),'#ededed',10);
+      });
+      if(this.p.label) txt(0,-0.75,0.2,this.p.label);
+      return;
+    }
+    if(k==='graph'){
+      const pts=[];
+      const shape=this.p.shape;
+      if(shape){ for(let i=0;i<=40;i++){ const u=i/40; let y=0;
+        if(shape==='sine') y=Math.sin(u*TAU*2)*1;
+        else if(shape==='growth') y=u*u*2-1;
+        else if(shape==='decay') y=Math.exp(-u*3)*2-0.5;
+        else if(shape==='bell') y=Math.exp(-Math.pow((u-0.5)*4,2))*2-0.5;
+        else if(shape==='parabola') y=Math.pow((u-0.5)*2,2)*2-1;
+        else if(shape==='log') y=Math.log(1+u*9)/Math.log(10)*2-1;
+        else y=u*2-1;
+        pts.push(add(c,V((u-0.5)*3.4,y*1.1,0)));
+      } } else { const raw=nums(this.p.points); for(let i=0;i+1<raw.length;i+=2) pts.push(add(c,V((raw[i]-2)*0.8,raw[i+1]*0.45-1,0))); }
+      line([add(c,V(-1.8,-1.25,0)),add(c,V(1.8,-1.25,0))],'#4a4a52',1.5);
+      line([add(c,V(-1.8,-1.25,0)),add(c,V(-1.8,1.35,0))],'#4a4a52',1.5);
+      if(pts.length>=2) line(pts,col,3);
+      if(this.p.xlabel) label(add(c,V(0,-1.55,0)),this.p.xlabel,'#7b7b82');
+      if(this.p.ylabel) label(add(c,V(-2.0,0,0)),this.p.ylabel,'#7b7b82');
+      if(this.p.label) txt(0,1.55,0,this.p.label);
+      return;
+    }
+    if(k==='dna'){
+      const h=4.6*s;
+      helix(c, 0.65*s, h, 2.2, '#42d9e8', this.turn, 2.6);
+      helix(c, 0.65*s, h, 2.2, '#e66ae6', this.turn+Math.PI, 2.6);
+      for(let i=0;i<9;i++){ const t=(i+0.5)/9, a=t*2.2*TAU+this.turn;
+        line([add(c,V(Math.cos(a)*0.65*s,(t-0.5)*h,Math.sin(a)*0.65*s)),
+              add(c,V(-Math.cos(a)*0.65*s,(t-0.5)*h,-Math.sin(a)*0.65*s))],
+             i%2?'#f5c542':'#4ade80',2.4); }
+      if(this.p.label) txt(0,-2.7,0.2,this.p.label);
+      return;
+    }
+    if(k==='atom'||k==='molecule'){
+      const p=Math.max(1,Math.round(num(this.p.protons,6))), e=Math.max(1,Math.round(num(this.p.electrons,6)));
+      sphere(c,0.42*s,'#fd4157',alpha);
+      if(k==='molecule'){
+        const formula=String(this.p.formula||'H2O');
+        for(let i=0;i<formula.length;i++){
+          const a=i/formula.length*TAU+this.turn*0.3;
+          const p2=add(c,V(Math.cos(a)*1.05*s,Math.sin(a)*0.65*s,Math.sin(a)*0.4*s));
+          line([c,p2],'#8b8d96',2);
+          sphere(p2,0.24*s,formula[i]==='O'?'#fd4157':formula[i]==='C'?'#8b8d96':'#42d9e8',alpha);
+          label(add(p2,V(0,-0.35*s,0)),formula[i],'#ededed',10);
+        }
+      } else {
+        for(let i=0;i<e;i++){ const a=i/e*TAU+this.turn;
+          const p2=add(c,V(Math.cos(a)*1.15*s,Math.sin(a)*0.5*s,Math.sin(a)*0.8*s));
+          line([c,p2],'#42d9e8',1,0.3); dot(p2,0.11*s,'#42d9e8',1,0.6); }
+      }
+      if(this.p.label) txt(0,-1.55,0.2,this.p.label||(k==='atom'?`${p} protons`:this.p.formula));
+      return;
+    }
+    if(k==='pendulum'){
+      const a=Math.sin(time*2.2)*0.55;
+      const pivot=P(0,1.5,0), bob=add(pivot,V(Math.sin(a)*1.7*s,-Math.cos(a)*1.7*s,0));
+      line([pivot,bob],'#8b8d96',2); sphere(bob,0.28*s,col,alpha);
+      return;
+    }
+    if(k==='spring'){
+      const h=num(this.p.height,1.6)*s*(yes(this.p.stretch)?1.35:1);
+      helix(c,0.35*s,h,7,'#42d9e8',0,2.2);
+      box(add(c,V(0,h/2+0.1,0)),0.8*s,0.12*s,0.5*s,'#8b8d96',alpha);
+      return;
+    }
+    if(k==='engine'){
+      box(add(c,V(0,0.6*s,0)),0.9*s,1.3*s,0.8*s,'#8b8d96',alpha);
+      const py=(Math.sin(time*num(this.p.speed,1)*4)*0.35+0.35)*s;
+      box(add(c,V(0,py,0)),0.62*s,0.24*s,0.62*s,'#f5c542',alpha,g);
+      line([add(c,V(0,py-0.1*s,0)),add(c,V(Math.cos(time*2)*0.45*s,-0.6*s,0))],'#ededed',2.6);
+      ring(add(c,V(0,-0.6*s,0)),0.42*s,'#fd4157',2);
+      if(this.p.label) txt(0,-1.3,0.2,this.p.label);
+      return;
+    }
+    if(k==='rocket'){
+      box(c,0.65*s,1.5*s,0.65*s,'#ededed',alpha);
+      coneAt(add(c,V(0,1.05*s,0)),0.34*s,0.7*s,'#fd4157');
+      const th=num(this.p.thrust,1);
+      if(th>0) { for(let i=0;i<5;i++) dot(add(c,V(Math.sin(time*8+i)*0.2*s,-1.1*s-i*0.28*s,0)),(0.2+th*0.08)*s,'#f59a4b',0.8,g); }
+      return;
+    }
+    // Fallback: a labeled solid so an unknown kind is still visible.
+    box(c,0.9*s,0.9*s,0.9*s,col,alpha,g);
+    txt(0,0,0.5,k,'#ededed',10);
+  }
+}
+function coneAt(c,r,h,col){
+  const seg=10;
+  for(let i=0;i<seg;i++){ const a=i/seg*TAU,b=(i+1)/seg*TAU;
+    poly([add(c,V(0,h/2,0)),add(c,V(Math.cos(a)*r,-h/2,Math.sin(a)*r)),add(c,V(Math.cos(b)*r,-h/2,Math.sin(b)*r))],col); }
+}
+function parseProps(str){
+  const props={}, re=/\b([a-z_]+)=/g;
+  const keys=[]; let m;
+  while((m=re.exec(str))!==null) keys.push({k:m[1], start:m.index, end:m.index+m[0].length});
+  keys.forEach((x,i)=>{ props[x.k]=str.slice(x.end, i+1<keys.length?keys[i+1].start:str.length).trim(); });
+  return props;
+}
+function run(lines, instant=false){
+  let bad=0;
+  for(const raw of lines){
+    const line=String(raw||'').trim();
+    if(!line) continue;
+    const sp=line.split(/\s+/), verb=sp[0].toUpperCase(), rest=line.slice(sp[0].length).trim();
+    if(verb==='TITLE'){ title=rest.slice(0,120); titleEl.textContent=title; continue; }
+    if(verb==='CODE'){
+      if(!rest){ codePanel.style.display='none'; codeBody.textContent=''; }
+      else{
+        codePanel.style.display='block';
+        codeBody.textContent=rest.replace(/\\n/g,'\n');
+      }
+      continue;
+    }
+    if(verb==='CLEAR'){ world.clear(); title=''; titleEl.textContent=''; cam.on=null; continue; }
+    if(verb==='LOOK'){
+      if(userOrbited) continue;
+      const target=rest.trim().toLowerCase();
+      if(target==='top'){ cam.targetAz=0.3; cam.targetEl=1.15; }
+      else if(target==='front'){ cam.targetAz=0; cam.targetEl=0.06; }
+      else if(target==='side'){ cam.targetAz=1.4; cam.targetEl=0.15; }
+      else if(target==='all'){ cam.targetAz=0.34; cam.targetEl=0.24; }
+      else if(world.has(target)) cam.on=target;
+      continue;
+    }
+    if(verb==='ADD'){
+      const m=rest.match(/^([a-z_]+)\s+([a-z0-9_.-]+)\s*(.*)$/i);
+      if(!m){ bad++; continue; }
+      const kind=m[1].toLowerCase(), id=m[2], props=parseProps(m[3]||'');
+      props.id=id;
+      const t=new Thing(kind,id,props);
+      if(instant){ t.growth=1; t.size=t.targetSize; t.glow=t.targetGlow; }
+      world.set(id,t);
+      // Remember drawn paths for flow/wire references.
+      if(kind==='wire'||kind==='circuit'){ /* computed at draw time */ }
+      continue;
+    }
+    if(verb==='SET'){
+      const m=rest.match(/^([a-z0-9_.-]+)\s+(.*)$/i);
+      if(!m){ bad++; continue; }
+      const t=world.get(m[1]);
+      if(!t){ bad++; continue; }
+      Object.assign(t.p, parseProps(m[2]));
+      if(instant){ const a=nums(t.p.at); t.pos=V(a[0]||0,a[1]||0,a[2]||0); t.size=num(t.p.size,1); }
+      continue;
+    }
+    if(verb==='REMOVE'){ const t=world.get(rest.trim()); if(t) t.leaving=true; else bad++; continue; }
+    if(verb==='SWAP'){
+      const m=rest.match(/^([a-z0-9_.-]+)\s+(\d+)\s+(\d+)$/i);
+      const t=m&&world.get(m[1]);
+      if(t){ const a=+m[2]-1,b=+m[3]-1; [t.values[a],t.values[b]]=[t.values[b],t.values[a]]; }
+      else bad++;
+      continue;
+    }
+    if(verb==='POINT'||verb==='OUT'||verb==='APART'||verb==='TOGETHER'||verb==='OPEN'||verb==='GLASS') continue;
+    bad++;
+  }
+  return bad;
+}
+function render(){
+  ctx.clearRect(0, 0, W, H);
+  queue=[]; labels=[];
+  // Subtle floor grid for depth
+  for(let i=-4;i<=4;i++){
+    line([V(i,-2.55,-2.6),V(i,-2.55,2.6)],'#1d1d22',1,0.7);
+    line([V(-4,-2.55,i*0.65),V(4,-2.55,i*0.65)],'#1d1d22',1,0.7);
+  }
+  for(const t of world.values()) t.draw(lastDt);
+  queue.sort((a,b)=>a.z-b.z);
+  for(const item of queue){
+    ctx.globalAlpha=clamp(item.alpha,0,1);
+    if(item.glow>0.05){ ctx.shadowColor=item.col; ctx.shadowBlur=Math.min(28,item.glow*12); }
+    else ctx.shadowBlur=0;
+    if(item.kind==='poly'){
+      ctx.beginPath(); ctx.moveTo(item.p[0].x,item.p[0].y);
+      for(let i=1;i<item.p.length;i++) ctx.lineTo(item.p[i].x,item.p[i].y);
+      ctx.closePath(); ctx.fillStyle=item.col; ctx.fill();
+      if(item.stroke){ ctx.strokeStyle=item.stroke; ctx.lineWidth=1; ctx.stroke(); }
+    } else if(item.kind==='line'){
+      ctx.beginPath(); ctx.moveTo(item.p[0].x,item.p[0].y);
+      for(let i=1;i<item.p.length;i++) ctx.lineTo(item.p[i].x,item.p[i].y);
+      ctx.strokeStyle=item.col; ctx.lineWidth=item.width; ctx.lineCap='round'; ctx.lineJoin='round';
+      if(item.dash) ctx.setLineDash(item.dash); ctx.stroke(); ctx.setLineDash([]);
+    } else if(item.kind==='dot'){
+      ctx.beginPath(); ctx.arc(item.p.x,item.p.y,Math.max(1,item.r),0,TAU);
+      ctx.fillStyle=item.col; ctx.fill();
+    }
+  }
+  ctx.shadowBlur=0; ctx.globalAlpha=1;
+  for(const l of labels){
+    ctx.font=`600 ${l.size|0}px "Cascadia Mono","Segoe UI",monospace`;
+    ctx.textAlign='center'; ctx.textBaseline='middle';
+    ctx.fillStyle='rgba(10,10,11,.72)';
+    const w=ctx.measureText(l.text).width+10;
+    ctx.fillRect(l.x-w/2,l.y-l.size*0.75,w,l.size*1.5);
+    ctx.fillStyle=l.col; ctx.fillText(l.text,l.x,l.y);
+  }
+}
+let lastDt=0.016;
+let userOrbited = false;
+function frame(now){
+  const dt=Math.min(0.05,(now-last)/1000); last=now; lastDt=dt;
+  const go=paused?0:dt*pace;
+  time+=go;
+  if (down && down.moved) {
+    cam.az = cam.targetAz;
+    cam.el = cam.targetEl;
+  } else {
+    const damp = 1 - Math.exp(-12 * dt);
+    cam.az += (cam.targetAz - cam.az) * damp;
+    cam.el += (cam.targetEl - cam.el) * damp;
+  }
+  if (cam.targetZoom !== undefined) {
+    cam.zoom += (cam.targetZoom - cam.zoom) * (1 - Math.exp(-16 * dt));
+  }
+  for(const [id,t] of [...world.entries()]){
+    if(go) t.update(go);
+    if(t.leaving && t.growth<=0) world.delete(id);
+  }
+  render();
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+
+// Pointer orbit / zoom / part picking
+let down=null;
+canvas.addEventListener('pointerdown',e=>{
+  try{canvas.setPointerCapture(e.pointerId);}catch(_){}
+  down={id:e.pointerId,x:e.clientX,y:e.clientY,az:cam.targetAz,el:cam.targetEl,moved:false};
+});
+canvas.addEventListener('pointermove',e=>{
+  if(!down || down.id!==e.pointerId) return;
+  const dx=e.clientX-down.x, dy=e.clientY-down.y;
+  if(!down.moved && Math.hypot(dx,dy)<3) return;
+  down.moved=true; userOrbited=true;
+  cam.targetAz=down.az-dx*0.007; cam.targetEl=clamp(down.el+dy*0.007,-1.1,1.45);
+  cam.az=cam.targetAz; cam.el=cam.targetEl;
+});
+function endPointer(e){
+  if(down && down.id===e.pointerId){
+    try{if(canvas.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId);}catch(_){}
+    if(!down.moved && e.type==='pointerup'){
+      const found=hit(e.clientX,e.clientY);
+      if(found && TOKEN) fetch('/api/pick',{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({token:TOKEN,label:found.p.label||found.id})}).catch(()=>{});
+    }
+    down=null;
+  }
+}
+canvas.addEventListener('pointerup',endPointer);
+canvas.addEventListener('pointercancel',endPointer);
+canvas.addEventListener('wheel',e=>{
+  e.preventDefault();
+  const cur = cam.targetZoom ?? cam.zoom;
+  cam.targetZoom = clamp(cur*Math.exp(e.deltaY*0.0012),0.45,2.4);
+},{passive:false});
+function hit(x,y){
+  let best=null, bd=42;
+  for(const t of world.values()){
+    const q=project(t.pos);
+    const d=Math.hypot(q.x-x,q.y-y);
+    if(d<bd){ bd=d; best=t; }
+  }
+  return best;
+}
+
+function control(action){
+  if(!TOKEN || uiSent[action+':'+revision]) return;
+  uiSent[action+':'+revision]=1;
+  fetch('/api/control',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({token:TOKEN,action})}).catch(()=>{});
+}
+bPause.onclick=()=>{ paused=!paused; bPause.textContent=paused?'Play':'Pause'; bPause.classList.toggle('on',!paused);
+  control(paused?'pause':'resume'); };
+document.getElementById('bBack').onclick=()=>control('back');
+document.getElementById('bRestart').onclick=()=>control('restart');
+document.getElementById('bSlower').onclick=()=>control('slower');
+document.getElementById('bFaster').onclick=()=>control('faster');
+
+function sync(){
+  if(!TOKEN){ statusEl.textContent='NO TOKEN'; return; }
+  fetch('/api/state?token='+encodeURIComponent(TOKEN),{cache:'no-store'})
+    .then(r=>r.ok?r.json():null).then(s=>{
+      if(!s || s.error) return;
+      ready=true;
+      beats=s.beats||[];
+      if(s.title) titleEl.textContent=s.title;
+      pace=s.speed||1;
+      if(s.paused!==undefined && s.paused!==paused){ paused=s.paused; bPause.textContent=paused?'Play':'Pause'; bPause.classList.toggle('on',!paused); }
+      const target=clamp(s.applied||0,0,beats.length);
+      if(!s.revision || s.revision!==revision){
+        if(target < cursor || (s.revision===0)){ world.clear(); cursor=0; }
+        revision=s.revision;
+      }
+      if(target>cursor){
+        const lines=beats.slice(cursor,target).flatMap(b=>b.lines||[]);
+        if(lines.length) run(lines,false);
+        cursor=target;
+      } else if(target<cursor){
+        world.clear(); cursor=0;
+        const lines=beats.slice(0,target).flatMap(b=>b.lines||[]);
+        if(lines.length) run(lines,true);
+        cursor=target;
+      }
+      const current=beats[Math.max(0,target-1)];
+      sayEl.textContent=current?.say || (beats.length?'Listening for the next sentence…':'Preparing the stage…');
+      beatEl.textContent=`BEAT ${target} / ${beats.length} · ${Math.round(pace*100)}% SPEED`;
+      statusEl.textContent=paused?'PAUSED':(target<beats.length?'TEACHING':'READY');
+      statusEl.classList.toggle('live',!paused&&target<beats.length);
+    }).catch(()=>{ statusEl.textContent='OFFLINE'; });
+}
+sync();
+setInterval(sync,120);
+window.voxclickLesson={run, sync, state:()=>({title,beats:beats.length,cursor,parts:world.size,status:statusEl.textContent})};
+})();
+</script>
+</body>
+</html>
