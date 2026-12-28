@@ -2108,6 +2108,29 @@ def build_parser() -> argparse.ArgumentParser:
     for leaf in dsub.choices.values():
         leaf.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
     docs.set_defaults(func=cmd_docs)
+
+    bb = sub.add_parser("browser-bridge", help="Chrome Native Messaging host and loopback HTTP bridge")
+    bb.add_argument("--config", help="TOML config path")
+    bb.add_argument("--json", action="store_true")
+    bsub = bb.add_subparsers(dest="browser_bridge_cmd")
+    bbh = bsub.add_parser("host", help="run the Native Messaging host + loopback HTTP bridge")
+    bbh.add_argument("--host", default="127.0.0.1")
+    bbh.add_argument("--port", type=int, default=62223)
+    bbh.add_argument("--token", default=None)
+    bbm = bsub.add_parser("manifest", help="print or install the Chrome Native Messaging host manifest")
+    bbm.add_argument("--extension-id", required=True, help="Chrome extension ID")
+    bbm.add_argument("--host-path", default="", help="path to the native host executable/script")
+    bbm.add_argument("--output", default="", help="custom manifest file path")
+    bbm.add_argument("--install", action="store_true", help="write manifest and register on Windows")
+    bbm.add_argument("--no-registry", action="store_true", help="skip Windows HKCU registry registration")
+    bbs = bsub.add_parser("status", help="query the running browser bridge status")
+    bbs.add_argument("--host", default="127.0.0.1")
+    bbs.add_argument("--port", type=int, default=62223)
+    bbs.add_argument("--token", default=None)
+    for leaf in bsub.choices.values():
+        leaf.add_argument("--config", help="TOML config path", default=argparse.SUPPRESS)
+        leaf.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
+    bb.set_defaults(func=cmd_browser_bridge)
     return p
 
 
@@ -3943,6 +3966,59 @@ def cmd_docs(args) -> int:
             print(res["answer"])
         return 0
     print("usage: voxclick docs {ingest <path> | ask <question>}", file=sys.stderr)
+    return 2
+
+
+def cmd_browser_bridge(args) -> int:
+    from .browser_bridge import (
+        install_native_host_manifest,
+        native_host_manifest,
+        query_bridge_status,
+        run_native_host,
+    )
+
+    cfg = _config_from_args(args)
+    cmd = getattr(args, "browser_bridge_cmd", None)
+    if cmd == "host":
+        return run_native_host(
+            host=args.host,
+            port=args.port,
+            token=args.token,
+            data_dir=cfg.data_dir,
+        )
+    if cmd == "manifest":
+        host_path = args.host_path or sys.executable
+        manifest = native_host_manifest(args.extension_id, host_path)
+        if args.install:
+            installed = install_native_host_manifest(
+                args.extension_id,
+                host_path,
+                manifest_path=args.output or None,
+                data_dir=cfg.data_dir,
+                register_windows_registry=not args.no_registry,
+            )
+            if getattr(args, "json", False):
+                print(json.dumps({"installed": str(installed), "manifest": manifest}, indent=2))
+            else:
+                print(f"installed native host manifest: {installed}")
+            return 0
+        print(json.dumps(manifest, indent=2))
+        return 0
+    if cmd == "status":
+        res = query_bridge_status(
+            host=args.host,
+            port=args.port,
+            token=args.token,
+            data_dir=cfg.data_dir,
+        )
+        if getattr(args, "json", False):
+            print(json.dumps(res, indent=2))
+        elif res.get("ok"):
+            print(f"browser-bridge running on {res.get('host')}:{res.get('port')} (connected={res.get('connected')})")
+        else:
+            print(f"browser-bridge unavailable: {res.get('error', 'unknown error')}")
+        return 0 if res.get("ok") else 1
+    print("usage: voxclick browser-bridge {host | manifest | status}", file=sys.stderr)
     return 2
 
 
