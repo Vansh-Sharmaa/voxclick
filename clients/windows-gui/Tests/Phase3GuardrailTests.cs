@@ -474,9 +474,10 @@ public class NativeInputTests
                 return 1;
             };
 
-            // "ab" produces four Unicode key events: down/up for each character.
+            // Each character is sent on its own (down and up) so a slow target
+            // such as Windows 11 Notepad does not drop a burst: 2 events per char.
             NativeInput.SendText("ab").Should().BeTrue();
-            remainingSeen.Should().Equal(4, 3, 2, 1);
+            remainingSeen.Should().Equal(2, 1, 2, 1);
         }
         finally { ResetSeams(); }
     }
@@ -493,7 +494,7 @@ public class NativeInputTests
                 return 1;
             };
 
-            // "abcdef" produces 12 events; after eight one-event retries it stops.
+            // Each character stops on its first failure: eight one-event retries, then give up.
             NativeInput.SendText("abcdef").Should().BeFalse();
             calls.Should().Be(8);
         }

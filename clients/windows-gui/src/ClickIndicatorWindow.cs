@@ -30,7 +30,6 @@ internal static class ClickIndicatorWindow
     private const uint SwpNoActivate = 0x0010;
     private const uint LwaColorKey = 0x00000001;
     private const uint LwaAlpha = 0x00000002;
-    private const uint WdaExcludeFromCapture = 0x00000011;
     private const int SwShowNoActivate = 4;
     private const int SwHide = 0;
     private const int TimerId = 1;
@@ -53,6 +52,22 @@ internal static class ClickIndicatorWindow
     private static long _lastShownTick;
     private static int _lastCenterX, _lastCenterY;
     private static bool _hasLast;
+    private static bool? _sidekickEnabled;
+
+    /// <summary>Buddy-style cursor-adjacent companion glyph shown while pointing.</summary>
+    public static bool SidekickEnabled
+    {
+        get
+        {
+            if (_sidekickEnabled is null)
+            {
+                try { _sidekickEnabled = new SettingsManager().GetBool("sidekickEnabled", true); }
+                catch { _sidekickEnabled = true; }
+            }
+            return _sidekickEnabled.Value;
+        }
+        set => _sidekickEnabled = value;
+    }
 
     internal static (int X, int Y) ComputeArcPoint(int fromX, int fromY, int toX, int toY, double t)
     {
@@ -157,7 +172,7 @@ internal static class ClickIndicatorWindow
         }
 
         SetLayeredWindowAttributes(_hwnd, KeyColorRef, 0, LwaColorKey | LwaAlpha);
-        try { SetWindowDisplayAffinity(_hwnd, WdaExcludeFromCapture); } catch { }
+        CaptureExclusion.Apply(_hwnd);
     }
 
     private static IntPtr WndProc(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam)
@@ -279,6 +294,37 @@ internal static class ClickIndicatorWindow
             g.FillEllipse(haloBrush, cx - dot - 1.5f, cy - dot - 1.5f, (dot + 1.5f) * 2, (dot + 1.5f) * 2);
             using var dotBrush = new SolidBrush(WithAlpha(ringColor, 255));
             g.FillEllipse(dotBrush, cx - dot, cy - dot, dot * 2, dot * 2);
+
+            // Cursor-adjacent sidekick (Buddy-inspired pointing choreography):
+            // a flat black face with two white oval eyes and a thin arm toward
+            // the exact click point, fading in with the ring.
+            if (SidekickEnabled && _size >= 52)
+            {
+                var sw = 22f * (_size / 64f);
+                var sh = 14f * (_size / 64f);
+                var sx = 3f;
+                var sy = _size - sh - 3f;
+                var alpha = (int)(230 * easeA);
+                using (var arm = new Pen(WithAlpha(ringColor, alpha / 2), 1.2f))
+                {
+                    g.DrawLine(arm, sx + sw * 0.8f, sy + 2f, cx - dot * 1.5f, cy + dot * 1.5f);
+                }
+                using (var body = new SolidBrush(Color.FromArgb(alpha, 10, 10, 11)))
+                {
+                    g.FillEllipse(body, sx, sy, sw, sh);
+                }
+                using (var edge = new Pen(WithAlpha(haloColor, alpha / 3), 1f))
+                {
+                    g.DrawEllipse(edge, sx, sy, sw, sh);
+                }
+                using (var eye = new SolidBrush(Color.FromArgb(Math.Min(255, alpha + 20), 245, 245, 248)))
+                {
+                    var ew = 2.6f * (_size / 64f);
+                    var eh = 6.2f * (_size / 64f);
+                    g.FillEllipse(eye, sx + sw * 0.31f - ew / 2, sy + sh * 0.5f - eh / 2, ew, eh);
+                    g.FillEllipse(eye, sx + sw * 0.69f - ew / 2, sy + sh * 0.5f - eh / 2, ew, eh);
+                }
+            }
         }
         finally
         {
@@ -344,9 +390,6 @@ internal static class ClickIndicatorWindow
 
     [DllImport("user32.dll")]
     private static extern bool SetLayeredWindowAttributes(IntPtr hwnd, uint crKey, byte bAlpha, uint dwFlags);
-
-    [DllImport("user32.dll")]
-    private static extern bool SetWindowDisplayAffinity(IntPtr hWnd, uint dwAffinity);
 
     [DllImport("user32.dll")]
     private static extern UIntPtr SetTimer(IntPtr hWnd, UIntPtr nIDEvent, uint uElapse, IntPtr lpTimerFunc);

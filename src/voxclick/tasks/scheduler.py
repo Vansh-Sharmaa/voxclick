@@ -322,10 +322,12 @@ class Scheduler:
         concurrency: int = DEFAULT_CONCURRENCY,
         retries: int = DEFAULT_RETRIES,
         timeout_s: float = DEFAULT_TIMEOUT_S,
+        workspace_root: str = "",
     ) -> None:
         self.concurrency = max(1, int(concurrency))
         self.retries = max(0, int(retries))
         self.timeout_s = max(0.0, float(timeout_s))
+        self.workspace_root = str(workspace_root or "").strip()
 
     async def run(
         self,
@@ -403,7 +405,35 @@ class Scheduler:
                                 if cancel is not None and cancel.is_set():
                                     raise asyncio.CancelledError()
                                 try:
+                                    if self.workspace_root and step.action in {
+                                        "write", "write_file", "create_file", "save_file",
+                                        "delete", "delete_file", "remove_file", "move", "move_file",
+                                    } and step.target:
+                                        from ..action_guard import WorkspaceConfinement
+
+                                        decision = WorkspaceConfinement.check(step.target, self.workspace_root)
+                                        if decision.action == "refuse":
+                                            raise PermissionError(decision.reason)
                                     value = await execute(step, context)
+                                    # Deterministic post-step verification for file-writing steps.
+                                    if step.action in {"write", "write_file", "create_file", "save_file"}:
+                                        has_err = (
+                                            isinstance(value, dict) and bool(value.get("tool_error") or value.get("error"))
+                                        ) or (
+                                            isinstance(value, str) and "tool_error" in value.lower()
+                                        )
+                                        if has_err:
+                                            raise RuntimeError("post-step verification failed: tool_error reported")
+                                        if step.target:
+                                            from pathlib import Path
+
+                                            target_p = Path(step.target).expanduser()
+                                            if not target_p.is_absolute() and self.workspace_root:
+                                                target_p = Path(self.workspace_root).expanduser() / target_p
+                                            if not target_p.exists():
+                                                raise RuntimeError(
+                                                    f"post-step verification failed: '{step.target}' does not exist"
+                                                )
                                     if fut is not None and not fut.done():
                                         fut.set_result(value)
                                     record(StepResult(step.id, True, value=value, attempts=attempts))

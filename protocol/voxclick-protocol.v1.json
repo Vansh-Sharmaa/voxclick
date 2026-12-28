@@ -127,9 +127,16 @@
       "properties": {
         "type": {
           "enum": [
+            "input.audio.end",
+            "live.stop",
+            "readahead.prime",
             "session.create",
             "input.text.append",
-            "input.audio.end",
+            "routines.set",
+            "memory.set",
+            "approval.set",
+            "answer.insert",
+            "draw.event",
             "computer.command.results",
             "computer.input.nack",
             "task.activate",
@@ -140,14 +147,11 @@
             "client.state",
             "media.frame.meta",
             "live.start",
-            "live.stop",
             "ax.result",
             "ax.elements",
-            "memory.set",
-            "answer.insert",
-            "draw.event",
-            "approval.set",
-            "routines.set",
+            "webcam.frame",
+            "explain3d.show",
+            "explain3d.control",
             "session.created",
             "computer.label.updated",
             "computer.commands",
@@ -157,6 +161,7 @@
             "ink.draw",
             "say",
             "step",
+            "recovery.card",
             "task.updated",
             "clock.report",
             "error",
@@ -164,7 +169,9 @@
             "live.transcript",
             "live.activity",
             "ax.query",
-            "recovery.card"
+            "readahead.primed",
+            "explain3d.open",
+            "explain3d.beat"
           ]
         },
         "id": {
@@ -755,6 +762,121 @@
               }
             }
           }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "readahead.prime"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/Empty"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "webcam.frame"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/WebcamFrame"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "explain3d.show"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/Explain3DShow"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "explain3d.control"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/Explain3DControl"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "readahead.primed"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/ReadaheadPrimed"
+              }
+            },
+            "$ref": "#/$defs/BrainEnvelope"
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "explain3d.open"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/Explain3DOpen"
+              }
+            },
+            "$ref": "#/$defs/BrainEnvelope"
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "explain3d.beat"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/Explain3DBeat"
+              }
+            },
+            "$ref": "#/$defs/BrainEnvelope"
+          }
         }
       ]
     },
@@ -771,7 +893,8 @@
     "Empty": {
       "x-events": [
         "input.audio.end",
-        "live.stop"
+        "live.stop",
+        "readahead.prime"
       ],
       "x-direction": "client-to-brain",
       "type": "object",
@@ -921,6 +1044,10 @@
           ],
           "maxLength": 12000000,
           "description": "One-shot reference image (base64 JPEG or PNG, optionally a data: URL) attached to the next task's first turn only; never stored."
+        },
+        "strict_action_policy": {
+          "type": "boolean",
+          "description": "Enable Buddy-style ActionPolicy: refuse risky quit/close/delete shortcuts the user did not ask for."
         }
       },
       "examples": [
@@ -2974,6 +3101,231 @@
       "examples": [
         {
           "query_id": "ax_1"
+        }
+      ]
+    },
+    "WebcamFrame": {
+      "x-direction": "client-to-brain",
+      "x-events": [
+        "webcam.frame"
+      ],
+      "description": "One in-memory webcam JPEG (base64) for the next plan turn; never written to disk.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "jpeg"
+      ],
+      "properties": {
+        "jpeg": {
+          "type": "string",
+          "maxLength": 3000000
+        }
+      },
+      "examples": [
+        {
+          "jpeg": "/9j/4AAQSkZJRg=="
+        }
+      ]
+    },
+    "Explain3DShow": {
+      "x-direction": "client-to-brain",
+      "x-events": [
+        "explain3d.show"
+      ],
+      "description": "Open the bundled loopback 3D explainer stage for a spoken model name or explicit model id.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "text": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "model": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 600
+        }
+      },
+      "examples": [
+        {
+          "text": "show me a 3D DNA helix",
+          "model": "helix",
+          "title": "DNA double helix",
+          "note": ""
+        }
+      ]
+    },
+    "ReadaheadPrimed": {
+      "x-direction": "brain-to-client",
+      "x-events": [
+        "readahead.primed"
+      ],
+      "description": "Result of a one-token model priming call made while the user was speaking.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ok",
+        "ms"
+      ],
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        },
+        "ms": {
+          "type": "number"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "examples": [
+        {
+          "ok": true,
+          "ms": 310.4
+        }
+      ]
+    },
+    "Explain3DOpen": {
+      "x-direction": "brain-to-client",
+      "x-events": [
+        "explain3d.open"
+      ],
+      "description": "Loopback URL of the 3D explainer stage to open in the client browser or WebView.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "url",
+        "model"
+      ],
+      "properties": {
+        "url": {
+          "type": "string"
+        },
+        "model": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "token": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "lesson",
+            "gallery"
+          ]
+        },
+        "replace": {
+          "type": "boolean"
+        }
+      },
+      "examples": [
+        {
+          "url": "http://127.0.0.1:49152/index.html?model=helix",
+          "model": "helix",
+          "title": "DNA double helix"
+        }
+      ]
+    },
+    "Explain3DControl": {
+      "x-direction": "client-to-brain",
+      "x-events": [
+        "explain3d.control"
+      ],
+      "description": "Control a running live 3D lesson.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "action"
+      ],
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "pause",
+            "resume",
+            "back",
+            "restart",
+            "slower",
+            "faster",
+            "close"
+          ]
+        }
+      },
+      "examples": [
+        {
+          "action": "slower"
+        }
+      ]
+    },
+    "Explain3DBeat": {
+      "x-direction": "brain-to-client",
+      "x-events": [
+        "explain3d.beat"
+      ],
+      "description": "One spoken sentence of a live 3D lesson, synchronized with its silent stage lines.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "action"
+      ],
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "teach",
+            "done",
+            "pause",
+            "pace",
+            "back",
+            "restart",
+            "close"
+          ]
+        },
+        "index": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "total": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "say": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "speed": {
+          "type": "number",
+          "minimum": 0.1,
+          "maximum": 4
+        },
+        "token": {
+          "type": "string",
+          "maxLength": 64
+        }
+      },
+      "examples": [
+        {
+          "action": "teach",
+          "index": 0,
+          "total": 6,
+          "say": "A motor starts with two magnets facing each other.",
+          "title": "Electric motor",
+          "speed": 1.0
         }
       ]
     }

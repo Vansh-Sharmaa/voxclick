@@ -87,6 +87,8 @@ public sealed class EngineClient : IDisposable
     public event Action<string>? Stopped;
     public event Action<EngineDisclosure>? Disclosure;
     public event Action<EngineLog>? Log;
+    public event Action<JsonElement>? Explain3DOpen;
+    public event Action<JsonElement>? Explain3DBeat;
 
     /// <summary>Malformed lines and message types this build does not know.</summary>
     public event Action<string>? Unhandled;
@@ -145,6 +147,7 @@ public sealed class EngineClient : IDisposable
             mode,
             @private,
             drive_consent = driveConsent,
+            strict_action_policy = true,
             approval_mode = string.IsNullOrWhiteSpace(approvalMode) ? null : approvalMode,
             language = string.IsNullOrWhiteSpace(language) ? null : language
         });
@@ -175,6 +178,18 @@ public sealed class EngineClient : IDisposable
 
     public bool SendLiveStart(string provider, bool speak)
         => Send(new { type = "live.start", provider, speak });
+
+    /// <summary>Buddy-style readAhead: warm the planner HTTP session while the
+    /// user is still speaking, before the final transcript arrives.</summary>
+    public bool SendReadaheadPrime() => SendData("readahead.prime", new { });
+
+    /// <summary>Open (or switch the model in) the local 3D explainer stage.</summary>
+    public bool SendExplain3DShow(string text, string model = "", string title = "", string note = "")
+        => SendData("explain3d.show", new { text, model, title, note });
+
+    /// <summary>Control a running live 3D lesson (pause, back, slower, ...).</summary>
+    public bool SendExplain3DControl(string action)
+        => SendData("explain3d.control", new { action });
 
     public bool SendLiveStop() => Send(new { type = "live.stop" });
 
@@ -497,6 +512,12 @@ public sealed class EngineClient : IDisposable
                     break;
                 case "log":
                     Raise(Log, new EngineLog(Str(root, "level") ?? "info", Str(root, "message") ?? ""));
+                    break;
+                case "explain3d.open":
+                    Raise(Explain3DOpen, DataOf(root));
+                    break;
+                case "explain3d.beat":
+                    Raise(Explain3DBeat, DataOf(root));
                     break;
                 default:
                     Raise(Unhandled, $"engine message type not handled: {type}");

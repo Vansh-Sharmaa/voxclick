@@ -37,7 +37,6 @@ internal static class VectorNotchWindow
     private const int WsExToolWindow = 0x00000080;
     private const int WsExTopmost = 0x00000008;
     private const int WsExNoActivate = 0x08000000;
-    private const uint WdaExcludeFromCapture = 0x00000011;
     private const int SwShowNoActivate = 4;
     private const int SwHide = 0;
     private const int TimerId = 1;
@@ -77,6 +76,7 @@ internal static class VectorNotchWindow
     private static long _lastTickMs;
     private static int _page; // 0 = VoxClick Actions, 1 = Now Playing / Timer, 2 = Recent
     private static bool _voiceActive;
+    private static bool _blackout;
     private static bool _fullscreenHidden;
     private static bool _suppressedByAnswer;
     private static HudState _hudState = HudState.Listening;
@@ -131,6 +131,7 @@ internal static class VectorNotchWindow
     private static double _horizontalOffsetDip;
     private static string _notchShape = "Notch";
     private static string _notchMaterial = "Solid";
+    private static string _notchTheme = "Terminal";
     private static bool _detached;
     private static double _detachedXFrac = 0.5;
     private static double _detachedYFrac = 0.08;
@@ -170,7 +171,7 @@ internal static class VectorNotchWindow
     private static int _teleprompterIndex;
 
     // Cached GDI+ text resources (keyed by scale so DPR stays crisp without per-frame fonts)
-    private static readonly Dictionary<(float Pt, FontStyle Style, bool Mono, int Scale), Font> FontCache = new();
+    private static readonly Dictionary<(float Pt, FontStyle Style, bool Mono, bool Display, int Scale), Font> FontCache = new();
     private static readonly StringFormat SfLeftCenter = new() { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap, Trimming = StringTrimming.EllipsisCharacter };
     private static readonly StringFormat SfCenterCenter = new() { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap, Trimming = StringTrimming.EllipsisCharacter };
     private static readonly StringFormat SfFarCenter = new() { Alignment = StringAlignment.Far, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap, Trimming = StringTrimming.EllipsisCharacter };
@@ -195,6 +196,7 @@ internal static class VectorNotchWindow
         _horizontalOffsetDip = data.HorizontalOffsetDip;
         _notchShape = string.Equals(data.NotchShape, "Island", StringComparison.OrdinalIgnoreCase) ? "Island" : "Notch";
         _notchMaterial = string.Equals(data.NotchMaterial, "Glass", StringComparison.OrdinalIgnoreCase) ? "Glass" : "Solid";
+        _notchTheme = string.Equals(data.NotchTheme, "Nixi", StringComparison.OrdinalIgnoreCase) ? "Nixi" : "Terminal";
         _detached = data.Detached;
         _detachedXFrac = Math.Clamp(data.DetachedXFrac, 0.0, 1.0);
         _detachedYFrac = Math.Clamp(data.DetachedYFrac, 0.0, 1.0);
@@ -224,6 +226,14 @@ internal static class VectorNotchWindow
 
         ShowWindow(_hwnd, SwShowNoActivate);
         RenderFrame();
+    }
+
+    public static void SetBlackout(bool enabled)
+    {
+        if (_blackout == enabled) return;
+        _blackout = enabled;
+        _forceRender = true;
+        if (_visible && _hwnd != IntPtr.Zero) RenderFrame();
     }
 
     public static void SetMusicState(
@@ -312,6 +322,14 @@ internal static class VectorNotchWindow
         _notchMaterial = string.Equals(material, "Glass", StringComparison.OrdinalIgnoreCase) ? "Glass" : "Solid";
         _forceRender = true;
     }
+
+    public static void SetTheme(string theme)
+    {
+        _notchTheme = string.Equals(theme, "Nixi", StringComparison.OrdinalIgnoreCase) ? "Nixi" : "Terminal";
+        _forceRender = true;
+    }
+
+    private static bool IsNixi => string.Equals(_notchTheme, "Nixi", StringComparison.OrdinalIgnoreCase);
 
     public static void SnapHome()
     {
@@ -490,7 +508,7 @@ internal static class VectorNotchWindow
         _hoverIndex = -1;
         if (_open)
         {
-            _tgtW = 680;
+            _tgtW = 640;
             _tgtH = ComputeOpenHeightForPage(_page);
             _contentFade = 0.15;
             _rippleProgress = 0.0;
@@ -671,10 +689,11 @@ internal static class VectorNotchWindow
     {
         return page switch
         {
-            1 => (HasTrack && _musicLyrics.Count > 0 && _lyricsViewExpanded) ? 268 : 176,
-            2 => _history.Count >= 3 ? 186 : 172,
-            3 => NotchTaskStore.Load().Tasks.FindAll(t => !t.Done).Count >= 3 ? 186 : 172,
-            _ => 172,
+            1 => (HasTrack && _musicLyrics.Count > 0 && _lyricsViewExpanded) ? 264 : 178,
+            2 => _history.Count >= 3 ? 200 : 186,
+            3 => NotchTaskStore.Load().Tasks.FindAll(t => !t.Done).Count >= 3 ? 200 : 186,
+            4 => ShelfStore.Load().Count > 0 ? 200 : 178,
+            _ => 178,
         };
     }
 
@@ -707,8 +726,11 @@ internal static class VectorNotchWindow
             }
             else
             {
-                _tgtW = peek ? 364 : (hasLyrics ? 348 : 248);
-                _tgtH = peek ? 52 : (hasLyrics ? 42 : 38);
+                // Keep the resting music capsule tight and balanced (album art,
+                // title, equalizer). Lyrics are only rendered when a line is
+                // active, so a wide 348px pill created a dead black void.
+                _tgtW = peek ? 364 : (hasLyrics ? 272 : 248);
+                _tgtH = peek ? 52 : 38;
             }
         }
         else if (_timerEndTick > now)
@@ -750,7 +772,7 @@ internal static class VectorNotchWindow
 
         if (_hwnd != IntPtr.Zero)
         {
-            try { SetWindowDisplayAffinity(_hwnd, WdaExcludeFromCapture); } catch { }
+            CaptureExclusion.Apply(_hwnd);
             try { DragAcceptFiles(_hwnd, true); } catch { }
         }
     }
@@ -909,9 +931,11 @@ internal static class VectorNotchWindow
         }
         else
         {
-            // 2nd-order lightly-damped spring physics for the Dynamic Island morph
+            // 2nd-order spring matching Dynamic Island / Boring.Notch:
+            // open response ~0.42s at ~0.8 damping, close critically damped.
             const double stiffness = 290.0;
-            const double damping = 26.5;
+            var closing = _tgtW < _curW || _tgtH < _curH;
+            var damping = closing ? 34.0 : 26.5;
             var accW = (_tgtW - _curW) * stiffness - _velW * damping;
             var accH = (_tgtH - _curH) * stiffness - _velH * damping;
             _velW += accW * dt;
@@ -1439,31 +1463,58 @@ internal static class VectorNotchWindow
         var accent = CurrentAccent();
         var rect = new RectangleF(pad, pad, pillW, pillH);
         var hasBody = _voiceActive && _body.Length > 0 && rect.Height > 54f * s;
-        var radius = _open ? 26f * s : (hasBody ? 24f * s : Math.Min(pillH / 2f, 20f * s));
         var useIsland = _detached || _notchShape == "Island";
-        var shoulderW = useIsland ? 0f : 14f * s;
+        // Two-radius bowtie: top corners stay pinched by the screen edge,
+        // bottom corners carry the panel weight. Radius morphs with the shell.
+        var openFrac = Math.Clamp((_curW - 160.0) / 360.0, 0.0, 1.0);
+        var topR = (6f + 13f * (float)openFrac) * s;
+        var bottomR = Math.Min(pillH - 1f * s, (14f + 10f * (float)openFrac) * s);
+        var radius = _open ? 24f * s : (hasBody ? 24f * s : bottomR);
 
-        GraphicsPath BuildPillPath(RectangleF bounds, float r, float sw)
-            => useIsland ? RoundedRect(bounds, r) : TopFlushNotchPath(bounds, r, sw);
+        GraphicsPath BuildPillPath(RectangleF bounds, float tr, float br)
+            => useIsland ? RoundedRect(bounds, Math.Min(bounds.Height / 2f, br)) : TopFlushNotchPath(bounds, tr, br);
 
-        // Single subtle shadow pass
+        // Shadow is a focus signal only: none at rest, soft when open/hovered.
+        // Nixi builds it from layered faint blacks, deeper as the notch opens.
+        var focused = _open || _hoverIndex >= 0;
+        if (focused)
         {
-            var spread = 4.0f * s;
-            var sRect = new RectangleF(rect.X - spread * 0.5f, rect.Y + 1.5f * s, rect.Width + spread, rect.Height + spread * 0.8f);
-            using var sPath = BuildPillPath(sRect, radius + spread * 0.25f, shoulderW);
-            using var sBrush = new SolidBrush(Color.FromArgb(28, 0, 0, 0));
-            g.FillPath(sBrush, sPath);
+            if (IsNixi)
+            {
+                var layers = _open ? 5 : 3;
+                for (var i = layers; i >= 1; i--)
+                {
+                    var spread = i * 5.0f * s;
+                    var sRect = new RectangleF(rect.X - spread * 0.45f, rect.Y + 2f * s,
+                        rect.Width + spread * 0.9f, rect.Height + spread * 0.85f);
+                    using var sPath = BuildPillPath(sRect, topR + spread * 0.3f, bottomR + spread * 0.3f);
+                    using var sBrush = new SolidBrush(Color.FromArgb(16 + (layers - i) * 6, 0, 0, 0));
+                    g.FillPath(sBrush, sPath);
+                }
+            }
+            else
+            {
+                var spread = 6.0f * s;
+                var sRect = new RectangleF(rect.X - spread * 0.5f, rect.Y + 2f * s, rect.Width + spread, rect.Height + spread * 0.8f);
+                using var sPath = BuildPillPath(sRect, topR + spread * 0.25f, bottomR + spread * 0.25f);
+                using var sBrush = new SolidBrush(Color.FromArgb(120, 0, 0, 0));
+                g.FillPath(sBrush, sPath);
+            }
         }
 
-        // Surface material: Solid (#000000 + 1px hairline) or Glass (frosted translucent dark + top specular)
-        using var pillPath = BuildPillPath(rect, radius, shoulderW);
+        // Terminal: matte #0A0A0B. Nixi: pure black pill with a 1px hairline.
+        using var pillPath = BuildPillPath(rect, topR, bottomR);
         var isGlass = string.Equals(_notchMaterial, "Glass", StringComparison.OrdinalIgnoreCase);
-        var fillColor = isGlass ? Color.FromArgb(188, 14, 15, 20) : Color.FromArgb(255, 0, 0, 0);
+        var fillColor = isGlass
+            ? Color.FromArgb(214, IsNixi ? 24 : 18, IsNixi ? 24 : 18, IsNixi ? 28 : 20)
+            : VcSurface;
         using (var bgBrush = new SolidBrush(fillColor))
         {
             g.FillPath(bgBrush, pillPath);
         }
-        if ((HasTrack || HasMusic) && (_open && _page == 1 || _lyricsStripPinned))
+        // Nixi follows the iOS card rule (flat black surface, no gradients or
+        // glow behind content); Terminal keeps the album-art tinted backdrop.
+        if (!IsNixi && (HasTrack || HasMusic) && (_open && _page == 1 || _lyricsStripPinned))
         {
             if (_skSurface != null)
             {
@@ -1478,9 +1529,12 @@ internal static class VectorNotchWindow
                 canvas.Flush();
             }
         }
-        using (var edgePen = new Pen(Color.FromArgb(20, 255, 255, 255), 1.0f * s))
+        // Hairline outline stays visible at rest (#2A2A2E), lifts slightly on focus.
+        using (var rimPen = new Pen(IsNixi
+            ? (focused ? Color.FromArgb(255, 66, 66, 70) : Color.FromArgb(255, 44, 44, 46))
+            : (focused ? Color.FromArgb(255, 56, 56, 62) : Color.FromArgb(255, 40, 40, 44)), 1.0f * s))
         {
-            g.DrawPath(edgePen, pillPath);
+            g.DrawPath(rimPen, pillPath);
         }
         if (isGlass)
         {
@@ -1501,12 +1555,12 @@ internal static class VectorNotchWindow
         {
             var remFrac = (float)Math.Clamp((_lingerUntilTick - now) / (double)_lingerTotalMs, 0, 1);
             var barColor = _hudState == HudState.Error
-                ? Color.FromArgb(215, 255, 69, 58)
+                ? Color.FromArgb(235, VcError.R, VcError.G, VcError.B)
                 : (_hudState == HudState.NeedsPermission
-                    ? Color.FromArgb(215, 255, 159, 10)
-                    : Color.FromArgb(215, 48, 209, 88));
+                    ? Color.FromArgb(235, VcWarn.R, VcWarn.G, VcWarn.B)
+                    : VcAccent);
             var track = new RectangleF(rect.X + 22f * s, rect.Bottom - 5.5f * s, rect.Width - 44f * s, 2.6f * s);
-            FillRounded(g, track, 1.3f * s, Color.FromArgb(26, 255, 255, 255));
+            FillRounded(g, track, 1.3f * s, VcHairline);
             if (remFrac > 0.01f)
             {
                 FillRounded(g, new RectangleF(track.X, track.Y, track.Width * remFrac, track.Height), 1.3f * s, barColor);
@@ -1516,8 +1570,8 @@ internal static class VectorNotchWindow
         {
             var remFrac = (float)Math.Clamp((_timerEndTick - now) / (double)_timerTotalMs, 0, 1);
             var track = new RectangleF(rect.X + 18f * s, rect.Bottom - 5f * s, rect.Width - 36f * s, 2.4f * s);
-            FillRounded(g, track, 1.2f * s, Color.FromArgb(24, 255, 255, 255));
-            FillRounded(g, new RectangleF(track.X, track.Y, Math.Max(2f * s, track.Width * remFrac), track.Height), 1.2f * s, Color.FromArgb(220, 56, 189, 248));
+            FillRounded(g, track, 1.2f * s, VcHairline);
+            FillRounded(g, new RectangleF(track.X, track.Y, Math.Max(2f * s, track.Width * remFrac), track.Height), 1.2f * s, VcAccent);
         }
         g.Restore(progressSave);
 
@@ -1626,31 +1680,22 @@ internal static class VectorNotchWindow
 
     private static void DrawTeleprompterContent(Graphics g, RectangleF rect, float s)
     {
-        var hf = UiFont(8.5f, FontStyle.Bold, s);
-        using (var hb = new SolidBrush(Color.FromArgb(165, 48, 209, 88)))
-        {
-            g.DrawString("TELEPROMPTER  ·  CAPTURE HIDDEN", hf, hb, new RectangleF(rect.X + 20f * s, rect.Y + 10f * s, rect.Width - 100f * s, 16f * s), SfLeftCenter);
-        }
-        var closeRect = new RectangleF(rect.Right - 72f * s, rect.Y + 8f * s, 54f * s, 22f * s);
-        var hov = _hoverIndex == 88;
-        FillRounded(g, closeRect, 11f * s, Color.FromArgb(hov ? 38 : 18, 255, 255, 255));
-        using (var cb = new SolidBrush(Color.FromArgb(235, 245, 248, 255)))
-        {
-            g.DrawString("Close", UiFont(8.2f, FontStyle.Bold, s), cb, closeRect, SfCenterCenter);
-        }
+        DrawCaps(g, "TELEPROMPTER  ·  CAPTURE HIDDEN", rect.X + NotchInset * s, rect.Y + 10f * s, rect.Width - 100f * s, 16f * s, s, 8.5f, VcAccent, 1.3f);
+        var closeRect = new RectangleF(rect.Right - 74f * s, rect.Y + 8f * s, 54f * s, 22f * s);
+        DrawGhostButton(g, closeRect, "Close", 88, s);
         _hitZones.Add(new HitZone(closeRect, StopTeleprompter, 88));
+        DrawHairline(g, rect.X + NotchInset * s, rect.Right - NotchInset * s, rect.Y + 34f * s, s);
 
         var start = Math.Max(0, _teleprompterIndex - 2);
         var end = Math.Min(_teleprompterWords.Length, start + 14);
         var readPart = start < _teleprompterIndex ? string.Join(" ", _teleprompterWords[start.._teleprompterIndex]) + " " : "";
         var upcomingPart = _teleprompterIndex < end ? string.Join(" ", _teleprompterWords[_teleprompterIndex..end]) : "Done!";
 
-        var tf = UiFont(12.5f, FontStyle.Bold, s);
-        var textRect = new RectangleF(rect.X + 20f * s, rect.Y + 34f * s, rect.Width - 40f * s, rect.Height - 44f * s);
-        using (var ub = new SolidBrush(Color.FromArgb(245, 250, 252, 255)))
+        var textRect = new RectangleF(rect.X + NotchInset * s, rect.Y + 42f * s, rect.Width - 40f * s, rect.Height - 54f * s);
+        using (var ub = new SolidBrush(VcInk))
         {
-            var display = readPart.Length > 0 ? $"✓ {upcomingPart}" : upcomingPart;
-            g.DrawString(display, tf, ub, textRect, SfLeftCenter);
+            var display = readPart.Length > 0 ? $"> {upcomingPart}" : upcomingPart;
+            g.DrawString(display, UiText(12.5f, s, bold: true), ub, textRect, SfLeftCenter);
         }
     }
 
@@ -1659,33 +1704,25 @@ internal static class VectorNotchWindow
         var now = Environment.TickCount64;
         var accent = CurrentAccent();
 
-        // Top-Left: VoxClick segmented mode pill (Command | Dictate | Write) with sliding thumb
+        // Top-Left: flat tab strip with a coral underline on the active mode
+        // (the reference notch's SAY / TYPE treatment).
         string[] modes = { "Command", "Dictate", "Write" };
-        var segX = rect.X + 18f * s;
-        var topY = rect.Y + 12f * s;
-        var segW = 228f * s;
-        var segH = 30f * s;
-        FillRounded(g, new RectangleF(segX, topY, segW, segH), 15f * s, Color.FromArgb(22, 255, 255, 255));
+        var segX = rect.X + NotchInset * s;
+        var topY = rect.Y + 10f * s;
+        var segW = 232f * s;
+        var segH = 28f * s;
         var activeMode = ModeIndex(_coreMode);
         var chipW = segW / 3f;
-        var thumbX = segX + 2f * s + (float)_segThumb * chipW;
-        var thumbRect = new RectangleF(thumbX, topY + 2f * s, chipW - 4f * s, segH - 4f * s);
-        FillRounded(g, thumbRect, 13f * s, Color.FromArgb(46, 255, 255, 255));
-        StrokeRounded(g, thumbRect, 13f * s, Color.FromArgb(44, 255, 255, 255), 1f * s);
 
         for (var i = 0; i < 3; i++)
         {
-            var bRect = new RectangleF(segX + 2f * s + i * chipW + 0f, topY + 2f * s, chipW - 4f * s, segH - 4f * s);
             var hitRect = new RectangleF(segX + i * chipW, topY, chipW, segH);
-            if (_hoverIndex == i && i != activeMode)
-            {
-                FillRounded(g, bRect, 13f * s, Color.FromArgb(18, 255, 255, 255));
-            }
             var active = i == activeMode;
-            var mf = UiFont(9f, active ? FontStyle.Bold : FontStyle.Regular, s);
-            using (var mb = new SolidBrush(Color.FromArgb(active ? 252 : 162, 245, 248, 255)))
+            DrawCaps(g, modes[i], segX + i * chipW, topY, chipW, segH - 4f * s, s,
+                8f, active ? VcInk : (VcMuted), 0.9f, center: true);
+            if (active && _hoverIndex != i)
             {
-                g.DrawString(modes[i], mf, mb, bRect, SfCenterCenter);
+                // Underline slides smoothly with _segThumb.
             }
             var m = modes[i];
             _hitZones.Add(new HitZone(hitRect, () =>
@@ -1697,6 +1734,10 @@ internal static class VectorNotchWindow
                 _forceRender = true;
             }, i));
         }
+        // Sliding 2px coral underline under the active mode tab.
+        var ulW = chipW - 20f * s;
+        var ulX = segX + (float)_segThumb * chipW + (chipW - ulW) / 2f;
+        FillRounded(g, new RectangleF(ulX, topY + segH - 3f * s, ulW, 2f * s), 1f * s, VcAccent);
 
         // Top-Right: live clock/date + 4 minimal toolbar icons
         var rightX = rect.Right - 18f * s;
@@ -1710,10 +1751,10 @@ internal static class VectorNotchWindow
             var idx = 10 + i;
             if (_hoverIndex == idx || _pressedIndex == idx)
             {
-                using var hf = new SolidBrush(Color.FromArgb(_pressedIndex == idx ? 42 : 24, 255, 255, 255));
-                g.FillEllipse(hf, iRect);
+                FillRounded(g, iRect, NotchControlR * s, VcRaised);
+                StrokeRounded(g, iRect, NotchControlR * s, VcAccent, 1f * s);
             }
-            DrawToolbarIcon(g, iRect, i, _hoverIndex == idx || _pressedIndex == idx ? 252 : 180, s);
+            DrawToolbarIcon(g, iRect, i, _hoverIndex == idx || _pressedIndex == idx ? 255 : 150, s);
             var captured = i;
             _hitZones.Add(new HitZone(iRect, () =>
             {
@@ -1726,132 +1767,91 @@ internal static class VectorNotchWindow
         }
 
         var clockRight = rightX - 4f * (iconSz + iconGap) + iconGap - 12f * s;
-        var clockLeft = clockRight - 134f * s;
-        var tf = UiFont(10.5f, FontStyle.Bold, s, mono: true);
-        using (var tb = new SolidBrush(Color.FromArgb(246, 250, 250, 252)))
+        var clockLeft = clockRight - 108f * s;
+        using (var tb = new SolidBrush(VcInk))
         {
-            g.DrawString(DateTime.Now.ToString("HH:mm"), tf, tb, new RectangleF(clockLeft, topY + 1f * s, 134f * s, 15f * s), SfFarCenter);
+            g.DrawString(DateTime.Now.ToString("HH:mm"), UiText(10.5f, s, bold: true), tb,
+                new RectangleF(clockLeft, topY + 1f * s, 108f * s, 15f * s), SfFarCenter);
         }
-        var df = UiFont(8f, FontStyle.Regular, s);
-        using (var db = new SolidBrush(Color.FromArgb(150, 170, 178, 194)))
+        using (var db = new SolidBrush(VcMuted))
         {
-            g.DrawString(DateTime.Now.ToString("ddd d MMM"), df, db, new RectangleF(clockLeft, topY + 16f * s, 134f * s, 14f * s), SfFarCenter);
+            g.DrawString(DateTime.Now.ToString("ddd d MMM").ToUpperInvariant(), UiText(8f, s), db,
+                new RectangleF(clockLeft, topY + 15f * s, 108f * s, 14f * s), SfFarCenter);
         }
 
-        // Centerpiece layout
-        var cardY = rect.Y + 52f * s;
-        var cardH = 116f * s;
-        var emblemW = 116f * s;
-        var emblemCx = rect.X + 20f * s + emblemW / 2f;
-        var emblemCy = cardY + cardH / 2f;
-        var textX = rect.X + 148f * s;
-        var textW = rect.Right - textX - 22f * s;
+        // Hairline separator: defines the header without a decorative border.
+        DrawHairline(g, rect.X + NotchInset * s, rect.Right - NotchInset * s, topY + segH + 8f * s, s);
 
-        // Compact 56dp left slot for non-album-art pages
-        var compactSlotW = 56f * s;
-        var compactCx = rect.X + 20f * s + compactSlotW / 2f;
-        var compactCy = cardY + 34f * s;
-        var compactTextX = rect.X + 20f * s + compactSlotW + 12f * s;
-        var compactTextW = rect.Right - compactTextX - 22f * s;
+        // Every page uses the same 20px grid and 56px header offset.
+        var cardY = rect.Y + 56f * s;
 
-        if (_page == 1)
+        switch (_page)
         {
-            DrawNowPlayingPage(g, rect, s, now, accent, cardY, emblemCx, emblemCy, textX, textW);
-        }
-        else if (_page == 2)
-        {
-            DrawRecentPage(g, s, cardY, compactCx, compactCy, compactTextX, compactTextW);
-        }
-        else if (_page == 3)
-        {
-            DrawTasksPage(g, s, cardY, compactCx, compactCy, compactTextX, compactTextW);
-        }
-        else if (_page == 4)
-        {
-            DrawShelfAndControlsPage(g, s, cardY, compactCx, compactCy, compactTextX, compactTextW);
-        }
-        else if (_page == 5)
-        {
-            DrawAgentJobsPage(g, s, cardY, compactCx, compactCy, compactTextX, compactTextW);
-        }
-        else
-        {
-            DrawActionsPage(g, s, now, accent, cardY, compactCx, compactCy, compactTextX, compactTextW);
+            case 1: DrawNowPlayingPage(g, rect, s, now, accent, cardY); break;
+            case 2: DrawRecentPage(g, rect, s, cardY); break;
+            case 3: DrawTasksPage(g, rect, s, cardY); break;
+            case 4: DrawShelfAndControlsPage(g, rect, s, cardY); break;
+            case 5: DrawAgentJobsPage(g, rect, s, cardY); break;
+            default: DrawActionsPage(g, rect, s, now, accent, cardY); break;
         }
 
         DrawPageDots(g, rect, s);
 
         if (_popupUntilTick > now && string.Equals(_popupKind, "hint", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(_popupTitle))
         {
-            var hf = UiFont(8.8f, FontStyle.Bold, s);
-            var hintW = Math.Min(rect.Width - 36f * s, 270f * s);
-            var hintH = 22f * s;
-            var hintRect = new RectangleF(rect.X + (rect.Width - hintW) / 2f, rect.Bottom - 44f * s, hintW, hintH);
-            FillRounded(g, hintRect, hintH / 2f, Color.FromArgb(228, 28, 32, 44));
-            StrokeRounded(g, hintRect, hintH / 2f, Color.FromArgb(72, accent.R, accent.G, accent.B), 1f * s);
-            using var hb = new SolidBrush(Color.FromArgb(245, 240, 245, 255));
-            g.DrawString(_popupTitle, hf, hb, hintRect, SfCenterCenter);
+            var hintW = Math.Min(rect.Width - 40f * s, 280f * s);
+            var hintH = 24f * s;
+            var hintRect = new RectangleF(rect.X + (rect.Width - hintW) / 2f, rect.Bottom - 42f * s, hintW, hintH);
+            FillRounded(g, hintRect, NotchControlR * s, VcRaised);
+            StrokeRounded(g, hintRect, NotchControlR * s, VcHairline, 1f * s);
+            DrawCaps(g, _popupTitle, hintRect.X + 8f * s, hintRect.Y, hintRect.Width - 16f * s, hintRect.Height, s, 8f, VcInk, 0.8f, center: true);
         }
     }
 
-    private static void DrawActionsPage(Graphics g, float s, long now, Color accent, float cardY, float emblemCx, float emblemCy, float textX, float textW)
+    private static void DrawActionsPage(Graphics g, RectangleF rect, float s, long now, Color accent, float cardY)
     {
-        DrawGlowingPillEyes(g, emblemCx, emblemCy, 1.35f * s);
-        _hitZones.Add(new HitZone(new RectangleF(emblemCx - 24f * s, emblemCy - 24f * s, 48f * s, 48f * s), OnMascotBoop, 80));
+        var panelLeft = rect.X + NotchInset * s;
+        var panelRight = rect.Right - NotchInset * s;
+        var av = DrawAvatarTile(g, panelLeft, cardY + 6f * s, s);
+        _hitZones.Add(new HitZone(new RectangleF(av.X - 4f * s, av.Y - 4f * s, av.Width + 8f * s, av.Height + 8f * s), OnMascotBoop, 80));
 
         var hour = DateTime.Now.Hour;
         var greeting = hour < 12 ? "Good morning" : (hour < 17 ? "Good afternoon" : "Good evening");
-        var headline = _timerEndTick > now ? $"Timer  ·  {FormatClockMs(_timerEndTick - now)}" : greeting;
+        var headline = _timerEndTick > now ? $"Timer · {FormatClockMs(_timerEndTick - now)}" : greeting;
+        var rowX = av.Right + 14f * s;
+        DrawCaps(g, $"VOXCLICK · {_coreMode}", rowX, cardY + 3f * s, 320f * s, 14f * s, s, 8f, VcMuted, 1.4f);
+        using (var hb = new SolidBrush(VcInk))
+        {
+            g.DrawString(headline, UiText(12.5f, s, bold: true), hb,
+                new RectangleF(rowX, cardY + 17f * s, 320f * s, 20f * s), SfLeftCenter);
+        }
+        DrawCaps(g, "HOLD CTRL + SPACE TO TALK", rowX, cardY + 40f * s, 320f * s, 14f * s, s, 7.8f, VcMuted, 0.9f);
 
-        var browFont = UiFont(8f, FontStyle.Bold, s);
-        using (var browBrush = new SolidBrush(Color.FromArgb(200, accent.R, accent.G, accent.B)))
-        {
-            g.DrawString($"{_coreMode.ToUpperInvariant()}  ·  VOXCLICK", browFont, browBrush,
-                new RectangleF(textX, cardY + 1f * s, textW, 14f * s), SfLeftCenter);
-        }
-        var hf = UiFont(15f, FontStyle.Bold, s);
-        using (var hb = new SolidBrush(Color.FromArgb(250, 252, 255, 255)))
-        {
-            g.DrawString(headline, hf, hb, new RectangleF(textX, cardY + 17f * s, textW, 28f * s), SfLeftCenter);
-        }
-        var subtitle = _history.Count > 0
-            ? $"Press Ctrl+Space to talk  ·  Last: {_history[0]}"
-            : $"Press Ctrl+Space to talk  ·  {_dictationStyle} dictation";
-        var sf = UiFont(9.2f, FontStyle.Regular, s);
-        using (var sb = new SolidBrush(Color.FromArgb(176, 176, 186, 202)))
-        {
-            g.DrawString(subtitle, sf, sb, new RectangleF(textX, cardY + 45f * s, textW, 18f * s), SfLeftCenter);
-        }
+        // Right-aligned live status: a small coral square plus tracked label.
+        var status = _voiceActive ? "ACTIVE" : "READY";
+        var statusFont = UiText(8f, s);
+        var statusW = Math.Max(64f * s, g.MeasureString(status, statusFont).Width + 16f * s);
+        var statusRect = new RectangleF(panelRight - statusW, cardY + 12f * s, statusW, 16f * s);
+        FillRounded(g, new RectangleF(statusRect.X, statusRect.Y + 5f * s, 6f * s, 6f * s), 1f * s, VcAccent);
+        DrawCaps(g, status, statusRect.X + 11f * s, statusRect.Y, statusRect.Width - 11f * s, statusRect.Height, s, 8f, VcMuted, 1.2f);
 
-        string[] actions = { "Ask Screen", "Open Workspace", _coreMode.Equals("Dictate", StringComparison.OrdinalIgnoreCase) ? $"Style: {_dictationStyle}" : "Recent" };
-        float[] btnWidths = { 132f, 144f, 132f };
+        DrawHairline(g, panelLeft, panelRight, cardY + 57f * s, s);
+
+        var actionY = cardY + 66f * s;
         var btnH = 32f * s;
-        var btnGap = 8f * s;
-        var btnY = cardY + 64f * s;
-        var btnX = textX;
+        string[] actions = { "Ask Screen", "Open Workspace", _coreMode.Equals("Dictate", StringComparison.OrdinalIgnoreCase) ? $"Style: {_dictationStyle}" : "Recent" };
+        var rects = new[]
+        {
+            new RectangleF(panelLeft, actionY, 114f * s, btnH),
+            new RectangleF(panelRight - 158f * s, actionY, 158f * s, btnH),
+            new RectangleF(panelLeft + 122f * s, actionY, 120f * s, btnH),
+        };
+
         for (var a = 0; a < 3; a++)
         {
-            var abRect = new RectangleF(btnX, btnY, btnWidths[a] * s, btnH);
-            btnX += abRect.Width + btnGap;
+            var abRect = rects[a];
             var aIdx = 30 + a;
-            var primary = a == 1;
-            var hovered = _hoverIndex == aIdx || _pressedIndex == aIdx;
-            var pressed = _pressedIndex == aIdx;
-            if (primary)
-            {
-                var fill = pressed ? Color.FromArgb(214, 255, 255, 255) : (hovered ? Color.FromArgb(255, 255, 255, 255) : Color.FromArgb(240, 250, 250, 252));
-                FillRounded(g, abRect, btnH / 2f, fill);
-            }
-            else
-            {
-                FillRounded(g, abRect, btnH / 2f, Color.FromArgb(pressed ? 44 : (hovered ? 30 : 14), 255, 255, 255));
-                StrokeRounded(g, abRect, btnH / 2f, Color.FromArgb(hovered ? 70 : 34, 255, 255, 255), 1f * s);
-            }
-            var af = UiFont(9f, FontStyle.Bold, s);
-            using (var at = new SolidBrush(primary ? Color.FromArgb(255, 12, 14, 18) : Color.FromArgb(246, 248, 252, 255)))
-            {
-                g.DrawString(actions[a], af, at, abRect, SfCenterCenter);
-            }
+            DrawGhostButton(g, abRect, actions[a], aIdx, s, primary: a == 1);
             var cap = a;
             _hitZones.Add(new HitZone(abRect, () =>
             {
@@ -1889,39 +1889,39 @@ internal static class VectorNotchWindow
         }
     }
 
-    private static void DrawNowPlayingPage(Graphics g, RectangleF rect, float s, long now, Color accent, float cardY, float emblemCx, float emblemCy, float textX, float textW)
+
+    private static void DrawNowPlayingPage(Graphics g, RectangleF rect, float s, long now, Color accent, float cardY)
     {
-        _ = rect;
+        var panelLeft = rect.X + NotchInset * s;
+        var panelRight = rect.Right - NotchInset * s;
+        var artSize = 90f * s;
+        var artRect = new RectangleF(panelLeft, cardY + 5f * s, artSize, artSize);
+        var artCx = artRect.X + artRect.Width / 2f;
+        var artCy = artRect.Y + artRect.Height / 2f;
+        var textX = artRect.Right + 16f * s;
+        var textW = panelRight - textX;
+
         if (_musicArt != null)
         {
-            var artSize = 90f * s;
-            var artRect = new RectangleF(emblemCx - artSize / 2f, emblemCy - artSize / 2f, artSize, artSize);
             if (now < _artFlipUntilTick)
             {
                 var elapsed = now - (_artFlipUntilTick - 4500);
                 var remaining = _artFlipUntilTick - now;
                 var flipScaleX = 1f;
-                if (elapsed < 220)
-                {
-                    flipScaleX = (float)Math.Abs(Math.Cos((1.0 - elapsed / 220.0) * (Math.PI * 0.5)));
-                }
-                else if (remaining < 220)
-                {
-                    flipScaleX = (float)Math.Abs(Math.Cos((1.0 - remaining / 220.0) * (Math.PI * 0.5)));
-                }
+                if (elapsed < 220) flipScaleX = (float)Math.Abs(Math.Cos((1.0 - elapsed / 220.0) * (Math.PI * 0.5)));
+                else if (remaining < 220) flipScaleX = (float)Math.Abs(Math.Cos((1.0 - remaining / 220.0) * (Math.PI * 0.5)));
                 flipScaleX = Math.Max(0.04f, flipScaleX);
 
                 var st = g.Save();
-                g.TranslateTransform(emblemCx, emblemCy);
+                g.TranslateTransform(artCx, artCy);
                 g.ScaleTransform(flipScaleX, 1f);
-                g.TranslateTransform(-emblemCx, -emblemCy);
-                DrawGlowingPillEyes(g, emblemCx, emblemCy, 2.6f * s);
+                g.TranslateTransform(-artCx, -artCy);
+                DrawGlowingPillEyes(g, artCx, artCy, 2.6f * s);
                 g.Restore(st);
             }
             else
             {
-                DrawRadialGlow(g, emblemCx, emblemCy, 68f * s, Color.FromArgb(255, 48, 209, 88), 40);
-                using (var artPath = RoundedRect(artRect, 18f * s))
+                using (var artPath = RoundedRect(artRect, NotchTileR * s))
                 {
                     var st = g.Save();
                     g.SetClip(artPath);
@@ -1929,7 +1929,7 @@ internal static class VectorNotchWindow
                     g.DrawImage(_musicArt, artRect);
                     g.Restore(st);
                 }
-                StrokeRounded(g, artRect, 18f * s, Color.FromArgb(42, 255, 255, 255), 1f * s);
+                StrokeRounded(g, artRect, NotchTileR * s, VcHairline, 1f * s);
             }
             _hitZones.Add(new HitZone(artRect, () =>
             {
@@ -1939,27 +1939,25 @@ internal static class VectorNotchWindow
         }
         else
         {
-            DrawGlowingPillEyes(g, emblemCx, emblemCy, 2.6f * s);
-            _hitZones.Add(new HitZone(new RectangleF(emblemCx - 36f * s, emblemCy - 36f * s, 72f * s, 72f * s), OnMascotBoop, 80));
+            var av = DrawAvatarTile(g, artRect.X, artRect.Y, s);
+            _hitZones.Add(new HitZone(av, OnMascotBoop, 80));
         }
 
         var title = HasTrack ? _trackTitle : "Nothing Playing";
         var subtitle = HasTrack
-            ? (string.IsNullOrWhiteSpace(_musicArtist) ? (_musicPlaying ? "Now Playing" : "Paused") : $"{_musicArtist}  ·  {(_musicPlaying ? "Now Playing" : "Paused")}")
+            ? (string.IsNullOrWhiteSpace(_musicArtist) ? (_musicPlaying ? "Now Playing" : "Paused") : $"{_musicArtist} · {(_musicPlaying ? "Now Playing" : "Paused")}")
             : "Play something in Spotify, YouTube or Media Player";
 
         var titleW = _musicPlaying ? Math.Max(40f * s, textW - 28f * s) : textW;
         var subW = (HasTrack && _musicLyrics.Count > 0) ? Math.Max(40f * s, textW - 70f * s) : textW;
 
-        var hf = UiFont(14.5f, FontStyle.Bold, s);
-        using (var hb = new SolidBrush(Color.FromArgb(250, 252, 255, 255)))
+        using (var hb = new SolidBrush(VcInk))
         {
-            g.DrawString(title, hf, hb, new RectangleF(textX, cardY + 4f * s, titleW, 24f * s), SfLeftCenter);
+            g.DrawString(title, UiText(13.5f, s, bold: true), hb, new RectangleF(textX, cardY + 4f * s, titleW, 22f * s), SfLeftCenter);
         }
-        var sf = UiFont(9.2f, FontStyle.Regular, s);
-        using (var sb = new SolidBrush(Color.FromArgb(172, 176, 186, 202)))
+        using (var sb = new SolidBrush(VcMuted))
         {
-            g.DrawString(subtitle, sf, sb, new RectangleF(textX, cardY + 26f * s, subW, 18f * s), SfLeftCenter);
+            g.DrawString(subtitle, UiText(9f, s), sb, new RectangleF(textX, cardY + 27f * s, subW, 16f * s), SfLeftCenter);
         }
 
         var posSec = HasTrack && _musicDurSec > 0
@@ -1968,11 +1966,10 @@ internal static class VectorNotchWindow
 
         if (HasTrack && _musicLyrics.Count > 0)
         {
-            var pinRect = new RectangleF(textX + textW - 62f * s, cardY + 26f * s, 36f * s, 18f * s);
-            var pinHov = _hoverIndex == 28;
-            FillRounded(g, pinRect, 9f * s, Color.FromArgb(_lyricsStripPinned ? 72 : (pinHov ? 42 : 20), 48, 209, 88));
-            using var pb = new SolidBrush(Color.FromArgb(245, _lyricsStripPinned ? 130 : 225, 255, 235));
-            g.DrawString(_lyricsStripPinned ? "Strip" : "Pin", UiFont(7.6f, FontStyle.Bold, s), pb, pinRect, SfCenterCenter);
+            var pinRect = new RectangleF(textX + textW - 48f * s, cardY + 26f * s, 48f * s, 18f * s);
+            FillRounded(g, pinRect, NotchControlR * s, _lyricsStripPinned ? Color.FromArgb(255, 48, 48, 54) : VcRaised);
+            StrokeRounded(g, pinRect, NotchControlR * s, _lyricsStripPinned ? VcAccent : VcHairline, 1f * s);
+            DrawCaps(g, _lyricsStripPinned ? "Strip" : "Pin", pinRect.X, pinRect.Y, pinRect.Width, pinRect.Height, s, 8f, _lyricsStripPinned ? VcInk : VcMuted, 0.8f, center: true);
             _hitZones.Add(new HitZone(pinRect, () =>
             {
                 _lyricsStripPinned = !_lyricsStripPinned;
@@ -1982,14 +1979,15 @@ internal static class VectorNotchWindow
 
         if (HasTrack && _musicDurSec > 1)
         {
-            var barX = textX + 148f * s;
+            // Scrub bar sits to the right of the transport cluster, never on top of it.
+            var barX = textX + 152f * s;
             var barW = Math.Max(40f * s, textW - 152f * s);
-            var barY = cardY + 66f * s;
+            var barY = cardY + 62f * s;
             var frac = (float)Math.Clamp(posSec / _musicDurSec, 0, 1);
-            FillRounded(g, new RectangleF(barX, barY, barW, 4.0f * s), 2f * s, Color.FromArgb(38, 255, 255, 255));
-            FillRounded(g, new RectangleF(barX, barY, Math.Max(4f * s, barW * frac), 4.0f * s), 2f * s, Color.FromArgb(235, 48, 209, 88));
-            var tf = UiFont(7.8f, FontStyle.Regular, s, mono: true);
-            using var tb = new SolidBrush(Color.FromArgb(150, 175, 184, 200));
+            FillRounded(g, new RectangleF(barX, barY, barW, 3.2f * s), 1.6f * s, VcHairline);
+            FillRounded(g, new RectangleF(barX, barY, Math.Max(3.2f * s, barW * frac), 3.2f * s), 1.6f * s, VcAccent);
+            var tf = UiText(8.5f, s);
+            using var tb = new SolidBrush(VcMuted);
             g.DrawString($"{(int)posSec / 60}:{(int)posSec % 60:D2}", tf, tb, new RectangleF(barX, barY + 7f * s, 44f * s, 14f * s), SfLeftCenter);
             g.DrawString($"{(int)_musicDurSec / 60}:{(int)_musicDurSec % 60:D2}", tf, tb, new RectangleF(barX + barW - 44f * s, barY + 7f * s, 44f * s, 14f * s), SfFarCenter);
             var seekBarRect = new RectangleF(barX, barY - 6f * s, barW, 16f * s);
@@ -2016,11 +2014,11 @@ internal static class VectorNotchWindow
                 var bh = (float)((4.0 + 10.0 * Math.Abs(Math.Sin(_phase * 1.9 + i * 0.9))) * s);
                 var bw = 2.4f * s;
                 var bx = eqRight - (3 - i) * 5f * s;
-                FillRounded(g, new RectangleF(bx, eqCy - bh / 2f, bw, bh), bw / 2f, Color.FromArgb(240, 48, 209, 88));
+                FillRounded(g, new RectangleF(bx, eqCy - bh / 2f, bw, bh), 1f * s, VcAccent);
             }
         }
 
-        var ctrlY = cardY + 52f * s;
+        var ctrlY = cardY + 50f * s;
         var prevRect = new RectangleF(textX, ctrlY, 36f * s, 36f * s);
         var playRect = new RectangleF(textX + 46f * s, ctrlY - 4f * s, 44f * s, 44f * s);
         var nextRect = new RectangleF(textX + 100f * s, ctrlY, 36f * s, 36f * s);
@@ -2073,154 +2071,146 @@ internal static class VectorNotchWindow
     {
         var hovered = _hoverIndex == idx || _pressedIndex == idx;
         var pressed = _pressedIndex == idx;
+        var r = NotchControlR * s;
         if (primary)
         {
-            FillRounded(g, bounds, bounds.Height / 2f,
-                pressed ? Color.FromArgb(214, 255, 255, 255) : (hovered ? Color.FromArgb(255, 255, 255, 255) : Color.FromArgb(242, 250, 250, 252)));
+            var fill = pressed ? VcAccentPressed
+                : (hovered ? VcAccentHover : VcAccent);
+            FillRounded(g, bounds, r, fill);
         }
         else
         {
-            FillRounded(g, bounds, bounds.Height / 2f, Color.FromArgb(pressed ? 42 : (hovered ? 30 : 16), 255, 255, 255));
-            StrokeRounded(g, bounds, bounds.Height / 2f, Color.FromArgb(hovered ? 64 : 32, 255, 255, 255), 1f * s);
+            FillRounded(g, bounds, r, hovered ? Color.FromArgb(255, 32, 32, 36) : VcRaised);
+            StrokeRounded(g, bounds, r, hovered ? VcAccent : VcHairline, 1f * s);
         }
     }
 
-    private static void DrawRecentPage(Graphics g, float s, float cardY, float emblemCx, float emblemCy, float textX, float textW)
+    private static void DrawRecentPage(Graphics g, RectangleF rect, float s, float cardY)
     {
-        DrawGlowingPillEyes(g, emblemCx, emblemCy, 1.35f * s);
-        _hitZones.Add(new HitZone(new RectangleF(emblemCx - 24f * s, emblemCy - 24f * s, 48f * s, 48f * s), OnMascotBoop, 80));
+        var panelLeft = rect.X + NotchInset * s;
+        var panelRight = rect.Right - NotchInset * s;
+        var av = DrawAvatarTile(g, panelLeft, cardY + 6f * s, s);
+        _hitZones.Add(new HitZone(new RectangleF(av.X - 4f * s, av.Y - 4f * s, av.Width + 8f * s, av.Height + 8f * s), OnMascotBoop, 80));
 
-        var hf = UiFont(13.5f, FontStyle.Bold, s);
-        using (var hb = new SolidBrush(Color.FromArgb(250, 252, 255, 255)))
-        {
-            g.DrawString("Recent Commands", hf, hb, new RectangleF(textX, cardY + 1f * s, textW, 24f * s), SfLeftCenter);
-        }
-        var sf = UiFont(9.1f, FontStyle.Regular, s);
-        using (var sb = new SolidBrush(Color.FromArgb(168, 176, 186, 202)))
-        {
-            g.DrawString("Quickly reuse what you just said", sf, sb, new RectangleF(textX, cardY + 24f * s, textW, 16f * s), SfLeftCenter);
-        }
+        var textX = av.Right + 14f * s;
+        var textW = panelRight - textX;
+        DrawSectionHeader(g, "Recent Commands", "Quickly reuse what you just said", textX, cardY + 3f * s, textW, s);
+        DrawHairline(g, panelLeft, panelRight, cardY + 48f * s, s);
 
         if (_history.Count == 0)
         {
-            var ef = UiFont(9.6f, FontStyle.Regular, s);
-            using var eb = new SolidBrush(Color.FromArgb(176, 185, 194, 210));
-            g.DrawString("No voice commands yet — press Ctrl+Space to start.", ef, eb,
-                new RectangleF(textX, cardY + 50f * s, textW, 22f * s), SfLeftCenter);
+            using var eb = new SolidBrush(VcMuted);
+            g.DrawString("No voice commands yet — press Ctrl+Space to start.", UiText(9.5f, s), eb,
+                new RectangleF(textX, cardY + 58f * s, textW, 22f * s), SfLeftCenter);
             return;
         }
 
-        var rowH = 24f * s;
-        var rowGap = 2f * s;
-        var accent = CurrentAccent();
+        var rowH = 23f * s;
+        var rowGap = 3f * s;
         for (var h = 0; h < Math.Min(3, _history.Count); h++)
         {
-            var row = new RectangleF(textX, cardY + 40f * s + h * (rowH + rowGap), textW, rowH);
-            FillRounded(g, row, rowH / 2f, Color.FromArgb(12, 255, 255, 255));
-            using (var dot = new SolidBrush(Color.FromArgb(220, accent.R, accent.G, accent.B)))
-            {
-                var dr = 2.2f * s;
-                g.FillEllipse(dot, row.X + 10f * s, row.Y + row.Height / 2f - dr, dr * 2, dr * 2);
-            }
-            var rf = UiFont(9.3f, FontStyle.Regular, s);
-            using var rb = new SolidBrush(Color.FromArgb(214, 232, 236, 244));
-            g.DrawString(_history[h], rf, rb, new RectangleF(row.X + 21f * s, row.Y, row.Width - 30f * s, row.Height), SfLeftCenter);
+            var row = new RectangleF(textX, cardY + 55f * s + h * (rowH + rowGap), textW, rowH);
+            DrawFlatRow(g, row, VcAccent, s);
+            using var rb = new SolidBrush(VcInk);
+            g.DrawString(_history[h], UiText(9.5f, s), rb,
+                new RectangleF(row.X + 24f * s, row.Y, row.Width - 34f * s, row.Height), SfLeftCenter);
         }
     }
 
-    private static void DrawTasksPage(Graphics g, float s, float cardY, float emblemCx, float emblemCy, float textX, float textW)
+    private static void DrawTasksPage(Graphics g, RectangleF rect, float s, float cardY)
     {
-        DrawGlowingPillEyes(g, emblemCx, emblemCy, 1.35f * s);
-        _hitZones.Add(new HitZone(new RectangleF(emblemCx - 24f * s, emblemCy - 24f * s, 48f * s, 48f * s), OnMascotBoop, 80));
+        var panelLeft = rect.X + NotchInset * s;
+        var panelRight = rect.Right - NotchInset * s;
+        var av = DrawAvatarTile(g, panelLeft, cardY + 6f * s, s);
+        _hitZones.Add(new HitZone(new RectangleF(av.X - 4f * s, av.Y - 4f * s, av.Width + 8f * s, av.Height + 8f * s), OnMascotBoop, 80));
 
+        var textX = av.Right + 14f * s;
+        var textW = panelRight - textX;
         var data = NotchTaskStore.Load();
         var pending = data.Tasks.FindAll(t => !t.Done);
-
-        var hf = UiFont(13.5f, FontStyle.Bold, s);
-        using (var hb = new SolidBrush(Color.FromArgb(250, 252, 255, 255)))
-        {
-            g.DrawString("Tasks & Reminders", hf, hb, new RectangleF(textX, cardY + 1f * s, textW, 24f * s), SfLeftCenter);
-        }
-        var sf = UiFont(9.1f, FontStyle.Regular, s);
-        using (var sb = new SolidBrush(Color.FromArgb(168, 176, 186, 202)))
-        {
-            var streak = data.StreakCount > 0 ? $"  ·  {data.StreakCount}d streak" : "";
-            var summary = pending.Count > 0 ? $"{pending.Count} active task{(pending.Count == 1 ? "" : "s")}{streak}" : $"All caught up{streak}";
-            g.DrawString(summary, sf, sb, new RectangleF(textX, cardY + 24f * s, textW, 16f * s), SfLeftCenter);
-        }
+        var streak = data.StreakCount > 0 ? $" · {data.StreakCount}d streak" : "";
+        var summary = pending.Count > 0 ? $"{pending.Count} active task{(pending.Count == 1 ? "" : "s")}{streak}" : $"All caught up{streak}";
+        DrawSectionHeader(g, "Tasks & Reminders", summary, textX, cardY + 3f * s, textW, s);
+        DrawHairline(g, panelLeft, panelRight, cardY + 48f * s, s);
 
         if (pending.Count == 0)
         {
-            var ef = UiFont(9.6f, FontStyle.Regular, s);
-            using var eb = new SolidBrush(Color.FromArgb(176, 185, 194, 210));
-            g.DrawString("Say \"remind me to...\" or open Workspace to add tasks.", ef, eb,
-                new RectangleF(textX, cardY + 50f * s, textW, 22f * s), SfLeftCenter);
+            using var eb = new SolidBrush(VcMuted);
+            g.DrawString("Say \"remind me to...\" or open Workspace to add tasks.", UiText(9.5f, s), eb,
+                new RectangleF(textX, cardY + 58f * s, textW, 22f * s), SfLeftCenter);
             return;
         }
 
-        var rowH = 24f * s;
-        var rowGap = 2f * s;
-        var accent = CurrentAccent();
+        var rowH = 23f * s;
+        var rowGap = 3f * s;
         for (var i = 0; i < Math.Min(3, pending.Count); i++)
         {
-            var row = new RectangleF(textX, cardY + 40f * s + i * (rowH + rowGap), textW, rowH);
-            FillRounded(g, row, rowH / 2f, Color.FromArgb(12, 255, 255, 255));
-            using (var dot = new SolidBrush(Color.FromArgb(220, accent.R, accent.G, accent.B)))
+            var row = new RectangleF(textX, cardY + 55f * s + i * (rowH + rowGap), textW, rowH);
+            DrawFlatRow(g, row, VcAccent, s);
+            using var rb = new SolidBrush(VcInk);
+            g.DrawString(pending[i].Title, UiText(9.5f, s, bold: i == 0), rb,
+                new RectangleF(row.X + 24f * s, row.Y, row.Width - 34f * s, row.Height), SfLeftCenter);
+            if (i == 0)
             {
-                var dr = 2.2f * s;
-                g.FillEllipse(dot, row.X + 10f * s, row.Y + row.Height / 2f - dr, dr * 2, dr * 2);
+                // Active row marker: coral square + short coral underline.
+                FillRounded(g, new RectangleF(row.X + 10f * s, row.Y + (row.Height - 10f * s) / 2f, 10f * s, 10f * s), 1f * s, VcAccent);
+                FillRounded(g, new RectangleF(row.X, row.Bottom + 1f * s, 48f * s, 2f * s), 1f * s, VcAccent);
             }
-            var rf = UiFont(9.3f, FontStyle.Regular, s);
-            using var rb = new SolidBrush(Color.FromArgb(214, 232, 236, 244));
-            g.DrawString(pending[i].Title, rf, rb, new RectangleF(row.X + 21f * s, row.Y, row.Width - 30f * s, row.Height), SfLeftCenter);
         }
     }
 
-    private static void DrawShelfAndControlsPage(Graphics g, float s, float cardY, float emblemCx, float emblemCy, float textX, float textW)
+    private static void DrawShelfAndControlsPage(Graphics g, RectangleF rect, float s, float cardY)
     {
-        DrawGlowingPillEyes(g, emblemCx, emblemCy, 1.35f * s);
-        _hitZones.Add(new HitZone(new RectangleF(emblemCx - 24f * s, emblemCy - 24f * s, 48f * s, 48f * s), OnMascotBoop, 80));
+        var panelLeft = rect.X + NotchInset * s;
+        var panelRight = rect.Right - NotchInset * s;
+        var av = DrawAvatarTile(g, panelLeft, cardY + 6f * s, s);
+        _hitZones.Add(new HitZone(new RectangleF(av.X - 4f * s, av.Y - 4f * s, av.Width + 8f * s, av.Height + 8f * s), OnMascotBoop, 80));
 
+        var textX = av.Right + 14f * s;
+        var textW = panelRight - textX;
         var items = ShelfStore.Load();
-        var hf = UiFont(13.5f, FontStyle.Bold, s);
-        using (var hb = new SolidBrush(Color.FromArgb(250, 252, 255, 255)))
-        {
-            g.DrawString("Shelf & Quick Controls", hf, hb, new RectangleF(textX, cardY + 1f * s, textW - 60f * s, 24f * s), SfLeftCenter);
-        }
-
+        DrawSectionHeader(g, "Shelf & Quick Controls",
+            items.Count == 0 ? "Drag & drop files onto the notch to pin them here." : "",
+            textX, cardY + 3f * s, textW - 62f * s, s);
         if (items.Count > 0)
         {
-            var clrRect = new RectangleF(textX + textW - 54f * s, cardY + 2f * s, 54f * s, 22f * s);
-            var clrHover = _hoverIndex == 69;
-            FillRounded(g, clrRect, 11f * s, Color.FromArgb(clrHover ? 36 : 16, 255, 255, 255));
-            var cf = UiFont(8.2f, FontStyle.Bold, s);
-            using var cb = new SolidBrush(Color.FromArgb(220, 235, 240, 248));
-            g.DrawString("Clear", cf, cb, clrRect, SfCenterCenter);
+            var clrRect = new RectangleF(panelRight - 56f * s, cardY + 3f * s, 56f * s, 22f * s);
+            DrawGhostButton(g, clrRect, "Clear", 69, s);
             _hitZones.Add(new HitZone(clrRect, () => { ShelfStore.Clear(); _forceRender = true; }, 69));
         }
+        DrawHairline(g, panelLeft, panelRight, cardY + 48f * s, s);
 
-        if (items.Count == 0)
-        {
-            var ef = UiFont(9.1f, FontStyle.Regular, s);
-            using var eb = new SolidBrush(Color.FromArgb(165, 175, 188, 204));
-            g.DrawString("Drag & drop files onto the notch to pin them here.", ef, eb,
-                new RectangleF(textX, cardY + 28f * s, textW, 24f * s), SfLeftCenter);
-        }
-        else
+        if (items.Count > 0)
         {
             var chipW = (textW - 8f * s) / 2f;
             for (var i = 0; i < Math.Min(2, items.Count); i++)
             {
                 var item = items[i];
-                var chipRect = new RectangleF(textX + i * (chipW + 8f * s), cardY + 29f * s, chipW, 28f * s);
+                var chipRect = new RectangleF(textX + i * (chipW + 8f * s), cardY + 55f * s, chipW, 28f * s);
                 var idx = 60 + i;
                 var hov = _hoverIndex == idx || _pressedIndex == idx;
-                FillRounded(g, chipRect, 14f * s, Color.FromArgb(hov ? 32 : 14, 255, 255, 255));
-                StrokeRounded(g, chipRect, 14f * s, Color.FromArgb(hov ? 64 : 28, 255, 255, 255), 1f * s);
-                var tf = UiFont(8.9f, FontStyle.Bold, s);
-                using var tb = new SolidBrush(Color.FromArgb(235, 244, 248, 255));
-                var prefix = item.Kind == "folder" ? "📁 " : "📄 ";
-                g.DrawString(prefix + item.Name, tf, tb, new RectangleF(chipRect.X + 10f * s, chipRect.Y, chipRect.Width - 18f * s, chipRect.Height), SfLeftCenter);
+                FillRounded(g, chipRect, NotchControlR * s, hov ? Color.FromArgb(255, 32, 32, 36) : VcRaised);
+                StrokeRounded(g, chipRect, NotchControlR * s, hov ? VcAccent : VcHairline, 1f * s);
+                // Monochrome document/folder glyph — no colour emoji in the island.
+                using (var pen = new Pen(VcMuted, 1f * s))
+                {
+                    var gx = chipRect.X + 10f * s;
+                    var gy = chipRect.Y + (chipRect.Height - 10f * s) / 2f;
+                    if (item.Kind == "folder")
+                    {
+                        g.DrawRectangle(pen, gx, gy + 1.5f * s, 10f * s, 7f * s);
+                        g.DrawLine(pen, gx, gy + 1.5f * s, gx + 4f * s, gy + 1.5f * s);
+                    }
+                    else
+                    {
+                        g.DrawRectangle(pen, gx + 1f * s, gy, 8f * s, 10f * s);
+                        g.DrawLine(pen, gx + 3f * s, gy + 3.5f * s, gx + 7f * s, gy + 3.5f * s);
+                        g.DrawLine(pen, gx + 3f * s, gy + 6f * s, gx + 7f * s, gy + 6f * s);
+                    }
+                }
+                using var tb = new SolidBrush(VcInk);
+                g.DrawString(item.Name, UiText(9.5f, s), tb,
+                    new RectangleF(chipRect.X + 27f * s, chipRect.Y, chipRect.Width - 35f * s, chipRect.Height), SfLeftCenter);
                 var captured = item;
                 _hitZones.Add(new HitZone(chipRect, () => { ShelfStore.OpenItem(captured); }, idx));
             }
@@ -2230,18 +2220,13 @@ internal static class VectorNotchWindow
         string[] labels = { "Mute", "Vol −", "Vol +", "Snip", "Lock" };
         var btnGap = 6f * s;
         var btnW = (textW - btnGap * (labels.Length - 1)) / labels.Length;
-        var btnY = cardY + 64f * s;
+        var btnY = cardY + (items.Count > 0 ? 90f : 58f) * s;
         var btnH = 30f * s;
         for (var c = 0; c < labels.Length; c++)
         {
             var bRect = new RectangleF(textX + c * (btnW + btnGap), btnY, btnW, btnH);
             var idx = 70 + c;
-            var hov = _hoverIndex == idx || _pressedIndex == idx;
-            FillRounded(g, bRect, 15f * s, Color.FromArgb(hov ? 34 : 16, 255, 255, 255));
-            StrokeRounded(g, bRect, 15f * s, Color.FromArgb(hov ? 68 : 30, 255, 255, 255), 1f * s);
-            var bf = UiFont(8.4f, FontStyle.Bold, s);
-            using var bt = new SolidBrush(Color.FromArgb(245, 248, 252, 255));
-            g.DrawString(labels[c], bf, bt, bRect, SfCenterCenter);
+            DrawGhostButton(g, bRect, labels[c], idx, s);
             var cap = c;
             _hitZones.Add(new HitZone(bRect, () =>
             {
@@ -2273,79 +2258,85 @@ internal static class VectorNotchWindow
         catch { }
     }
 
-    private static void DrawAgentJobsPage(Graphics g, float s, float cardY, float emblemCx, float emblemCy, float textX, float textW)
+    private static void DrawAgentJobsPage(Graphics g, RectangleF rect, float s, float cardY)
     {
-        DrawGlowingPillEyes(g, emblemCx, emblemCy, 1.35f * s);
-        _hitZones.Add(new HitZone(new RectangleF(emblemCx - 24f * s, emblemCy - 24f * s, 48f * s, 48f * s), OnMascotBoop, 80));
+        var panelLeft = rect.X + NotchInset * s;
+        var panelRight = rect.Right - NotchInset * s;
+        var av = DrawAvatarTile(g, panelLeft, cardY + 6f * s, s);
+        _hitZones.Add(new HitZone(new RectangleF(av.X - 4f * s, av.Y - 4f * s, av.Width + 8f * s, av.Height + 8f * s), OnMascotBoop, 80));
 
+        var textX = av.Right + 14f * s;
+        var textW = panelRight - textX;
         var items = CliNoticeStore.Load();
-        var hf = UiFont(13.5f, FontStyle.Bold, s);
-        using (var hb = new SolidBrush(Color.FromArgb(250, 252, 255, 255)))
-        {
-            g.DrawString("CLI & Agent Jobs", hf, hb, new RectangleF(textX, cardY + 1f * s, textW - 60f * s, 24f * s), SfLeftCenter);
-        }
-
+        var goal = GoalStoreView.Active();
+        DrawSectionHeader(g, "CLI & Agent Jobs",
+            goal != null ? "Active harness goal" : "Claude Code, Gemini CLI & background agents",
+            textX, cardY + 3f * s, textW - 62f * s, s);
         if (items.Count > 0)
         {
-            var clrRect = new RectangleF(textX + textW - 54f * s, cardY + 2f * s, 54f * s, 22f * s);
-            var clrHover = _hoverIndex == 99 || _pressedIndex == 99;
-            FillRounded(g, clrRect, 11f * s, Color.FromArgb(clrHover ? 36 : 16, 255, 255, 255));
-            var cf = UiFont(8.2f, FontStyle.Bold, s);
-            using var cb = new SolidBrush(Color.FromArgb(220, 235, 240, 248));
-            g.DrawString("Clear", cf, cb, clrRect, SfCenterCenter);
+            var clrRect = new RectangleF(panelRight - 56f * s, cardY + 3f * s, 56f * s, 22f * s);
+            DrawGhostButton(g, clrRect, "Clear", 99, s);
             _hitZones.Add(new HitZone(clrRect, () => { CliNoticeStore.Clear(); _forceRender = true; }, 99));
+        }
+        DrawHairline(g, panelLeft, panelRight, cardY + 48f * s, s);
+
+        var rowH = 32f * s;
+        var rowGap = 5f * s;
+        var rowTop = cardY + 55f * s;
+        if (goal != null)
+        {
+            var goalRow = new RectangleF(textX, rowTop, textW, rowH);
+            DrawFlatRow(g, goalRow, VcAccent, s);
+            var titleX = goalRow.X + 24f * s;
+            var titleW = goalRow.Width - 32f * s;
+            using (var pb = new SolidBrush(VcInk))
+            {
+                g.DrawString(goal.Objective, UiText(9.8f, s, bold: true), pb,
+                    new RectangleF(titleX, goalRow.Y + 3f * s, titleW, 15f * s), SfLeftCenter);
+            }
+            var checkpoint = string.IsNullOrWhiteSpace(goal.LastCheckpoint)
+                ? $"GOAL · {goal.StepsTaken}/{goal.MaxSteps} steps"
+                : $"GOAL · {goal.StepsTaken}/{goal.MaxSteps} · {goal.LastCheckpoint}";
+            using (var db = new SolidBrush(VcMuted))
+            {
+                g.DrawString(checkpoint, UiText(8.5f, s), db,
+                    new RectangleF(titleX, goalRow.Y + 17f * s, titleW, 13f * s), SfLeftCenter);
+            }
+            rowTop += rowH + rowGap;
         }
 
         if (items.Count == 0)
         {
-            var sf = UiFont(9.1f, FontStyle.Regular, s);
-            using (var sb = new SolidBrush(Color.FromArgb(168, 176, 186, 202)))
+            if (goal == null)
             {
-                g.DrawString("Claude Code, Gemini CLI & background agents", sf, sb, new RectangleF(textX, cardY + 24f * s, textW, 16f * s), SfLeftCenter);
+                using var eb = new SolidBrush(VcMuted);
+                g.DrawString("No active or recent agent notices.", UiText(9.5f, s), eb,
+                    new RectangleF(textX, rowTop, textW, 22f * s), SfLeftCenter);
             }
-            var ef = UiFont(9.6f, FontStyle.Regular, s);
-            using var eb = new SolidBrush(Color.FromArgb(176, 185, 194, 210));
-            g.DrawString("No active or recent agent notices.", ef, eb,
-                new RectangleF(textX, cardY + 50f * s, textW, 22f * s), SfLeftCenter);
             return;
         }
 
         var nowUtc = DateTimeOffset.UtcNow;
-        var rowH = 31f * s;
-        var rowGap = 4f * s;
-        for (var i = 0; i < Math.Min(2, items.Count); i++)
+        var maxRows = goal != null ? 1 : 2;
+        for (var i = 0; i < Math.Min(maxRows, items.Count); i++)
         {
             var item = items[i];
-            var row = new RectangleF(textX, cardY + 29f * s + i * (rowH + rowGap), textW, rowH);
-            FillRounded(g, row, 10f * s, Color.FromArgb(14, 255, 255, 255));
-            StrokeRounded(g, row, 10f * s, Color.FromArgb(26, 255, 255, 255), 1f * s);
-
+            var row = new RectangleF(textX, rowTop + i * (rowH + rowGap), textW, rowH);
             var dotColor = item.Status switch
             {
-                "approval" => Color.FromArgb(245, 255, 184, 48),
-                "done" => Color.FromArgb(245, 48, 209, 88),
-                "error" => Color.FromArgb(245, 255, 69, 58),
-                _ => Color.FromArgb(245, 56, 189, 248),
+                "approval" => VcWarn,
+                "done" => VcSuccess,
+                "error" => VcError,
+                _ => VcInk,
             };
-            using (var dot = new SolidBrush(dotColor))
-            {
-                var dr = 3.0f * s;
-                g.FillEllipse(dot, row.X + 9f * s, row.Y + row.Height / 2f - dr, dr * 2, dr * 2);
-            }
+            DrawFlatRow(g, row, dotColor, s);
 
             var hasFile = !string.IsNullOrWhiteSpace(item.FilePath) && (File.Exists(item.FilePath) || Directory.Exists(item.FilePath));
-            var btnW = (hasFile ? 44f : 54f) * s;
-            var btnH = 20f * s;
-            var btnRect = new RectangleF(row.Right - btnW - 6f * s, row.Y + (row.Height - btnH) / 2f, btnW, btnH);
+            var btnW = (hasFile ? 48f : 60f) * s;
+            var btnH = 22f * s;
+            var btnRect = new RectangleF(row.Right - btnW - 8f * s, row.Y + (row.Height - btnH) / 2f, btnW, btnH);
             var idx = 90 + i;
-            var hov = _hoverIndex == idx || _pressedIndex == idx;
-            FillRounded(g, btnRect, 10f * s, Color.FromArgb(hov ? 38 : 18, 255, 255, 255));
-            StrokeRounded(g, btnRect, 10f * s, Color.FromArgb(hov ? 72 : 30, 255, 255, 255), 1f * s);
-            var bf = UiFont(7.8f, FontStyle.Bold, s);
-            using (var bb = new SolidBrush(Color.FromArgb(236, 244, 248, 255)))
-            {
-                g.DrawString(hasFile ? "Open" : "Dismiss", bf, bb, btnRect, SfCenterCenter);
-            }
+            DrawGhostButton(g, btnRect, hasFile ? "Open" : "Dismiss", idx, s);
             var captured = item;
             _hitZones.Add(new HitZone(btnRect, () =>
             {
@@ -2354,39 +2345,36 @@ internal static class VectorNotchWindow
             }, idx));
 
             var relTime = FormatRelativeTime(DateTimeOffset.FromUnixTimeMilliseconds(item.UpdatedUtcMs), nowUtc);
-            var timeW = 46f * s;
+            var timeW = 44f * s;
             var timeRect = new RectangleF(btnRect.X - timeW - 4f * s, row.Y, timeW, row.Height);
-            var tf = UiFont(7.6f, FontStyle.Regular, s);
-            using (var tb = new SolidBrush(Color.FromArgb(150, 170, 178, 194)))
+            using (var tb = new SolidBrush(VcMuted))
             {
-                g.DrawString(relTime, tf, tb, timeRect, SfFarCenter);
+                g.DrawString(relTime, UiText(8.5f, s), tb, timeRect, SfFarCenter);
             }
 
-            var titleX = row.X + 20f * s;
+            var titleX = row.X + 24f * s;
             var titleW = Math.Max(20f, timeRect.X - titleX - 4f * s);
             var primary = string.IsNullOrWhiteSpace(item.Title) ? item.Source : item.Title;
             var secondary = string.IsNullOrWhiteSpace(item.Detail) ? $"{item.Source} · {item.Status}" : $"{item.Source} · {item.Detail}";
-            var pf = UiFont(8.7f, FontStyle.Bold, s);
-            using (var pb = new SolidBrush(Color.FromArgb(240, 244, 248, 255)))
+            using (var pb = new SolidBrush(VcInk))
             {
-                g.DrawString(primary, pf, pb, new RectangleF(titleX, row.Y + 2f * s, titleW, 15f * s), SfLeftCenter);
+                g.DrawString(primary, UiText(9.8f, s, bold: true), pb, new RectangleF(titleX, row.Y + 3f * s, titleW, 15f * s), SfLeftCenter);
             }
-            var df = UiFont(7.5f, FontStyle.Regular, s);
-            using (var db = new SolidBrush(Color.FromArgb(162, 174, 188, 206)))
+            using (var db = new SolidBrush(VcMuted))
             {
-                g.DrawString(secondary, df, db, new RectangleF(titleX, row.Y + 16f * s, titleW, 13f * s), SfLeftCenter);
+                g.DrawString(secondary, UiText(8.5f, s), db, new RectangleF(titleX, row.Y + 17f * s, titleW, 13f * s), SfLeftCenter);
             }
         }
     }
 
     private static void DrawPageDots(Graphics g, RectangleF rect, float s)
     {
-        var dotY = rect.Bottom - 15f * s;
+        var dotY = rect.Bottom - 14f * s;
         var midX = rect.X + rect.Width / 2f;
-        var spacing = 16f * s;
+        var spacing = 14f * s;
         var activeX = midX + ((float)_pageFrac - 2.5f) * spacing;
-        var activeW = 18f * s;
-        var activeH = 5.2f * s;
+        var activeW = 12f * s;
+        var activeH = 4f * s;
 
         for (var p = 0; p < 6; p++)
         {
@@ -2394,9 +2382,9 @@ internal static class VectorNotchWindow
             var idx = 40 + p;
             var hovered = _hoverIndex == idx || _pressedIndex == idx;
             var dist = Math.Abs((float)_pageFrac - p);
-            var dotAlpha = (int)Math.Clamp(70 + dist * 100 + (hovered ? 70 : 0), 55, 190);
-            var dr = (hovered ? 2.9f : 2.4f) * s;
-            using (var db = new SolidBrush(Color.FromArgb(dotAlpha, 255, 255, 255)))
+            var dotAlpha = (int)Math.Clamp(55 + dist * 45 + (hovered ? 90 : 0), 45, 190);
+            var dr = (hovered ? 2.2f : 1.6f) * s;
+            using (var db = new SolidBrush(Color.FromArgb(dotAlpha, VcMuted.R, VcMuted.G, VcMuted.B)))
             {
                 g.FillEllipse(db, cx - dr, dotY - dr, dr * 2, dr * 2);
             }
@@ -2404,7 +2392,7 @@ internal static class VectorNotchWindow
             var page = p;
             _hitZones.Add(new HitZone(hit, () => SetPage(page), idx));
         }
-        FillRounded(g, new RectangleF(activeX - activeW / 2f, dotY - activeH / 2f, activeW, activeH), activeH / 2f, Color.FromArgb(242, 252, 253, 255));
+        FillRounded(g, new RectangleF(activeX - activeW / 2f, dotY - activeH / 2f, activeW, activeH), 1f * s, VcAccent);
     }
 
     private static void DrawCompactOrVoiceContent(Graphics g, RectangleF rect, float s)
@@ -2429,26 +2417,26 @@ internal static class VectorNotchWindow
 
             var textX = rect.X + 56f * s;
             var availW = Math.Max(24f, rect.Right - textX - 76f * s);
-            var voiceFont = UiFont(10.5f, FontStyle.Bold, s);
+            var voiceFont = UiText(11f, s);
             var displayLabel = _hudState == HudState.Listening ? TrimLeftToFit(g, _label, voiceFont, availW) : _label;
-            using (var tb = new SolidBrush(Color.FromArgb(248, 250, 252, 255)))
+            using (var tb = new SolidBrush(VcInk))
             {
                 g.DrawString(displayLabel, voiceFont, tb, new RectangleF(textX, rect.Y, availW, headerH), SfLeftCenter);
             }
 
             DrawVoiceStatusBadge(g, rect, headerH, s, accent);
 
-            if (!string.IsNullOrEmpty(_body) && rect.Height > 54f * s)
+            if (!string.IsNullOrEmpty(_body) && rect.Height > 64f * s)
             {
                 var bodyTop = rect.Y + headerH + 2f * s;
-                using (var divPen = new Pen(Color.FromArgb(24, 255, 255, 255), 1f * s))
+                DrawHairline(g, rect.X + NotchInset * s, rect.Right - NotchInset * s, rect.Y + headerH, s);
+                var bodyRect = new RectangleF(rect.X + NotchInset * s, bodyTop, rect.Width - 40f * s, rect.Bottom - bodyTop - 12f * s);
+                if (bodyRect.Width > 8f && bodyRect.Height > 8f)
                 {
-                    g.DrawLine(divPen, rect.X + 20f * s, rect.Y + headerH, rect.Right - 20f * s, rect.Y + headerH);
+                    var bodyFont = UiFont(10f, FontStyle.Regular, s);
+                    using var bodyBrush = new SolidBrush(Ink(224));
+                    g.DrawString(_body, bodyFont, bodyBrush, bodyRect, SfLeftTopWrap);
                 }
-                var bodyRect = new RectangleF(rect.X + 20f * s, bodyTop, rect.Width - 40f * s, rect.Bottom - bodyTop - 12f * s);
-                var bodyFont = UiFont(10f, FontStyle.Regular, s);
-                using var bodyBrush = new SolidBrush(Color.FromArgb(232, 232, 238, 246));
-                g.DrawString(_body, bodyFont, bodyBrush, bodyRect, SfLeftTopWrap);
             }
             return;
         }
@@ -2457,7 +2445,7 @@ internal static class VectorNotchWindow
         {
             DrawGlowingPillEyes(g, avatarCx, avatarCy, 1.0f * s);
             var popX = rect.X + 52f * s;
-            var pf = UiFont(9.6f, FontStyle.Bold, s);
+            var pf = UiText(9.8f, s, bold: true);
             if (_popupLevel01.HasValue)
             {
                 var barW = 72f * s;
@@ -2465,14 +2453,14 @@ internal static class VectorNotchWindow
                 var barX = rect.Right - 16f * s - barW;
                 var barY = rect.Y + (rect.Height - barH) / 2f;
                 var popW = Math.Max(24f, barX - popX - 8f * s);
-                using (var pb = new SolidBrush(Color.FromArgb(246, 250, 250, 252)))
+                using (var pb = new SolidBrush(VcInk))
                 {
                     g.DrawString(_popupTitle, pf, pb, new RectangleF(popX, rect.Y, popW, rect.Height), SfLeftCenter);
                 }
-                FillRounded(g, new RectangleF(barX, barY, barW, barH), barH / 2f, Color.FromArgb(34, 255, 255, 255));
+                FillRounded(g, new RectangleF(barX, barY, barW, barH), 1f * s, VcHairline);
                 var muted = string.Equals(_popupKind, "mute", StringComparison.OrdinalIgnoreCase) || _popupLevel01.Value <= 0.005;
                 var fillW = Math.Max(barH, barW * (float)_popupLevel01.Value);
-                var fillColor = muted ? Color.FromArgb(235, 255, 69, 58) : Color.FromArgb(240, 48, 209, 88);
+                var fillColor = muted ? Color.FromArgb(235, VcError.R, VcError.G, VcError.B) : VcAccent;
                 if (!muted || _popupLevel01.Value > 0.005)
                 {
                     FillRounded(g, new RectangleF(barX, barY, fillW, barH), barH / 2f, fillColor);
@@ -2485,21 +2473,21 @@ internal static class VectorNotchWindow
                 var badgeX = rect.Right - 14f * s - badgeW;
                 var badgeY = rect.Y + (rect.Height - badgeH) / 2f;
                 var popW = Math.Max(24f, badgeX - popX - 8f * s);
-                using (var pb = new SolidBrush(Color.FromArgb(246, 250, 250, 252)))
+                using (var pb = new SolidBrush(VcInk))
                 {
                     g.DrawString(_popupTitle, pf, pb, new RectangleF(popX, rect.Y, popW, rect.Height), SfLeftCenter);
                 }
                 var isOn = _popupTitle.Contains("on", StringComparison.OrdinalIgnoreCase);
                 var badgeRect = new RectangleF(badgeX, badgeY, badgeW, badgeH);
-                FillRounded(g, badgeRect, badgeH / 2f, isOn ? Color.FromArgb(225, 255, 159, 10) : Color.FromArgb(36, 255, 255, 255));
-                var bf = UiFont(7.8f, FontStyle.Bold, s);
-                using var bb = new SolidBrush(isOn ? Color.FromArgb(255, 16, 16, 18) : Color.FromArgb(210, 220, 226, 236));
-                g.DrawString(isOn ? "CAPS" : "OFF", bf, bb, badgeRect, SfCenterCenter);
+                FillRounded(g, badgeRect, NotchControlR * s, isOn ? VcAccent : VcRaised);
+                StrokeRounded(g, badgeRect, NotchControlR * s, isOn ? VcAccent : VcHairline, 1f * s);
+                DrawCaps(g, isOn ? "CAPS" : "OFF", badgeRect.X, badgeRect.Y, badgeRect.Width, badgeRect.Height, s, 7.8f,
+                    isOn ? VcSurface : VcMuted, 0.8f, center: true);
             }
             else
             {
                 var popW = Math.Max(24f, rect.Right - popX - 16f * s);
-                using var pb = new SolidBrush(Color.FromArgb(246, 250, 250, 252));
+                using var pb = new SolidBrush(VcInk);
                 g.DrawString(_popupTitle, pf, pb, new RectangleF(popX, rect.Y, popW, rect.Height), SfLeftCenter);
             }
             return;
@@ -2515,12 +2503,28 @@ internal static class VectorNotchWindow
         DrawGlowingPillEyes(g, avatarCx, avatarCy, 1.0f * s);
         var isTimer = _timerEndTick > now;
         var labelX = rect.X + 54f * s;
-        var labelW = Math.Max(24f, rect.Right - labelX - 14f * s);
-        var font = isTimer ? UiFont(12f, FontStyle.Bold, s, mono: true) : UiFont(10f, FontStyle.Bold, s);
-        using (var brush = new SolidBrush(Color.FromArgb(246, 250, 250, 252)))
+        var badgeReserve = _blackout ? 54f * s : 0f;
+        var labelW = Math.Max(24f, rect.Right - labelX - 14f * s - badgeReserve);
+        var font = isTimer ? UiText(12f, s, bold: true) : UiText(10.5f, s);
+        using (var brush = new SolidBrush(VcInk))
         {
             var labelRect = new RectangleF(labelX, rect.Y, labelW, rect.Height - (isTimer ? 4f * s : 0f));
             g.DrawString(_label, font, brush, labelRect, SfLeftCenter);
+        }
+        if (_blackout)
+        {
+            var badgeW = 46f * s;
+            var badgeH = 16f * s;
+            var badgeRect = new RectangleF(rect.Right - badgeW - 10f * s, rect.Y + (rect.Height - badgeH) / 2f, badgeW, badgeH);
+            using (var bg = new SolidBrush(Color.FromArgb(220, 34, 197, 94)))
+            using (var bp = RoundedRect(badgeRect, 4f * s))
+            using (var fg = new SolidBrush(Color.Black))
+            using (var bf = UiFont(7.2f, FontStyle.Bold, s, mono: true))
+            using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+            {
+                g.FillPath(bg, bp);
+                g.DrawString("PRIVATE", bf, fg, badgeRect, sf);
+            }
         }
     }
 
@@ -2536,7 +2540,7 @@ internal static class VectorNotchWindow
             var artCx = rect.X + 12f * s + artSize / 2f;
             var artCy = rect.Y + rect.Height / 2f;
             artRect = new RectangleF(artCx - artSize / 2f, artCy - artSize / 2f, artSize, artSize);
-            var artRadius = (peek ? 9f : 7f) * s;
+            var artRadius = NotchTileR * s;
             using (var ap = RoundedRect(artRect, artRadius))
             {
                 var st = g.Save();
@@ -2545,7 +2549,7 @@ internal static class VectorNotchWindow
                 g.DrawImage(_musicArt!, artRect);
                 g.Restore(st);
             }
-            StrokeRounded(g, artRect, artRadius, Color.FromArgb(34, 255, 255, 255), 1f * s);
+            StrokeRounded(g, artRect, artRadius, VcHairline, 1f * s);
         }
         else
         {
@@ -2572,8 +2576,8 @@ internal static class VectorNotchWindow
 
         if (peek)
         {
-            var tf = UiFont(9.8f, FontStyle.Bold, s);
-            using (var tb = new SolidBrush(Color.FromArgb(248, 250, 252, 255)))
+            var tf = UiText(10f, s, bold: true);
+            using (var tb = new SolidBrush(VcInk))
             {
                 g.DrawString(_trackTitle, tf, tb, new RectangleF(textX, rect.Y + 7f * s, textW, 18f * s), SfLeftCenter);
             }
@@ -2594,9 +2598,9 @@ internal static class VectorNotchWindow
             }
             else
             {
-                var af = UiFont(8.5f, FontStyle.Regular, s);
-                var subText = string.IsNullOrWhiteSpace(_musicArtist) ? "Now Playing" : _musicArtist;
-                using var ab = new SolidBrush(Color.FromArgb(164, 170, 178, 196));
+                var af = UiText(8.5f, s);
+                var subText = string.IsNullOrWhiteSpace(_musicArtist) ? "NOW PLAYING" : _musicArtist.ToUpperInvariant();
+                using var ab = new SolidBrush(VcMuted);
                 g.DrawString(subText, af, ab, new RectangleF(textX, rect.Y + 25f * s, textW, 16f * s), SfLeftCenter);
             }
         }
@@ -2617,8 +2621,8 @@ internal static class VectorNotchWindow
         }
         else
         {
-            var tf = UiFont(9.8f, FontStyle.Bold, s);
-            using (var tb = new SolidBrush(Color.FromArgb(248, 250, 252, 255)))
+            var tf = UiText(10f, s, bold: true);
+            using (var tb = new SolidBrush(VcInk))
             {
                 g.DrawString(_trackTitle, tf, tb, new RectangleF(textX, rect.Y, textW, rect.Height), SfLeftCenter);
             }
@@ -2631,7 +2635,7 @@ internal static class VectorNotchWindow
             var bh = (float)((4.0 + 10.0 * Math.Abs(Math.Sin(_phase * 1.9 + i * 0.9))) * s);
             var bw = 2.4f * s;
             var bx = eqCx - (3 - i) * 5f * s;
-            FillRounded(g, new RectangleF(bx, eqCy - bh / 2f, bw, bh), bw / 2f, Color.FromArgb(245, 48, 209, 88));
+            FillRounded(g, new RectangleF(bx, eqCy - bh / 2f, bw, bh), 1f * s, VcAccent);
         }
     }
 
@@ -2652,7 +2656,7 @@ internal static class VectorNotchWindow
                 var bh = (float)Math.Clamp(_bars[i] * s, 2.4f * s, maxH);
                 var bx = startX + i * gap;
                 var alpha = (int)Math.Clamp(150 + (bh / maxH) * 105, 140, 255);
-                FillRounded(g, new RectangleF(bx, cy - bh / 2f, barW, bh), barW / 2f, Color.FromArgb(alpha, 248, 250, 255));
+                FillRounded(g, new RectangleF(bx, cy - bh / 2f, barW, bh), 1f * s, Color.FromArgb(alpha, accent.R, accent.G, accent.B));
             }
             return;
         }
@@ -2662,11 +2666,11 @@ internal static class VectorNotchWindow
             {
                 var wave = (float)Math.Sin(_phase * 1.7 + i * 0.85);
                 var alpha = (int)Math.Clamp(150 + 95 * wave, 70, 250);
-                var r = 2.5f * s;
+                var sz = 4.6f * s;
                 var cx = right - 5f * s - (2 - i) * 7.5f * s;
                 var dy = wave * 2.4f * s;
-                using var db = new SolidBrush(Color.FromArgb(alpha, 226, 214, 255));
-                g.FillEllipse(db, cx - r, cy - r + dy, r * 2, r * 2);
+                FillRounded(g, new RectangleF(cx - sz / 2f, cy - sz / 2f + dy, sz, sz), 1f * s,
+                    Color.FromArgb(alpha, accent.R, accent.G, accent.B));
             }
             return;
         }
@@ -2674,17 +2678,14 @@ internal static class VectorNotchWindow
         {
             var cx = right - 10f * s;
             var r = 9.5f * s;
-            using (var fill = new SolidBrush(Color.FromArgb(46, accent.R, accent.G, accent.B)))
-            {
-                g.FillEllipse(fill, cx - r, cy - r, r * 2, r * 2);
-            }
-            using var pen = new Pen(Color.FromArgb(240, accent.R, accent.G, accent.B), 1.5f * s)
+            FillRounded(g, new RectangleF(cx - r, cy - r, r * 2, r * 2), NotchControlR * s, Color.FromArgb(42, accent.R, accent.G, accent.B));
+            StrokeRounded(g, new RectangleF(cx - r, cy - r, r * 2, r * 2), NotchControlR * s, accent, 1.2f * s);
+            using var pen = new Pen(accent, 1.5f * s)
             {
                 StartCap = LineCap.Round,
                 EndCap = LineCap.Round,
                 LineJoin = LineJoin.Round,
             };
-            g.DrawEllipse(pen, cx - r, cy - r, r * 2, r * 2);
             g.DrawLines(pen, new[]
             {
                 new PointF(cx - r * 0.42f, cy + r * 0.02f),
@@ -2698,16 +2699,14 @@ internal static class VectorNotchWindow
             var pulse = 0.76f + 0.24f * (float)Math.Sin(_phase * 3.0);
             var cx = right - 10f * s;
             var r = 9.5f * s;
-            using (var fill = new SolidBrush(Color.FromArgb((int)(44 * pulse), accent.R, accent.G, accent.B)))
-            {
-                g.FillEllipse(fill, cx - r, cy - r, r * 2, r * 2);
-            }
+            var box = new RectangleF(cx - r, cy - r, r * 2, r * 2);
+            FillRounded(g, box, NotchControlR * s, Color.FromArgb((int)(42 * pulse), accent.R, accent.G, accent.B));
             using var pen = new Pen(Color.FromArgb((int)(240 * pulse), accent.R, accent.G, accent.B), 1.5f * s)
             {
                 StartCap = LineCap.Round,
                 EndCap = LineCap.Round,
             };
-            g.DrawEllipse(pen, cx - r, cy - r, r * 2, r * 2);
+            StrokeRounded(g, box, NotchControlR * s, pen.Color, 1.2f * s);
             if (_hudState == HudState.Error)
             {
                 var q = r * 0.36f;
@@ -2725,8 +2724,9 @@ internal static class VectorNotchWindow
         {
             var closeRect = new RectangleF(right - 24f * s, cy - 11f * s, 22f * s, 22f * s);
             var hov = _hoverIndex == 91 || _pressedIndex == 91;
-            FillRounded(g, closeRect, 11f * s, Color.FromArgb(hov ? 44 : 20, 255, 255, 255));
-            using var xp = new Pen(Color.FromArgb(230, 240, 245, 255), 1.4f * s) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+            FillRounded(g, closeRect, NotchControlR * s, hov ? Color.FromArgb(255, 32, 32, 36) : VcRaised);
+            StrokeRounded(g, closeRect, NotchControlR * s, hov ? VcAccent : VcHairline, 1f * s);
+            using var xp = new Pen(VcInk, 1.4f * s) { StartCap = LineCap.Round, EndCap = LineCap.Round };
             var m = 4.2f * s;
             var cx = closeRect.X + closeRect.Width / 2f;
             g.DrawLine(xp, cx - m, cy - m, cx + m, cy + m);
@@ -2736,10 +2736,9 @@ internal static class VectorNotchWindow
         }
         for (var i = 0; i < 3; i++)
         {
-            var r = 2.3f * s;
+            var sz = 4.2f * s;
             var cx = right - 4f * s - (2 - i) * 6.5f * s;
-            using var db = new SolidBrush(Color.FromArgb(190, 240, 245, 255));
-            g.FillEllipse(db, cx - r, cy - r, r * 2, r * 2);
+            FillRounded(g, new RectangleF(cx - sz / 2f, cy - sz / 2f, sz, sz), 1f * s, VcInk);
         }
     }
 
@@ -2801,16 +2800,15 @@ internal static class VectorNotchWindow
         {
             return _hudState switch
             {
-                HudState.Done => Color.FromArgb(255, 48, 209, 88),
-                HudState.Error => Color.FromArgb(255, 255, 69, 58),
-                HudState.NeedsPermission => Color.FromArgb(255, 255, 159, 10),
-                HudState.Thinking or HudState.Acting => Color.FromArgb(255, 168, 85, 247),
-                _ => Color.FromArgb(255, 56, 189, 248),
+                HudState.Done => VcSuccess,
+                HudState.Error => VcError,
+                HudState.NeedsPermission => VcWarn,
+                _ => VcAccent,
             };
         }
-        if (_heartUntilTick > Environment.TickCount64) return Color.FromArgb(255, 255, 92, 138);
-        if (_musicPlaying) return Color.FromArgb(255, 48, 209, 88);
-        return Color.FromArgb(255, 56, 189, 248);
+        if (_heartUntilTick > Environment.TickCount64)
+            return IsNixi ? Color.FromArgb(255, 255, 45, 85) : Color.FromArgb(255, 255, 92, 138);
+        return VcAccent;
     }
 
     private static void DrawGlowingPillEyes(Graphics g, float cx, float cy, float s)
@@ -2827,8 +2825,15 @@ internal static class VectorNotchWindow
         var activeLook = isDone || isError || isWorking || isListening || heart || dizzy;
         var avatarR = 13.5f * s;
 
-        // Soft radial bloom behind the visor (caller clips to capsule)
-        DrawRadialGlow(g, cx, cy, avatarR * 2.15f, accent, activeLook ? 92 : 55);
+        if (IsNixi)
+        {
+            DrawNixiFace(g, cx, cy, s, accent, drive, activeLook, heart, isDone, isError, isListening);
+            return;
+        }
+
+        // Soft radial bloom behind the visor (caller clips to capsule):
+        // quiet at rest, brighter only while actively listening/working.
+        DrawRadialGlow(g, cx, cy, avatarR * 1.85f, accent, activeLook ? 48 : 10);
 
         // Expanding sonic ripple on state change / hover pop
         if (_osAnimationsEnabled && _rippleProgress < 1.0)
@@ -2947,7 +2952,7 @@ internal static class VectorNotchWindow
         var isStatusRing = activeLook || (_voiceActive && _hudState == HudState.NeedsPermission);
         var ringColor = heart
             ? Color.FromArgb(205, 255, 92, 138)
-            : isStatusRing ? Color.FromArgb(190, accent.R, accent.G, accent.B) : Color.FromArgb(30, 255, 255, 255);
+            : isStatusRing ? Color.FromArgb(210, accent.R, accent.G, accent.B) : VcHairline;
         using var ringPen = new Pen(ringColor, 1.15f * s) { StartCap = LineCap.Round, EndCap = LineCap.Round };
         if (isWorking && _osAnimationsEnabled)
         {
@@ -2957,6 +2962,57 @@ internal static class VectorNotchWindow
         else
         {
             g.DrawEllipse(ringPen, cx - avatarR, fy - avatarR, avatarR * 2f, avatarR * 2f);
+        }
+    }
+
+    /// <summary>
+    /// Heynixi's two-eye face: pure white vertical ovals on the black pill,
+    /// with a restrained blue halo only while active. No mascot, no outline.
+    /// </summary>
+    private static void DrawNixiFace(Graphics g, float cx, float cy, float s, Color accent,
+        float drive, bool activeLook, bool heart, bool isDone, bool isError, bool isListening)
+    {
+        if (activeLook || _rippleProgress < 1.0)
+        {
+            DrawRadialGlow(g, cx, cy, 22f * s, accent, activeLook ? 40 : 0);
+            if (_osAnimationsEnabled && _rippleProgress < 1.0)
+            {
+                var rr = (12f + (float)_rippleProgress * 14f) * s;
+                var ra = (int)((1.0 - _rippleProgress) * 120);
+                if (ra > 4)
+                {
+                    using var rp = new Pen(Color.FromArgb(ra, accent.R, accent.G, accent.B), 1.2f * s);
+                    g.DrawEllipse(rp, cx - rr, cy - rr * 0.8f, rr * 2f, rr * 1.6f);
+                }
+            }
+        }
+
+        var blink = _blinkVal > 0.45;
+        var eyeGap = 5.6f * s;
+        var eyeW = 5.2f * s;
+        var eyeH = (isListening ? 10.5f + drive * 3.2f : 11.5f) * s;
+        if (blink) eyeH = 1.4f * s;
+        if (isDone) eyeH *= 0.72f;
+        var gx = (float)(_gazeX * 1.1 * s);
+        var gy = (float)(_gazeY * 0.9 * s);
+        var eyeColor = heart ? Color.FromArgb(255, 255, 70, 120)
+            : isError ? Color.FromArgb(255, 255, 110, 100)
+            : Color.FromArgb(255, 250, 250, 252);
+
+        for (var side = -1; side <= 1; side += 2)
+        {
+            var ex = cx + side * eyeGap + gx;
+            var ey = cy + gy;
+            if (isDone)
+            {
+                using var happyPen = new Pen(eyeColor, 2.0f * s) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+                g.DrawArc(happyPen, ex - eyeW * 0.75f, ey - eyeH * 0.55f, eyeW * 1.5f, eyeH * 1.1f, 200, 140);
+            }
+            else
+            {
+                FillRounded(g, new RectangleF(ex - eyeW / 2f, ey - eyeH / 2f, eyeW, eyeH),
+                    Math.Min(eyeW / 2f, 3f * s), eyeColor);
+            }
         }
     }
 
@@ -3198,7 +3254,7 @@ internal static class VectorNotchWindow
     {
         var cx = r.X + r.Width / 2f;
         var cy = r.Y + r.Height / 2f;
-        using var pen = new Pen(Color.FromArgb(alpha, 232, 236, 244), 1.35f * s) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
+        using var pen = new Pen(Color.FromArgb(alpha, VcInk.R, VcInk.G, VcInk.B), 1.35f * s) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
         if (idx == 0) // Now Playing
         {
             g.DrawEllipse(pen, cx - 5f * s, cy + 1f * s, 3.6f * s, 3f * s);
@@ -3229,9 +3285,9 @@ internal static class VectorNotchWindow
     {
         var cx = bounds.X + bounds.Width / 2f;
         var cy = bounds.Y + bounds.Height / 2f;
-        var color = kind == 1 && !_musicPlaying
+        var color = kind == 1
             ? Color.FromArgb(255, 12, 14, 18)
-            : (kind == 1 ? Color.FromArgb(255, 12, 14, 18) : Color.FromArgb(alpha, 250, 250, 252));
+            : Color.FromArgb(alpha, VcInk.R, VcInk.G, VcInk.B);
         using var brush = new SolidBrush(color);
         if (kind == 0) // Previous
         {
@@ -3294,15 +3350,192 @@ internal static class VectorNotchWindow
         return new PointF(rect.X + 28f * s, rect.Y + headerH / 2f);
     }
 
-    private static Font UiFont(float pt, FontStyle style, float s, bool mono = false)
+    private static Font UiFont(float pt, FontStyle style, float s, bool mono = false, bool display = false)
     {
         var scaleKey = Math.Max(50, (int)Math.Round(s * 100));
-        var key = (pt, style, mono, scaleKey);
+        var key = (pt, style, mono, display, scaleKey);
         if (FontCache.TryGetValue(key, out var cached)) return cached;
-        var family = mono ? "Consolas" : "Segoe UI";
+        // Cascadia Mono carries the terminal-grade notch language; Segoe UI
+        // stays for long-form voice answers and lyrics.
+        var family = mono ? "Cascadia Mono" : "Segoe UI";
         var font = new Font(family, Math.Max(6f, pt * s), style, GraphicsUnit.Point);
         FontCache[key] = font;
         return font;
+    }
+
+    // ── Notch design system ───────────────────────────────────────────────
+    // Two switchable, coherent looks:
+    //  • Terminal — matte-black HUD sampled from the reference video:
+    //    #0A0A0B / #141416 / #2A2A2E / #EDEDED / #707076 / #FD4157,
+    //    5px square controls and tracked uppercase Cascadia Mono labels.
+    //  • Nixi — Heynixi-inspired iOS/Apple look: pure-black pill with
+    //    two white oval eyes, #3882F6 single blue accent, 14px hairline
+    //    cards, no gradients on cards, clean Segoe UI typography.
+    private const float NotchInset = 20f;
+    private const float NotchAvatarSz = 40f;
+    private static float NotchTileR => IsNixi ? 14f : 6f;
+    private static float NotchControlR => IsNixi ? 10f : 5f;
+    private static float NotchRowR => IsNixi ? 14f : 5f;
+
+    private static Color VcSurface => IsNixi
+        ? Color.FromArgb(255, 0, 0, 0)
+        : Color.FromArgb(255, 10, 10, 11);
+    private static Color VcRaised => IsNixi
+        ? Color.FromArgb(255, 28, 28, 30)
+        : Color.FromArgb(255, 20, 20, 22);
+    private static Color VcHairline => IsNixi
+        ? Color.FromArgb(255, 56, 56, 58)
+        : Color.FromArgb(255, 42, 42, 46);
+    private static Color VcInk => IsNixi
+        ? Color.FromArgb(255, 245, 245, 247)
+        : Color.FromArgb(255, 237, 237, 237);
+    private static Color VcMuted => IsNixi
+        ? Color.FromArgb(255, 152, 152, 159)
+        : Color.FromArgb(255, 112, 112, 118);
+    private static Color VcAccent => IsNixi
+        ? Color.FromArgb(255, 56, 130, 246)   // heynixi's blue #3882F6
+        : Color.FromArgb(255, 253, 65, 87);
+    private static Color VcAccentHover => IsNixi
+        ? Color.FromArgb(255, 76, 144, 255)
+        : Color.FromArgb(255, 255, 84, 105);
+    private static Color VcAccentPressed => IsNixi
+        ? Color.FromArgb(255, 42, 107, 224)
+        : Color.FromArgb(255, 224, 52, 72);
+    private static Color VcSuccess => IsNixi
+        ? Color.FromArgb(255, 52, 199, 89)
+        : Color.FromArgb(255, 253, 65, 87);
+    private static Color VcError => IsNixi
+        ? Color.FromArgb(255, 255, 59, 48)
+        : Color.FromArgb(255, 255, 88, 76);
+    private static Color VcWarn => IsNixi
+        ? Color.FromArgb(255, 255, 159, 10)
+        : Color.FromArgb(255, 255, 176, 46);
+
+    private static Color Ink(int alpha) => IsNixi
+        ? Color.FromArgb(alpha, 245, 245, 247)
+        : Color.FromArgb(alpha, 237, 237, 237);
+    private static Color Silver(int alpha) => IsNixi
+        ? Color.FromArgb(alpha, 152, 152, 159)
+        : Color.FromArgb(alpha, 140, 140, 148);
+    private static Color Surface(int alpha) => Color.FromArgb(alpha, 255, 255, 255);
+    private static Font UiText(float pt, float s, bool bold = false) =>
+        UiFont(pt, bold ? FontStyle.Bold : FontStyle.Regular, s, mono: !IsNixi);
+
+    private static void DrawHairline(Graphics g, float x1, float x2, float y, float s)
+    {
+        using var pen = new Pen(VcHairline, 1f * s);
+        g.DrawLine(pen, x1, y, x2, y);
+    }
+
+    /// <summary>Micro-label: tracked uppercase in Terminal, clean iOS label in Nixi.</summary>
+    private static void DrawCaps(Graphics g, string text, float x, float y, float w, float h, float s,
+        float pt = 8.5f, Color? color = null, float tracking = 1.2f, bool center = false)
+    {
+        if (string.IsNullOrEmpty(text)) return;
+        if (IsNixi)
+        {
+            using var nBrush = new SolidBrush(color ?? VcMuted);
+            using var nFmt = new StringFormat(StringFormatFlags.NoWrap)
+            {
+                Alignment = center ? StringAlignment.Center : StringAlignment.Near,
+                LineAlignment = StringAlignment.Center,
+                Trimming = StringTrimming.None,
+            };
+            g.DrawString(text, UiText(pt + 0.5f, s, bold: true), nBrush,
+                new RectangleF(x, y, w, h), nFmt);
+            return;
+        }
+        var font = UiText(pt, s);
+        var chars = text.ToUpperInvariant().ToCharArray();
+        using var brush = new SolidBrush(color ?? VcMuted);
+        var single = new StringFormat(StringFormatFlags.NoWrap)
+        {
+            Alignment = StringAlignment.Near,
+            LineAlignment = StringAlignment.Center,
+            Trimming = StringTrimming.None,
+        };
+        // Measure the whole run once: GDI+ pads each MeasureString call, so
+        // summing single-character widths inflates the run and makes tabs collide.
+        var upper = text.ToUpperInvariant();
+        var rawW = g.MeasureString(upper, font, int.MaxValue, single).Width;
+        var advance = Math.Max(font.SizeInPoints * 0.65f * s, rawW / chars.Length) + tracking * s;
+        var total = advance * chars.Length;
+        var startX = center ? x + Math.Max(0f, (w - total) / 2f) : x;
+        var top = y + (h - font.GetHeight(g)) / 2f;
+        for (var i = 0; i < chars.Length; i++)
+        {
+            g.DrawString(chars[i].ToString(), font, brush, new RectangleF(startX, top, Math.Max(advance, 6f * s), h), single);
+            startX += advance;
+        }
+        single.Dispose();
+    }
+
+    private static RectangleF DrawAvatarTile(Graphics g, float x, float y, float s)
+    {
+        var tile = new RectangleF(x, y, NotchAvatarSz * s, NotchAvatarSz * s);
+        var active = _voiceActive || _hudState is HudState.Thinking or HudState.Acting or HudState.Listening;
+        FillRounded(g, tile, NotchTileR * s, active ? VcAccent : VcRaised);
+        if (!active) StrokeRounded(g, tile, NotchTileR * s, VcHairline, 1f * s);
+        var cx = tile.X + tile.Width / 2f;
+        var cy = tile.Y + tile.Height / 2f;
+        if (IsNixi)
+        {
+            for (var side = -1; side <= 1; side += 2)
+            {
+                FillRounded(g, new RectangleF(cx + side * 4.5f * s - 2.1f * s, cy - 5f * s, 4.2f * s, 10f * s),
+                    2.1f * s, active ? Surface(255) : VcInk);
+            }
+        }
+        else
+        {
+            var r = 7f * s;
+            using var pen = new Pen(active ? VcSurface : VcMuted, 1.5f * s);
+            g.DrawEllipse(pen, cx - r, cy - r, r * 2, r * 2);
+        }
+        return tile;
+    }
+
+    private static void DrawSectionHeader(Graphics g, string title, string subtitle, float x, float y, float w, float s)
+    {
+        DrawCaps(g, title, x, y, w, 15f * s, s, 8.5f, VcMuted, 1.4f);
+        if (!string.IsNullOrEmpty(subtitle))
+        {
+            using var sb = new SolidBrush(Silver(148));
+            g.DrawString(subtitle, UiText(9f, s), sb, new RectangleF(x, y + 17f * s, w, 16f * s), SfLeftCenter);
+        }
+    }
+
+    private static void DrawGhostButton(Graphics g, RectangleF bounds, string text, int idx, float s, bool primary = false)
+    {
+        var hovered = _hoverIndex == idx || _pressedIndex == idx;
+        var pressed = _pressedIndex == idx;
+        var r = NotchControlR * s;
+        if (primary)
+        {
+            var fill = pressed ? VcAccentPressed
+                : (hovered ? VcAccentHover : VcAccent);
+            FillRounded(g, bounds, r, fill);
+        }
+        else
+        {
+            FillRounded(g, bounds, r, hovered
+                ? (IsNixi ? Color.FromArgb(255, 44, 44, 46) : Color.FromArgb(255, 32, 32, 36))
+                : VcRaised);
+            StrokeRounded(g, bounds, r, hovered
+                ? (IsNixi ? Color.FromArgb(255, 72, 72, 74) : Color.FromArgb(255, 78, 78, 86))
+                : VcHairline, 1f * s);
+        }
+        DrawCaps(g, text, bounds.X + 6f * s, bounds.Y, bounds.Width - 12f * s, bounds.Height, s,
+            8.5f, primary ? VcSurface : Ink(hovered ? 255 : 224), 0.8f, center: true);
+    }
+
+    private static void DrawFlatRow(Graphics g, RectangleF bounds, Color? accent, float s, bool checkedBox = false)
+    {
+        FillRounded(g, bounds, NotchRowR * s, VcRaised);
+        StrokeRounded(g, bounds, NotchRowR * s, VcHairline, 1f * s);
+        var box = new RectangleF(bounds.X + 10f * s, bounds.Y + (bounds.Height - 10f * s) / 2f, 10f * s, 10f * s);
+        if (checkedBox) FillRounded(g, box, 2f * s, accent ?? VcAccent);
+        else StrokeRounded(g, box, 2f * s, VcMuted, 1f * s);
     }
 
     private static float EaseOutCubic(float t)
@@ -3341,37 +3574,50 @@ internal static class VectorNotchWindow
         g.FillPath(brush, path);
     }
 
-    private static GraphicsPath TopFlushNotchPath(RectangleF bounds, float radius, float shoulderW = 0f)
+    /// <summary>Exact quadratic Bezier segment, expressed as a cubic for GDI+.</summary>
+    private static void AddQuad(GraphicsPath path, PointF from, PointF control, PointF to)
+    {
+        var c1 = new PointF(from.X + (2f / 3f) * (control.X - from.X), from.Y + (2f / 3f) * (control.Y - from.Y));
+        var c2 = new PointF(to.X + (2f / 3f) * (control.X - to.X), to.Y + (2f / 3f) * (control.Y - to.Y));
+        path.AddBezier(from, c1, c2, to);
+    }
+
+    /// <summary>
+    /// Two-radius Dynamic Notch bowtie (Boring.Notch / DynamicNotchKit geometry).
+    /// Top corners pinch inward toward the screen edge; bottom corners carry the
+    /// panel weight. Top and bottom radii animate independently with the shell.
+    /// </summary>
+    private static GraphicsPath TopFlushNotchPath(RectangleF bounds, float topRadius, float bottomRadius)
     {
         var path = new GraphicsPath();
-        var d = Math.Max(1f, Math.Min(radius * 2f, Math.Min(bounds.Width, bounds.Height)));
-        if (shoulderW > 0.5f)
-        {
-            var sh = Math.Min(shoulderW, bounds.Height * 0.4f);
-            path.AddLine(bounds.Left - shoulderW, bounds.Top, bounds.Right + shoulderW, bounds.Top);
-            path.AddBezier(
-                bounds.Right + shoulderW, bounds.Top,
-                bounds.Right + shoulderW * 0.35f, bounds.Top,
-                bounds.Right, bounds.Top + sh * 0.35f,
-                bounds.Right, bounds.Top + sh);
-            path.AddLine(bounds.Right, bounds.Top + sh, bounds.Right, bounds.Bottom - d / 2f);
-            path.AddArc(new RectangleF(bounds.Right - d, bounds.Bottom - d, d, d), 0, 90);
-            path.AddLine(bounds.Right - d / 2f, bounds.Bottom, bounds.Left + d / 2f, bounds.Bottom);
-            path.AddArc(new RectangleF(bounds.Left, bounds.Bottom - d, d, d), 90, 90);
-            path.AddLine(bounds.Left, bounds.Bottom - d / 2f, bounds.Left, bounds.Top + sh);
-            path.AddBezier(
-                bounds.Left, bounds.Top + sh,
-                bounds.Left, bounds.Top + sh * 0.35f,
-                bounds.Left - shoulderW * 0.35f, bounds.Top,
-                bounds.Left - shoulderW, bounds.Top);
-            path.CloseFigure();
-            return path;
-        }
-        path.AddLine(bounds.Left, bounds.Top, bounds.Right, bounds.Top);
-        path.AddLine(bounds.Right, bounds.Top, bounds.Right, bounds.Bottom - d / 2f);
-        path.AddArc(new RectangleF(bounds.Right - d, bounds.Bottom - d, d, d), 0, 90);
-        path.AddLine(bounds.Right - d / 2f, bounds.Bottom, bounds.Left + d / 2f, bounds.Bottom);
-        path.AddArc(new RectangleF(bounds.Left, bounds.Bottom - d, d, d), 90, 90);
+        var tr = Math.Max(1f, Math.Min(topRadius, Math.Min(bounds.Width * 0.28f, bounds.Height * 0.75f)));
+        var br = Math.Max(1f, Math.Min(bottomRadius, Math.Min(bounds.Width * 0.40f, bounds.Height * 0.85f)));
+        var left = bounds.Left;
+        var top = bounds.Top;
+        var right = bounds.Right;
+        var bottom = bounds.Bottom;
+
+        path.AddLine(new PointF(left + tr, top), new PointF(right - tr, top));
+        // Upper-right shoulder: concave pinch from screen edge into the shell.
+        AddQuad(path,
+            new PointF(right - tr, top),
+            new PointF(right - tr * 0.12f, top + tr * 0.12f),
+            new PointF(right, top + tr));
+        path.AddLine(new PointF(right, top + tr), new PointF(right, bottom - br));
+        AddQuad(path,
+            new PointF(right, bottom - br),
+            new PointF(right, bottom),
+            new PointF(right - br, bottom));
+        path.AddLine(new PointF(right - br, bottom), new PointF(left + br, bottom));
+        AddQuad(path,
+            new PointF(left + br, bottom),
+            new PointF(left, bottom),
+            new PointF(left, bottom - br));
+        path.AddLine(new PointF(left, bottom - br), new PointF(left, top + tr));
+        AddQuad(path,
+            new PointF(left, top + tr),
+            new PointF(left + tr * 0.12f, top + tr * 0.12f),
+            new PointF(left + tr, top));
         path.CloseFigure();
         return path;
     }
@@ -3461,7 +3707,6 @@ internal static class VectorNotchWindow
     [DllImport("user32.dll")] private static extern IntPtr DefWindowProc(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
     [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
     [DllImport("user32.dll")] private static extern IntPtr SetTimer(IntPtr hWnd, int nIDEvent, uint uElapse, IntPtr lpTimerFunc);
-    [DllImport("user32.dll")] private static extern bool SetWindowDisplayAffinity(IntPtr hwnd, uint dwAffinity);
     [DllImport("user32.dll")] private static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint dwFlags);
     [DllImport("user32.dll")] private static extern IntPtr MonitorFromPoint(POINT pt, int dwFlags);
     [DllImport("user32.dll")] private static extern bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFO lpmi);

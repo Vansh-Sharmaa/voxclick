@@ -114,3 +114,38 @@ def test_cli_harness_goal_evaluate_and_schedule_gate(tmp_path, monkeypatch, caps
     notify, reason = should_notify_routine("Routine check: nothing new.")
     assert not notify and reason == "routine_no_change"
     assert cli.main(["harness", "goal", "--complete", "nonexistent", "--json"]) == 1
+
+
+def test_goal_cancel_records_reason(tmp_path):
+    store = GoalStore(tmp_path)
+    g = store.create("Disconnected mid-run")
+    cancelled = store.cancel(g.id, "session disconnected")
+    assert cancelled.status == "cancelled"
+    assert cancelled.evidence == "session disconnected"
+    assert store.active() is None
+    assert GoalStore(tmp_path).get(g.id).evidence == "session disconnected"
+
+
+def test_session_stop_and_close_abandon_active_goal(tmp_path):
+    import asyncio
+
+    from voxclick.config import load_config
+    from voxclick.server.session import Session
+
+    async def exercise():
+        cfg = load_config(overrides={"data_dir": str(tmp_path)})
+        s = Session(cfg)
+        g = s.goals.create("Stop me mid-run", max_steps=6)
+        await s.stop(False)
+        reloaded = GoalStore(tmp_path)
+        assert reloaded.active() is None
+        assert reloaded.get(g.id).status == "cancelled"
+        assert "stopped" in reloaded.get(g.id).evidence
+
+        g2 = s.goals.create("Disconnect me mid-run", max_steps=6)
+        await s.close()
+        reloaded = GoalStore(tmp_path)
+        assert reloaded.active() is None
+        assert reloaded.get(g2.id).status == "cancelled"
+
+    asyncio.run(exercise())

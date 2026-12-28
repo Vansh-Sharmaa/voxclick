@@ -31,7 +31,11 @@ def link_error(name: str) -> str | None:
     name = name.strip()
     if not SCHEME.match(name):
         return None
-    if name.partition(":")[0].lower() not in {"http", "https", "mailto"}:
+    scheme = name.partition(":")[0].lower()
+    if scheme == "ms-settings":
+        # Curated Windows Settings deep links from windows_settings.py only.
+        return None if re.fullmatch(r"ms-settings:[a-z0-9-]+", name, re.I) else INVALID
+    if scheme not in {"http", "https", "mailto"}:
         return REFUSED
     if re.search(r'[\s\\"<>]|%(?![0-9a-fA-F]{2})', name) or not unquote(name).isprintable():
         return INVALID

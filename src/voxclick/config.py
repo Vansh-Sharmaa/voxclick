@@ -339,10 +339,14 @@ class Config:
     # command lines stay English.
     language: str = ""
     # Spoken-reply style. "" = the planner's own terse say lines.
-    # "conversation" = short, plain, assistant-like say lines that speak
-    # cleanly (no markdown, lists or code) and give a brief acknowledgment
-    # before multi-step work. Safe for a working-directory config to set.
+    # Allowed: "", "conversation", "operator", "calm", "witty", "nixi".
     voice_profile: str = ""
+    # Blackout / offline privacy mode (blocks network tools, forces local LLM/STT/decider).
+    blackout: bool = False
+    # Regex-first smart router with 3-strike clarify cap.
+    smart_router: bool = True
+    # Optional workspace confinement root for file write/delete/move tools ("" = disabled).
+    workspace_root: str = ""
     # Typed dependency graphs from the planner (Phase B). Off by default;
     # a working-directory config may not switch it on.
     plans: bool = True
@@ -735,9 +739,9 @@ def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None
         )
     cfg.approval_mode = approval
     profile = str(cfg.voice_profile or "").strip().lower()
-    if profile not in ("", "conversation"):
+    if profile not in ("", "conversation", "operator", "calm", "witty", "nixi"):
         raise ConfigError(
-            f"voice_profile must be empty or 'conversation', not {cfg.voice_profile!r} "
+            f"voice_profile must be empty or one of conversation/operator/calm/witty/nixi, not {cfg.voice_profile!r} "
             "(check VOXCLICK_VOICE_PROFILE or the config file)"
         )
     cfg.voice_profile = profile

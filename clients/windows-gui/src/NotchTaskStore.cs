@@ -37,6 +37,7 @@ public sealed class NotchStateData
     public float WakeConfidence { get; set; } = 0.78f;
     public string NotchShape { get; set; } = "Notch";
     public string NotchMaterial { get; set; } = "Solid";
+    public string NotchTheme { get; set; } = "Terminal";
     public bool Detached { get; set; } = false;
     public double DetachedXFrac { get; set; } = 0.5;
     public double DetachedYFrac { get; set; } = 0.0;
@@ -78,6 +79,7 @@ public static class NotchTaskStore
             data.Tasks ??= new List<NotchTaskItem>();
             data.NotchShape = string.Equals(data.NotchShape, "Island", StringComparison.OrdinalIgnoreCase) ? "Island" : "Notch";
             data.NotchMaterial = string.Equals(data.NotchMaterial, "Glass", StringComparison.OrdinalIgnoreCase) ? "Glass" : "Solid";
+            data.NotchTheme = string.Equals(data.NotchTheme, "Nixi", StringComparison.OrdinalIgnoreCase) ? "Nixi" : "Terminal";
             data.DetachedXFrac = double.IsNaN(data.DetachedXFrac) ? 0.5 : Math.Clamp(data.DetachedXFrac, 0.0, 1.0);
             data.DetachedYFrac = double.IsNaN(data.DetachedYFrac) ? 0.0 : Math.Clamp(data.DetachedYFrac, 0.0, 1.0);
             data.DetachedMonitor ??= "";

@@ -419,7 +419,7 @@ public sealed partial class SettingsWindow : Window
             "ConnectionsSettings" => new ConnectionsSettingsPage(),
             "MemorySettings" => new MemorySettingsPage(),
             "PracticeSettings" => new PracticeSettingsPage(_state),
-            "GeneralSettings" => new GeneralSettingsPage(),
+            "GeneralSettings" => new GeneralSettingsPage(_state),
             "ModelsSettings" => new ModelsSettingsPage(),
             "VoiceSettings" => new VoiceSettingsPage(),
             "SafetySettings" => new SafetySettingsPage(),
@@ -1744,6 +1744,20 @@ public sealed partial class PreferencesSettingsPage : Page
             }
         };
 
+        var notchThemeOptions = new[] { "Terminal", "Nixi" };
+        var notchThemeCombo = SettingsUi.Combo(notchThemeOptions);
+        notchThemeCombo.SelectedItem = notchThemeOptions.Contains(notchState.NotchTheme) ? notchState.NotchTheme : notchThemeOptions[0];
+        notchThemeCombo.SelectionChanged += (_, _) =>
+        {
+            if (notchThemeCombo.SelectedItem is string theme)
+            {
+                var latest = NotchTaskStore.Load();
+                latest.NotchTheme = theme;
+                NotchTaskStore.Save(latest);
+                VectorNotchWindow.SetTheme(theme);
+            }
+        };
+
         var snapNotchButton = SettingsUi.SmallButton(
             "Snap Notch to Top",
             () => VectorNotchWindow.SnapHome(),
@@ -1751,7 +1765,11 @@ public sealed partial class PreferencesSettingsPage : Page
 
         var notchSection = SettingsUi.Card(
             "Notch",
-            "Shape, material, and screen placement for the desktop notch.",
+            "Theme, shape, material, and screen placement for the desktop notch.",
+            UiKit.Field(
+                "Notch theme",
+                notchThemeCombo,
+                "Terminal is the matte monochrome HUD; Nixi is the blue-accented iOS look with two white eyes."),
             UiKit.Field(
                 "Notch shape",
                 notchShapeCombo,
@@ -3414,8 +3432,11 @@ public sealed partial class MemorySettingsPage : Page
 
 public sealed partial class GeneralSettingsPage : Page
 {
-    public GeneralSettingsPage()
+    private readonly AppState _state;
+
+    public GeneralSettingsPage(AppState state)
     {
+        _state = state;
         InitializeComponent();
     }
 
@@ -3435,7 +3456,11 @@ public sealed partial class GeneralSettingsPage : Page
             SettingsUi.Divider(),
             CreateToggleSetting("Buddy follows cursor", "FollowCursor", null),
             SettingsUi.Divider(),
+            CreateToggleSetting("Cursor sidekick while pointing", "SidekickEnabled", "Show the small companion face beside the click target while VoxClick points."),
+            SettingsUi.Divider(),
             CreateToggleSetting("Let model see VoxClick's own windows", "LetModelSeeVoxClick", null),
+            SettingsUi.Divider(),
+            CreateToggleSetting("Show VoxClick in screenshots", "ShowInScreenshots", "When on, VoxClick's windows appear in screenshots and screen recordings. Off keeps them hidden."),
             SettingsUi.Divider(),
             CreateNumberSetting("Buddy speed", "Speed", 0.1, 2.0, 0.1));
 
@@ -3445,6 +3470,31 @@ public sealed partial class GeneralSettingsPage : Page
             CreateToggleSetting("Enable drawings", "DrawingOn", null),
             SettingsUi.Divider(),
             CreateToggleSetting("Model sees drawings", "DrawingsVisible", null));
+
+        var releaseNotes = SettingsUi.Caption("");
+        var newBuildSection = SettingsUi.Card(
+            "New in this build",
+            "Live 3D lessons that build and animate as they speak, readAhead priming, safer actions, redaction, camera and document tools.",
+            SettingsUi.SmallButton("Try live 3D lesson", () =>
+            {
+                // Go through the long-lived brain: its loopback stage server must
+                // stay alive after this click, unlike a short-lived CLI process.
+                _state.ShowLesson("explain how an electric motor works");
+            }),
+            SettingsUi.SmallButton("Starter models", () =>
+            {
+                _state.ShowExplainer3D("show me a 3D cube");
+            }),
+            SettingsUi.SmallButton("What's new", async () =>
+            {
+                try
+                {
+                    var res = await BrainCli.RunAsync("whats-new");
+                    if (res is not null && res.ExitCode == 0) releaseNotes.Text = res.Stdout.Trim();
+                }
+                catch { }
+            }),
+            releaseNotes);
 
         var liteSection = SettingsUi.Card(
             "Lite Mode (Small Local Models)",
@@ -3456,6 +3506,7 @@ public sealed partial class GeneralSettingsPage : Page
             Loc.Get("settings.pageGeneralSubtitle"),
             startupSection,
             behaviorSection,
+            newBuildSection,
             drawingsSection,
             liteSection);
     }
@@ -4383,6 +4434,31 @@ public sealed partial class VoiceSettingsPage : Page
             }
         };
 
+        var voiceStyleCombo = new ComboBox { MinWidth = 220 };
+        var styleMap = new (string Id, string Label)[]
+        {
+            ("", "Default (terse)"),
+            ("conversation", "Conversation"),
+            ("operator", "Operator (concise)"),
+            ("calm", "Calm"),
+            ("witty", "Witty"),
+            ("nixi", "Nixi (friendly)"),
+        };
+        foreach (var (_, label) in styleMap) voiceStyleCombo.Items.Add(label);
+        var curStyle = voiceState?.VoiceStyle ?? "";
+        var curIdx = Array.FindIndex(styleMap, x => string.Equals(x.Id, curStyle, StringComparison.OrdinalIgnoreCase));
+        voiceStyleCombo.SelectedIndex = curIdx >= 0 ? curIdx : 0;
+        voiceStyleCombo.SelectionChanged += (_, _) =>
+        {
+            if (voiceStyleCombo.SelectedIndex >= 0 && voiceStyleCombo.SelectedIndex < styleMap.Length)
+            {
+                if (App.Current.GetService<AppState>() is { } state)
+                {
+                    state.VoiceStyle = styleMap[voiceStyleCombo.SelectedIndex].Id;
+                }
+            }
+        };
+
         var playTestButton = UiKit.PrimaryButton("Play Test Reply", () => App.Current.GetService<AppState>()?.PlayTestReply());
         playTestButton.HorizontalAlignment = HorizontalAlignment.Left;
         var spokenSection = SettingsUi.Card(
@@ -4391,6 +4467,7 @@ public sealed partial class VoiceSettingsPage : Page
             CreateToggleSetting("Speak replies aloud", "VoiceOn"),
             CreateToggleSetting("Instant feedback sounds", "CuesOn", "Short listening/done/error cues played in under 20 ms."),
             CreateToggleSetting("Conversation voice (short, plain spoken replies)", "VoiceProfile"),
+            UiKit.Field("Voice style preset", voiceStyleCombo),
             UiKit.Field("Speech engine", ttsEngineCombo),
             UiKit.Field("Voice", voiceCombo),
             CreateNumberSetting("Speech Rate", "VoiceRate", 0.25, 2.0, 0.05),
@@ -5063,6 +5140,7 @@ public sealed partial class PrivacySettingsPage : Page
         var sharingSection = SettingsUi.Card(
             "Data Sharing",
             null,
+            CreateToggleSetting("Blackout privacy mode (local-only, block network tools)", "Blackout", "Forces local model & speech, disables CloudSpeech, and blocks outbound network tools."),
             CreateToggleSetting("Send per-app notes to model", "Companion.MemoryEnabled"),
             SettingsUi.Caption("Notes you add for specific apps are sent only while that app is in front."));
 

@@ -268,6 +268,27 @@ def parse_schedule(when: str, now: float | None = None) -> tuple[float, str] | N
         return due.timestamp(), "monthly"
     if phrase.startswith("every "):
         rest = phrase[len("every "):].strip()
+        interval_m = re.match(
+            r"^(?:(\d+)\s+)?(min|mins|minute|minutes|m|hr|hrs|hour|hours|h)$",
+            rest,
+        )
+        if interval_m:
+            count = int(interval_m.group(1) or 1)
+            unit = interval_m.group(2)
+            if count <= 0:
+                return None
+            if unit in ("min", "mins", "minute", "minutes", "m"):
+                if count >= 60:
+                    hours = max(1, count // 60)
+                    expr = f"{local.minute} */{hours} * * *" if hours > 1 else f"{local.minute} * * * *"
+                else:
+                    expr = "* * * * *" if count == 1 else f"*/{count} * * * *"
+            else:
+                if count > 23:
+                    return None
+                expr = f"{local.minute} * * * *" if count == 1 else f"{local.minute} */{count} * * *"
+            due = next_cron(expr, now)
+            return (due, "cron " + expr) if due is not None else None
         m = re.match(r"^([a-z]+)(?:\s+at\s+(.+))?$", rest)
         if not m:
             return None

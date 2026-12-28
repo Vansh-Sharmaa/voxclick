@@ -41,6 +41,10 @@ pub mod ev {
     /// the `draw` capability, which this client does not have yet.
     pub const DRAW_EVENT: &str = "draw.event";
     pub const APPROVAL_SET: &str = "approval.set";
+    pub const READAHEAD_PRIME: &str = "readahead.prime";
+    pub const WEBCAM_FRAME: &str = "webcam.frame";
+    pub const EXPLAIN3D_SHOW: &str = "explain3d.show";
+    pub const EXPLAIN3D_CONTROL: &str = "explain3d.control";
     // brain -> client
     pub const SESSION_CREATED: &str = "session.created";
     pub const LABEL_UPDATED: &str = "computer.label.updated";
@@ -61,9 +65,12 @@ pub mod ev {
     pub const AX_QUERY: &str = "ax.query";
     /// Boot found an unfinished run: safe steps resume once, side effects never.
     pub const RECOVERY_CARD: &str = "recovery.card";
+    pub const READAHEAD_PRIMED: &str = "readahead.primed";
+    pub const EXPLAIN3D_OPEN: &str = "explain3d.open";
+    pub const EXPLAIN3D_BEAT: &str = "explain3d.beat";
 }
 
-pub const CLIENT_TO_BRAIN: [&str; 21] = [
+pub const CLIENT_TO_BRAIN: [&str; 25] = [
     ev::SESSION_CREATE,
     ev::INPUT_TEXT_APPEND,
     ev::INPUT_AUDIO_END,
@@ -85,8 +92,12 @@ pub const CLIENT_TO_BRAIN: [&str; 21] = [
     ev::ANSWER_INSERT,
     ev::DRAW_EVENT,
     ev::APPROVAL_SET,
+    ev::READAHEAD_PRIME,
+    ev::WEBCAM_FRAME,
+    ev::EXPLAIN3D_SHOW,
+    ev::EXPLAIN3D_CONTROL,
 ];
-pub const BRAIN_TO_CLIENT: [&str; 17] = [
+pub const BRAIN_TO_CLIENT: [&str; 20] = [
     ev::SESSION_CREATED,
     ev::LABEL_UPDATED,
     ev::COMMANDS,
@@ -104,6 +115,9 @@ pub const BRAIN_TO_CLIENT: [&str; 17] = [
     ev::LIVE_ACTIVITY,
     ev::AX_QUERY,
     ev::RECOVERY_CARD,
+    ev::READAHEAD_PRIMED,
+    ev::EXPLAIN3D_OPEN,
+    ev::EXPLAIN3D_BEAT,
 ];
 
 /// Capabilities this skeleton implements. `live` and `voice.out` come later.
@@ -215,6 +229,9 @@ pub struct SessionCreate {
     /// One-shot base64 reference image for the first task.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reference_image: Option<String>,
+    /// Buddy-style strict action policy: refuse unrequested risky shortcuts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub strict_action_policy: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

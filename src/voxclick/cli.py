@@ -1500,8 +1500,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     r.add_argument(
         "--voice-profile",
-        choices=["conversation"],
-        help="spoken-reply style: conversation writes short, plain say lines that speak cleanly",
+        choices=["conversation", "operator", "calm", "witty", "nixi"],
+        help="spoken-reply style: conversation, operator, calm, witty or nixi",
     )
     r.add_argument(
         "--plans",
@@ -1613,8 +1613,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     serve.add_argument(
         "--voice-profile",
-        choices=["conversation"],
-        help="spoken-reply style: conversation writes short, plain say lines that speak cleanly",
+        choices=["conversation", "operator", "calm", "witty", "nixi"],
+        help="spoken-reply style: conversation, operator, calm, witty or nixi",
     )
     serve.add_argument(
         "--plans",
@@ -1717,6 +1717,20 @@ def build_parser() -> argparse.ArgumentParser:
         help="with --print-config: print only this client's config object",
     )
     mcp.set_defaults(func=cmd_mcp)
+    plugins = sub.add_parser("plugins", help="manage user-authored single-file plugins")
+    psub = plugins.add_subparsers(dest="plugins_cmd")
+    psub.add_parser("list", help="show approved plugins and their status (the default)")
+    pa = psub.add_parser("add", help="review and approve a plugin .py file")
+    pa.add_argument("path")
+    pa.add_argument("--yes", action="store_true", help="confirm the safety warning")
+    pa.add_argument("--enable", action="store_true", help="enable immediately after approval")
+    for verb in ("enable", "disable", "remove"):
+        pv = psub.add_parser(verb, help=f"{verb} a user plugin")
+        pv.add_argument("name")
+    pdraft = psub.add_parser("draft", help="write a reviewable plugin template into drafts/")
+    pdraft.add_argument("description")
+    pdraft.add_argument("--name", required=True, help="snake_case plugin name")
+    plugins.set_defaults(func=cmd_plugins)
     from .update import add_parser as add_update_parser
 
     add_update_parser(sub)  # voxclick update check|download (design: src/voxclick/update.py)
@@ -1787,6 +1801,9 @@ def build_parser() -> argparse.ArgumentParser:
     mok.add_argument("id")
     mno = msub.add_parser("reject", help="reject a proposed fact")
     mno.add_argument("id")
+    mdec = msub.add_parser("decay", help="apply 45-day confidence decay to eligible active facts")
+    mdec.add_argument("--dry-run", action="store_true", help="preview decay without writing")
+    msub.add_parser("continuity", help="show entity continuity hints")
     for leaf in msub.choices.values():
         leaf.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="machine-readable output")
     mem.set_defaults(func=cmd_memory)
@@ -2013,6 +2030,83 @@ def build_parser() -> argparse.ArgumentParser:
     hr.add_argument("--json", action="store_true", help="machine-readable output")
     hr.add_argument("--config", help="TOML config path")
     hr.set_defaults(func=cmd_harness)
+
+    e3 = sub.add_parser("explain3d", help="open the bundled loopback 3D explainer stage")
+    e3.add_argument("text", nargs="?", default="", help="spoken phrase, e.g. 'show me a 3D DNA helix'")
+    e3.add_argument("--model", default="", help="model id (cube, sphere, torus, pyramid, helix, orrery, globe, gears, wave, chart)")
+    e3.add_argument("--title", default="")
+    e3.add_argument("--url-only", action="store_true", help="print the URL without launching a browser")
+    e3.add_argument("--lesson", action="store_true", help="open a live lesson instead of a starter model")
+    e3.add_argument("--json", action="store_true")
+    e3.set_defaults(func=cmd_explain3d)
+
+    wc = sub.add_parser("webcam", help="one-frame webcam vision: health check or ask with one camera frame")
+    wc.add_argument("--ask", default="", help="question to send with one in-memory frame")
+    wc.add_argument("--ws", default="ws://127.0.0.1:8765/v1/session")
+    wc.add_argument("--index", type=int, default=0)
+    wc.add_argument("--json", action="store_true")
+    wc.set_defaults(func=cmd_webcam)
+
+    vi = sub.add_parser("voice-id", help="local speaker enrollment and verification")
+    vsub = vi.add_subparsers(dest="voice_id_cmd")
+    for verb in ("status", "enroll", "verify", "reset"):
+        leaf = vsub.add_parser(verb, help=f"{verb} the stored speaker voiceprint")
+        leaf.add_argument("--file", action="append", default=[], help="PCM16/WAV sample (enroll needs 3, verify needs 1)")
+        leaf.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
+    vi.add_argument("--json", action="store_true")
+    vi.set_defaults(func=cmd_voice_id)
+
+    dc = sub.add_parser("document", help="read a whole PDF, Word, Excel, PowerPoint or text file (redacted)")
+    dc.add_argument("path")
+    dc.add_argument("--json", action="store_true")
+    dc.set_defaults(func=cmd_document)
+
+    pc = sub.add_parser("pc-care", help="read-only PC health: disk, memory, processes and Settings links")
+    pc.add_argument("question", nargs="?", default="")
+    pc.add_argument("--json", action="store_true")
+    pc.set_defaults(func=cmd_pc_care)
+
+    wn = sub.add_parser("whats-new", help="release notes for the features in this build")
+    wn.add_argument("--json", action="store_true")
+    wn.add_argument("--html", action="store_true")
+    wn.set_defaults(func=cmd_whats_new)
+
+    bo = sub.add_parser("blackout", help="offline privacy mode: on, off, or status")
+    bo.add_argument("action", nargs="?", default="status", choices=["on", "off", "status"])
+    bo.add_argument("--config", help="TOML config path")
+    bo.add_argument("--json", action="store_true")
+    bo.set_defaults(func=cmd_blackout)
+
+    ls = sub.add_parser("lessons", help="reflection lessons: list or clear")
+    ls.add_argument("action", nargs="?", default="list", choices=["list", "clear"])
+    ls.add_argument("--app", default="", help="filter by foreground app")
+    ls.add_argument("--config", help="TOML config path")
+    ls.add_argument("--json", action="store_true")
+    ls.set_defaults(func=cmd_lessons)
+
+    dy = sub.add_parser("diary", help="deterministic daily markdown diary")
+    dy.add_argument("--recent", type=int, default=7)
+    dy.add_argument("--date", default="", help="YYYY-MM-DD")
+    dy.add_argument("--config", help="TOML config path")
+    dy.add_argument("--json", action="store_true")
+    dy.set_defaults(func=cmd_diary)
+
+    br = sub.add_parser("briefing", help="deterministic morning/daily briefing")
+    br.add_argument("--config", help="TOML config path")
+    br.add_argument("--json", action="store_true")
+    br.set_defaults(func=cmd_briefing)
+
+    docs = sub.add_parser("docs", help="local document RAG: ingest or ask")
+    docs.add_argument("--config", help="TOML config path")
+    docs.add_argument("--json", action="store_true")
+    dsub = docs.add_subparsers(dest="docs_cmd")
+    di = dsub.add_parser("ingest", help="ingest a local document into RAG")
+    di.add_argument("path")
+    da = dsub.add_parser("ask", help="query local ingested documents")
+    da.add_argument("question")
+    for leaf in dsub.choices.values():
+        leaf.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
+    docs.set_defaults(func=cmd_docs)
     return p
 
 
@@ -3051,6 +3145,25 @@ def cmd_memory(args) -> int:
                 print(f"error: no proposal {args.id}", file=sys.stderr)
                 return 1
             payload = {"ok": True, "fact": resolved}
+        elif action == "decay":
+            dry = bool(getattr(args, "dry_run", False))
+            res = store.decay(dry_run=dry)
+            payload = res
+            if not args.json:
+                print(
+                    f"decay (dry_run={dry}): checked={res['checked']} decayed={res['decayed']} "
+                    f"immune={res['immune']} below_threshold={res['below_threshold']}"
+                )
+                return 0
+        elif action == "continuity":
+            lines = store.continuity()
+            payload = {"continuity": lines}
+            if not args.json:
+                if not lines:
+                    print("no continuity hints yet")
+                for ln in lines:
+                    print(ln)
+                return 0
         else:
             if action == "proposals":
                 items = store.proposals()
@@ -3507,6 +3620,329 @@ def cmd_mcp(args):
     from .mcp import run
 
     run(args.http)
+
+
+def cmd_plugins(args):
+    """Manage user-authored plugins: voxclick plugins list|add|enable|disable|remove."""
+    from .tools.user_plugins import UserPluginManager
+
+    cmd = getattr(args, "plugins_cmd", None) or "list"
+    approved = bool(getattr(args, "yes", False))
+    mgr = UserPluginManager(approve=lambda _p: approved)
+    try:
+        if cmd == "list":
+            rows = mgr.status()
+            if not rows:
+                print("No user plugins. Copy src/voxclick/tools/plugin_example.py and run: voxclick plugins add <file> --yes")
+                return 0
+            for r in rows:
+                print(f"{r['name']:24s} {r['status']:14s} enabled={r['enabled']}  {r['summary']}")
+                if r["reason"]:
+                    print(f"    reason: {r['reason']}")
+            return 0
+        if cmd == "add":
+            rec = mgr.add(args.path)
+            if getattr(args, "enable", False):
+                mgr.set_enabled(rec.name, True)
+            print(f"Added '{rec.name}' (off by default). Status: {rec.status}")
+            if getattr(args, "enable", False):
+                print(f"Enabled '{rec.name}'.")
+            return 0
+        if cmd in ("enable", "disable"):
+            rec = mgr.set_enabled(args.name, cmd == "enable")
+            print(f"{args.name}: enabled={rec.enabled} status={rec.status}")
+            return 0
+        if cmd == "remove":
+            ok = mgr.remove(args.name)
+            print(f"{args.name}: {'removed' if ok else 'not found'}")
+            return 0
+        if cmd == "draft":
+            from .tools.user_plugins import create_plugin_draft
+
+            draft_path = create_plugin_draft(mgr.directory, args.name, args.description)
+            print(f"Draft written to {draft_path}. Review it before running: voxclick plugins add {draft_path} --yes")
+            return 0
+            return 0 if ok else 1
+    except (ValueError, PermissionError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    return 0
+
+
+def cmd_explain3d(args) -> int:
+    from . import explain3d
+    from .explain_lesson import LessonBook, LessonParser, lesson_book
+
+    if getattr(args, "lesson", False):
+        book = lesson_book()
+        worked = book.lesson_for(args.text) if args.text else None
+        if worked is None and book.lessons:
+            worked = book.lessons[0]
+        if worked is None:
+            print("no worked lessons installed")
+            return 1
+        token = explain3d.new_lesson(worked.question)
+        for i, beat in enumerate(LessonParser.beats(worked.script)):
+            explain3d.append_beat(beat.lines, beat.say, token)
+            explain3d.show_beat(i, token)
+        url = explain3d.lesson_url(token)
+        if not getattr(args, "url_only", False):
+            import webbrowser
+            webbrowser.open(url)
+        if getattr(args, "json", False):
+            print(json.dumps({"mode": "lesson", "title": worked.question, "url": url, "token": token}, indent=2))
+        else:
+            print(url)
+        return 0
+
+    hit = explain3d.resolve(args.text) if args.text else None
+    model = args.model or (hit["model"] if hit else "cube")
+    title = args.title or (hit["title"] if hit else "")
+    url = explain3d.serve_url(model, title=title)
+    if not getattr(args, "url_only", False):
+        import webbrowser
+
+        webbrowser.open(url)
+    if getattr(args, "json", False):
+        print(json.dumps({"model": model, "title": title, "url": url, "models": explain3d.names()}, indent=2))
+    else:
+        print(url)
+    return 0
+
+
+def cmd_webcam(args) -> int:
+    from . import webcam
+
+    as_json = bool(getattr(args, "json", False))
+    if not args.ask:
+        result = webcam.health(int(args.index))
+    else:
+        try:
+            result = asyncio.run(webcam.ask(args.ws, args.ask, index=int(args.index)))
+        except webcam.WebcamError as exc:
+            result = {"ok": False, "error": str(exc)}
+    if as_json:
+        print(json.dumps(result, indent=2))
+    else:
+        if result.get("ok") is False or result.get("error"):
+            print(f"webcam: {result.get('error', 'unavailable')}", file=sys.stderr)
+            return 1
+        if "frame" in result:
+            print(f"webcam frame {result['frame'][0]}x{result['frame'][1]} sent; events: {len(result['events'])}")
+        else:
+            print(f"webcam ready: {result['width']}x{result['height']} ({result['bytes']} bytes, in memory only)")
+    return 0 if result.get("ok") is not False and not result.get("error") else 1
+
+
+def _wav_to_pcm(path: str, sr: int = 16000) -> bytes:
+    import wave
+
+    with wave.open(path, "rb") as w:
+        pcm = w.readframes(w.getnframes())
+        if w.getframerate() != sr or w.getnchannels() != 1 or w.getsampwidth() != 2:
+            import numpy as np
+
+            x = np.frombuffer(pcm, dtype="<i2").astype(np.float32)
+            if w.getnchannels() > 1:
+                x = x.reshape(-1, w.getnchannels()).mean(axis=1)
+            if w.getframerate() != sr:
+                n = max(1, round(x.size * sr / w.getframerate()))
+                x = np.interp(np.linspace(0, x.size - 1, n), np.arange(x.size), x)
+            pcm = np.clip(x, -32768, 32767).astype("<i2").tobytes()
+        return pcm
+
+
+def cmd_voice_id(args) -> int:
+    from .audio.voice_id import VoiceId, VoiceIdError
+
+    cmd = getattr(args, "voice_id_cmd", None) or "status"
+    as_json = bool(getattr(args, "json", False))
+    mgr = VoiceId()
+    try:
+        if cmd == "status":
+            out = mgr.status()
+        elif cmd == "reset":
+            mgr.reset()
+            out = {"enrolled": False, "reset": True}
+        elif cmd == "enroll":
+            if len(args.file) < 3:
+                print("voice-id enroll needs at least three --file WAV samples", file=sys.stderr)
+                return 2
+            out = mgr.enroll([_wav_to_pcm(f) for f in args.file])
+        elif cmd == "verify":
+            if len(args.file) < 1:
+                print("voice-id verify needs one --file WAV sample", file=sys.stderr)
+                return 2
+            out = mgr.verify(_wav_to_pcm(args.file[0]))
+        else:
+            return 2
+    except (VoiceIdError, OSError, ValueError) as exc:
+        print(f"voice-id: {exc}", file=sys.stderr)
+        return 2
+    if as_json:
+        print(json.dumps(out, indent=2))
+    else:
+        print(json.dumps(out))
+    return 0
+
+
+def cmd_document(args) -> int:
+    from .documents import DocumentError, read
+
+    try:
+        data = read(args.path)
+    except DocumentError as exc:
+        print(f"document: {exc}", file=sys.stderr)
+        return 2
+    if getattr(args, "json", False):
+        print(json.dumps(data, ensure_ascii=False, indent=2))
+    else:
+        print(f"{data['title']} ({data['type']}, {data['items']} items, {data['chars']} chars"
+              + (", truncated" if data["truncated"] else "") + "):")
+        print(data["text"])
+    return 0
+
+
+def cmd_pc_care(args) -> int:
+    from .pc_care import diagnose
+
+    result = diagnose(args.question)
+    if getattr(args, "json", False):
+        print(json.dumps(result, indent=2))
+    else:
+        snap = result["health"]
+        print(f"OS: {snap['os']}")
+        for drive, info in snap["disks"].items():
+            print(f"Disk {drive}: {info['free_gb']} GB free of {info['total_gb']} GB ({info['used_pct']}% used)")
+        if snap["memory"]:
+            m = snap["memory"]
+            print(f"Memory: {m['free_gb']} GB free of {m['total_gb']} GB ({m['used_pct']}% used)")
+        for proc in snap["top_processes"]:
+            print(f"  {proc['name']}: {proc['mem_mb']} MB")
+        for link in result["links"]:
+            print(f"Setting: {link['title']} -> {link['uri']}")
+    return 0
+
+
+def cmd_whats_new(args) -> int:
+    from . import whats_new
+
+    if getattr(args, "html", False):
+        print(whats_new.render_html())
+    elif getattr(args, "json", False):
+        print(whats_new.notes(json_ready=True))
+    else:
+        print(whats_new.render_text())
+    return 0
+
+
+def cmd_blackout(args) -> int:
+    from .blackout import get_blackout_status, set_blackout
+
+    cfg = _config_from_args(args)
+    action = getattr(args, "action", "status")
+    if action == "on":
+        status = set_blackout(True, cfg=cfg)
+    elif action == "off":
+        status = set_blackout(False, cfg=cfg)
+    else:
+        status = get_blackout_status(cfg)
+    if getattr(args, "json", False):
+        print(json.dumps(status, indent=2))
+    else:
+        state = "ON" if status["enabled"] else "OFF"
+        print(f"blackout: {state} (source: {status['source']})")
+    return 0
+
+
+def cmd_lessons(args) -> int:
+    from .memory import MemoryStore
+    from .reflection import clear_lessons, list_lessons
+
+    cfg = _config_from_args(args)
+    store = MemoryStore(Path(cfg.data_dir) / "memory.db")
+    try:
+        action = getattr(args, "action", "list")
+        if action == "clear":
+            count = clear_lessons(store)
+            if getattr(args, "json", False):
+                print(json.dumps({"cleared": count}))
+            else:
+                print(f"cleared {count} lesson(s)")
+            return 0
+        items = list_lessons(store, app=getattr(args, "app", "") or "")
+        if getattr(args, "json", False):
+            print(json.dumps({"lessons": items}, indent=2))
+        else:
+            if not items:
+                print("no learned lessons yet")
+            for item in items:
+                print(f"- {item['content']} (conf={item['confidence']:.2f})")
+        return 0
+    finally:
+        store.close()
+
+
+def cmd_diary(args) -> int:
+    from .diary import DiaryStore
+
+    cfg = _config_from_args(args)
+    store = DiaryStore(cfg.data_dir)
+    day_str = str(getattr(args, "date", "") or "").strip()
+    if day_str:
+        text = store.read(day_str)
+        if getattr(args, "json", False):
+            print(json.dumps({"date": day_str, "text": text}, indent=2))
+        else:
+            print(text or f"no diary entry for {day_str}")
+        return 0
+    recent = store.recent(n=int(getattr(args, "recent", 7) or 7))
+    if getattr(args, "json", False):
+        print(json.dumps({"recent": recent}, indent=2))
+    else:
+        if not recent:
+            print("no diary entries yet")
+        for r in recent:
+            print(f"{r['date']}: {r['excerpt']}")
+    return 0
+
+
+def cmd_briefing(args) -> int:
+    from .briefing import generate_briefing
+    from .tools import ToolBelt
+
+    cfg = _config_from_args(args)
+    belt = ToolBelt.from_env()
+    res = generate_briefing(cfg, belt=belt)
+    if getattr(args, "json", False):
+        print(json.dumps(res, indent=2))
+    else:
+        print(res["text"])
+    return 0
+
+
+def cmd_docs(args) -> int:
+    from .rag import LocalRAGStore
+
+    cfg = _config_from_args(args)
+    store = LocalRAGStore(Path(cfg.data_dir) / "rag.db")
+    cmd = getattr(args, "docs_cmd", None)
+    if cmd == "ingest":
+        res = store.ingest_file(args.path)
+        if getattr(args, "json", False):
+            print(json.dumps(res, indent=2))
+        else:
+            print(f"ingested {res['title']}: {res['chunks']} chunk(s)")
+        return 0
+    if cmd == "ask":
+        res = store.ask(args.question)
+        if getattr(args, "json", False):
+            print(json.dumps(res, indent=2))
+        else:
+            print(res["answer"])
+        return 0
+    print("usage: voxclick docs {ingest <path> | ask <question>}", file=sys.stderr)
+    return 2
 
 
 def main(argv: list[str] | None = None) -> int:

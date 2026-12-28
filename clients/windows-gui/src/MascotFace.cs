@@ -126,7 +126,8 @@ internal sealed class MascotFace
         bool blinking,
         bool heart = false,
         bool musicPlaying = false,
-        string outfit = "None")
+        string outfit = "None",
+        string voiceStyle = "")
     {
         if (heart)
         {
@@ -169,8 +170,17 @@ internal sealed class MascotFace
         _rightEye.Background = eyeColor;
         _leftShine.Visibility = outfit == "Shades" ? Visibility.Collapsed : Visibility.Visible;
         _rightShine.Visibility = outfit == "Shades" ? Visibility.Collapsed : Visibility.Visible;
-        _leftCheek.Opacity = 0.85;
-        _rightCheek.Opacity = 0.85;
+        _leftCheek.Opacity = voiceStyle == "nixi" ? 1.0 : (voiceStyle == "operator" ? 0.35 : 0.85);
+        _rightCheek.Opacity = _leftCheek.Opacity;
+        if (voiceStyle == "operator")
+        {
+            _leftEye.Height *= 0.85;
+            _rightEye.Height *= 0.85;
+        }
+        else if (voiceStyle == "witty")
+        {
+            _rightEye.Height *= 0.88;
+        }
 
         var drive = Math.Clamp(level, 0, 1);
         switch (state)

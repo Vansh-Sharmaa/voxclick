@@ -726,7 +726,8 @@ public sealed class VoiceOverlayWindow : Window
             barTx.X = (0.5 + 0.5 * Math.Sin(_wavePhase * 0.14)) * travel;
             _activityBar.Opacity = 0.45 + 0.45 * Math.Abs(Math.Cos(_wavePhase * 0.14));
         }
-        _face.Update(state, _wavePhase, _smoothedLevel, blinking);
+        var voiceStyle = App.Current.GetService<AppState>()?.VoiceStyle ?? "";
+        _face.Update(state, _wavePhase, _smoothedLevel, blinking, voiceStyle: voiceStyle);
     }
 
     private SolidColorBrush BodyBrush() =>

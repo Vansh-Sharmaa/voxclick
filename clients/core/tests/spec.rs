@@ -101,6 +101,7 @@ fn client_payloads_fit_the_spec() {
             language: None,
             region: None,
             reference_image: None,
+            strict_action_policy: Some(true),
         },
     );
     let platforms: Vec<&str> = s["$defs"]["SessionCreate"]["properties"]["platform"]["enum"]

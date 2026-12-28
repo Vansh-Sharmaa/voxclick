@@ -91,6 +91,16 @@ public static class BrainRuntime
             return new BrainRuntimeInfo(bundled, moduleRoot);
         }
 
+        // A source checkout keeps its brain in .venv (make app, or the README's
+        // `python -m pip install -e .`). The PATH Python often is not the one
+        // the brain was installed into, so the checkout's own environment is
+        // tried before anything else on the machine.
+        var venv = VenvPython(moduleRoot);
+        if (venv != null && usable(venv, moduleRoot))
+        {
+            return new BrainRuntimeInfo(venv, moduleRoot);
+        }
+
         foreach (var candidate in PathCandidates)
         {
             if (usable(candidate, moduleRoot))
@@ -112,6 +122,32 @@ public static class BrainRuntime
                  })
         {
             var candidate = Path.GetFullPath(Path.Combine(baseDirectory, relative));
+            if (File.Exists(candidate))
+            {
+                return candidate;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>The Python inside a checkout's virtual environment, or null when there is none.</summary>
+    public static string? VenvPython(string? moduleRoot)
+    {
+        if (string.IsNullOrWhiteSpace(moduleRoot))
+        {
+            return null;
+        }
+
+        foreach (var relative in new[]
+                 {
+                     Path.Combine(".venv", "Scripts", "python.exe"),
+                     Path.Combine(".venv", "bin", "python"),
+                     Path.Combine("venv", "Scripts", "python.exe"),
+                     Path.Combine("venv", "bin", "python")
+                 })
+        {
+            var candidate = Path.GetFullPath(Path.Combine(moduleRoot, relative));
             if (File.Exists(candidate))
             {
                 return candidate;
@@ -159,7 +195,8 @@ public static class BrainRuntime
 
     public static string NotFoundMessage() =>
         "VoxClick could not find a Python that can run the brain. Install Python 3.11 or newer with the "
-        + "brain's dependencies, or set VOXCLICK_PYTHON to a python.exe that can import voxclick "
+        + "brain's dependencies (in the checkout: python -m venv .venv, then .venv\\Scripts\\python -m pip install -e .), "
+        + "or set VOXCLICK_PYTHON to a python.exe that can import voxclick "
         + $"(and {HomeVariable} to a checkout when running from source).";
 
     /// <summary>

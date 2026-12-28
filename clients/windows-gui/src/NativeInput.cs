@@ -251,14 +251,20 @@ internal static class NativeInput
         return SendAll(new[] { MouseInput(horizontal ? MouseEventFHWheel : MouseEventFWheel, unchecked((uint)delta)) });
     }
 
+    /// <summary>Gap between typed characters. Apps such as Windows 11 Notepad
+    /// drop or repeat characters when a whole sentence arrives in one
+    /// SendInput burst; 10 ms per character keeps their input queue in step
+    /// (about 100 characters a second, still faster than typing).</summary>
+    internal static int TypedCharGapMs = 10;
+
     /// <summary>Types text as Unicode key events (no clipboard, no PowerShell).</summary>
     public static bool SendText(string? text)
     {
         if (string.IsNullOrEmpty(text)) return true;
 
-        var inputs = new List<INPUT>(text.Length * 2);
         foreach (var ch in text)
         {
+            var inputs = new List<INPUT>(2);
             switch (ch)
             {
                 case '\r':
@@ -276,9 +282,12 @@ internal static class NativeInput
                     inputs.Add(UnicodeKey(ch, down: false));
                     break;
             }
+
+            if (!SendAll(inputs)) return false;
+            if (TypedCharGapMs > 0) System.Threading.Thread.Sleep(TypedCharGapMs);
         }
 
-        return SendAll(inputs);
+        return true;
     }
 
     /// <summary>

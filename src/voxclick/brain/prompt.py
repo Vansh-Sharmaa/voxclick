@@ -95,6 +95,22 @@ CONVERSATION_VOICE_PROMPT = """
 Conversation voice (the user is listening): use say "..." for anything they should hear. Keep each say line to one or two short, plain sentences (under about 160 characters), with no markdown, bullets, code, links or numbering. Sound like a calm assistant speaking aloud, not a status log: give one brief acknowledgment before a multi-step action and one short confirmation when you are done, but do not narrate every click. Never put a question or a sentence you need an answer to only in say if the task also needs a tool call; ask with say and stop.
 """
 
+VOICE_STYLE_PROMPTS: dict[str, str] = {
+    "": "",
+    "conversation": CONVERSATION_VOICE_PROMPT,
+    "operator": (
+        "\nStyle (operator): Be ultra-concise, direct, and technical. "
+        "Skip filler and report actions and results cleanly.\n"
+    ),
+    "calm": "\nStyle (calm): Use a steady, reassuring, unhurried tone in spoken replies.\n",
+    "witty": "\nStyle (witty): Be sharp, subtly witty, and articulate while staying concise and helpful.\n",
+    "nixi": "\nStyle (nixi): Be warm, friendly, and encouraging in spoken replies, keeping explanations simple and upbeat.\n",
+}
+
+
+def voice_style_prompt(voice_profile: str) -> str:
+    return VOICE_STYLE_PROMPTS.get(voice_profile or "", "")
+
 # Typed dependency graph for compound requests (Phase B). Appended only when
 # plans are enabled; the ordinary command grammar never changes.
 PLAN_PROMPT = """
@@ -389,7 +405,7 @@ def _cached_system_prompt(
     """
     platform = resolve_platform(platform)
     if lite_mode:
-        voice = CONVERSATION_VOICE_PROMPT if voice_profile == "conversation" else ""
+        voice = voice_style_prompt(voice_profile)
         plan_hint = LITE_PLAN_PROMPT if plans else ""
         remind_hint = REMIND_PROMPT if reminders else ""
         return LITE_PROMPT + voice + plan_hint + remind_hint + _language_hint(language)
@@ -409,7 +425,7 @@ def _cached_system_prompt(
         if guide:
             prompt = prompt.replace("radius R around X Y", "radius R (on the grid) around X Y")
     seen = DRAW_VISIBLE_NOTE if draw and draw_visible else ""
-    voice = CONVERSATION_VOICE_PROMPT if voice_profile == "conversation" else ""
+    voice = voice_style_prompt(voice_profile)
     plan_hint = PLAN_PROMPT if plans and not guide else ""
     tool_hint = NAMED_TOOLS_PROMPT if plans and named_tools and not guide else ""
     remind_hint = REMIND_PROMPT if reminders and not guide else ""

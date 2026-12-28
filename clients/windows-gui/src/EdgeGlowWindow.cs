@@ -23,7 +23,6 @@ internal static class EdgeGlowWindow
     private const int WsExTopmost = 0x00000008;
     private const int WsExNoActivate = 0x08000000;
     private const uint SwpNoActivate = 0x0010;
-    private const uint WdaExcludeFromCapture = 0x00000011;
     private const int SwShowNoActivate = 4;
     private const int SwHide = 0;
     private const int TimerId = 1;
@@ -127,7 +126,7 @@ internal static class EdgeGlowWindow
 
         if (_hwnd != IntPtr.Zero)
         {
-            try { SetWindowDisplayAffinity(_hwnd, WdaExcludeFromCapture); } catch { }
+            CaptureExclusion.Apply(_hwnd);
         }
     }
 
@@ -301,7 +300,6 @@ internal static class EdgeGlowWindow
     [DllImport("user32.dll")] private static extern IntPtr SetTimer(IntPtr hWnd, int nIDEvent, uint uElapse, IntPtr lpTimerFunc);
     [DllImport("user32.dll")] private static extern bool KillTimer(IntPtr hWnd, int uIDEvent);
     [DllImport("user32.dll")] private static extern bool DestroyWindow(IntPtr hWnd);
-    [DllImport("user32.dll")] private static extern bool SetWindowDisplayAffinity(IntPtr hwnd, uint dwAffinity);
     [DllImport("user32.dll")] private static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint dwFlags);
     [DllImport("user32.dll")] private static extern bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFO lpmi);
     [DllImport("user32.dll")] private static extern int GetSystemMetrics(int nIndex);

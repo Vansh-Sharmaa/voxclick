@@ -87,6 +87,9 @@ CREATE TABLE IF NOT EXISTS entities (
     relationship TEXT NOT NULL DEFAULT '',
     notes TEXT NOT NULL DEFAULT '',
     source TEXT NOT NULL DEFAULT 'user',
+    mention_count INTEGER NOT NULL DEFAULT 1,
+    last_seen REAL NOT NULL DEFAULT 0,
+    relations TEXT NOT NULL DEFAULT '[]',
     created_at REAL NOT NULL,
     updated_at REAL NOT NULL
 );
@@ -277,6 +280,13 @@ class MemoryStore:
     def _init(self) -> None:
         with self._raw() as con:
             con.executescript(SCHEMA)
+            cols = {r["name"] for r in con.execute("PRAGMA table_info(entities)").fetchall()}
+            if "mention_count" not in cols:
+                con.execute("ALTER TABLE entities ADD COLUMN mention_count INTEGER NOT NULL DEFAULT 1")
+            if "last_seen" not in cols:
+                con.execute("ALTER TABLE entities ADD COLUMN last_seen REAL NOT NULL DEFAULT 0")
+            if "relations" not in cols:
+                con.execute("ALTER TABLE entities ADD COLUMN relations TEXT NOT NULL DEFAULT '[]'")
             try:
                 con.execute("CREATE VIRTUAL TABLE IF NOT EXISTS facts_fts USING fts5(fact_id UNINDEXED, content)")
             except sqlite3.OperationalError:
@@ -801,7 +811,8 @@ class MemoryStore:
     # ------------------------------------------------------- entities/profile
     def upsert_entity(self, *, type: str = "person", canonical_name: str, aliases: list[str] | None = None,
                       identifiers: dict[str, Any] | None = None, relationship: str = "",
-                      notes: str = "", source: str = "user", entity_id: str | None = None) -> dict[str, Any]:
+                      notes: str = "", source: str = "user", entity_id: str | None = None,
+                      relations: list[dict[str, Any]] | None = None) -> dict[str, Any]:
         now = time.time()
         with self._connect() as con:
             existing = None
@@ -819,15 +830,27 @@ class MemoryStore:
                 except (TypeError, ValueError):
                     old_ids = {}
                 merged_ids = {**old_ids, **(identifiers or {})}
+                try:
+                    old_rels = json.loads(existing["relations"] or "[]") if "relations" in existing.keys() else []
+                except (TypeError, ValueError):
+                    old_rels = []
+                merged_rels = list(old_rels)
+                for rel in relations or []:
+                    if isinstance(rel, dict) and rel not in merged_rels:
+                        merged_rels.append(rel)
+                mentions = int(existing["mention_count"] or 1) + 1 if "mention_count" in existing.keys() else 1
                 con.execute(
                     "UPDATE entities SET canonical_name = ?, aliases = ?, identifiers = ?, relationship = ?, "
-                    "notes = ?, updated_at = ? WHERE id = ?",
+                    "notes = ?, mention_count = ?, last_seen = ?, relations = ?, updated_at = ? WHERE id = ?",
                     (
                         canonical_name or existing["canonical_name"],
                         json.dumps(merged_aliases),
                         json.dumps(merged_ids),
                         relationship or existing["relationship"],
                         notes or existing["notes"],
+                        mentions,
+                        now,
+                        json.dumps(merged_rels),
                         now,
                         existing["id"],
                     ),
@@ -836,17 +859,19 @@ class MemoryStore:
             else:
                 row_id = entity_id or "ent_" + uuid.uuid4().hex[:10]
                 con.execute(
-                    "INSERT INTO entities (id, type, canonical_name, aliases, identifiers, relationship, notes, source, created_at, updated_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    "INSERT INTO entities (id, type, canonical_name, aliases, identifiers, relationship, notes, source, "
+                    "mention_count, last_seen, relations, created_at, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         row_id, type, canonical_name, json.dumps(aliases or []), json.dumps(identifiers or {}),
-                        relationship, notes, source, now, now,
+                        relationship, notes, source, 1, now, json.dumps(list(relations or [])), now, now,
                     ),
                 )
             row = con.execute("SELECT * FROM entities WHERE id = ?", (row_id,)).fetchone()
             out = dict(row)
             out["aliases"] = json.loads(out["aliases"] or "[]")
             out["identifiers"] = json.loads(out["identifiers"] or "{}")
+            out["relations"] = json.loads(out.get("relations") or "[]")
             return out
 
     def list_entities(self, type: str | None = None) -> list[dict[str, Any]]:
@@ -862,8 +887,114 @@ class MemoryStore:
                 item = dict(row)
                 item["aliases"] = json.loads(item["aliases"] or "[]")
                 item["identifiers"] = json.loads(item["identifiers"] or "{}")
+                try:
+                    item["relations"] = json.loads(item.get("relations") or "[]")
+                except (TypeError, ValueError):
+                    item["relations"] = []
                 out.append(item)
             return out
+
+    def continuity(self, limit: int = 5) -> list[str]:
+        """Return 'Last time you were working on X…' lines from recent entities and facts."""
+        if not self.path.exists():
+            return []
+        lines: list[str] = []
+        seen: set[str] = set()
+        with self._connect() as con:
+            ent_rows = con.execute(
+                "SELECT * FROM entities ORDER BY COALESCE(NULLIF(last_seen, 0), updated_at) DESC LIMIT ?",
+                (max(1, limit * 2),),
+            ).fetchall()
+            for r in ent_rows:
+                name = str(r["canonical_name"] or "").strip()
+                if not name or name.lower() in seen:
+                    continue
+                seen.add(name.lower())
+                kind = str(r["type"] or "topic")
+                notes = str(r["notes"] or "").strip()
+                detail = f" ({_clip(notes, 70)})" if notes else ""
+                lines.append(f"Last time you were working on {name} [{kind}]{detail}.")
+                if len(lines) >= limit:
+                    return lines
+            fact_rows = con.execute(
+                "SELECT * FROM facts WHERE status = 'active' AND invalid_at IS NULL "
+                "AND category IN ('summary', 'project', 'task', 'fact') "
+                "ORDER BY updated_at DESC LIMIT ?",
+                (max(1, limit * 2),),
+            ).fetchall()
+            for f in fact_rows:
+                content = _clip(str(f["content"] or ""), 90)
+                if not content or content.lower() in seen:
+                    continue
+                seen.add(content.lower())
+                lines.append(f"Last time you were working on {content}")
+                if len(lines) >= limit:
+                    break
+        return lines
+
+    def decay(
+        self,
+        *,
+        half_life_days: float = 45.0,
+        floor: float = 0.1,
+        dry_run: bool = False,
+        now: float | None = None,
+    ) -> dict[str, Any]:
+        """Apply exponential confidence decay to eligible active facts.
+
+        Immune facts (never decayed):
+        - User-stated sources (e.g. ``user``, ``stated``, ``user-stated``, ``explicit``)
+        - High-confidence facts (``confidence >= 0.95``)
+        - Categories ``lesson`` and ``commitment``
+        Never touches ``commitments``, ``profile``, ``proposed``, or ``quarantined``.
+        """
+        if not self.path.exists():
+            return {"checked": 0, "decayed": 0, "immune": 0, "below_threshold": 0, "dry_run": dry_run}
+        ref = time.time() if now is None else float(now)
+        half_life = max(1.0, float(half_life_days))
+        floor_val = max(0.0, min(1.0, float(floor)))
+        checked = 0
+        decayed = 0
+        immune = 0
+        below_threshold = 0
+        updates: list[tuple[float, str]] = []
+        with self._connect() as con:
+            rows = con.execute(
+                "SELECT id, source, category, confidence, updated_at FROM facts "
+                "WHERE status = 'active' AND invalid_at IS NULL"
+            ).fetchall()
+            for r in rows:
+                checked += 1
+                src = str(r["source"] or "").strip().lower()
+                cat = str(r["category"] or "").strip().lower()
+                conf = float(r["confidence"] or 0.0)
+                if (
+                    src in {"user", "stated", "user-stated", "explicit"}
+                    or "user" in src
+                    or conf >= 0.95
+                    or cat in {"lesson", "commitment"}
+                ):
+                    immune += 1
+                    continue
+                updated_at = float(r["updated_at"] or ref)
+                age_days = max(0.0, (ref - updated_at) / 86400.0)
+                if age_days <= 0.0:
+                    continue
+                new_conf = max(floor_val, conf * (0.5 ** (age_days / half_life)))
+                if new_conf < conf - 1e-6:
+                    decayed += 1
+                    if new_conf < 0.4:
+                        below_threshold += 1
+                    updates.append((round(new_conf, 6), r["id"]))
+            if not dry_run and updates:
+                con.executemany("UPDATE facts SET confidence = ? WHERE id = ?", updates)
+        return {
+            "checked": checked,
+            "decayed": decayed,
+            "immune": immune,
+            "below_threshold": below_threshold,
+            "dry_run": dry_run,
+        }
 
     def set_profile(self, key: str, value: str, *, source: str = "user", confidence: float = 1.0) -> dict[str, Any]:
         now = time.time()

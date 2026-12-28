@@ -34,13 +34,12 @@ public sealed partial class App : Application
     {
         if (_windows.TryGetValue(name, out var existing) && existing.Content != null)
         {
-            existing.Activate();
+            existing.BringToForeground();
             return existing;
         }
 
         var window = factory();
-        // Keep VoxClick's own HUD out of screen captures (the agent never sees
-        // its own windows, and screen shares do not show them).
+        // Applies the "Show VoxClick in screenshots" setting to the new window.
         CaptureExclusion.Apply(window);
         ThemeManager.RegisterWindow(window);
         _windows[name] = window;
@@ -71,12 +70,22 @@ public sealed partial class App : Application
         if (_windows.TryGetValue(name, out var window))
         {
             try { window.ShowWindow(); } catch { }
-            window.Activate();
+            window.BringToForeground();
         }
     }
 
     public T? GetService<T>() where T : class
     {
         return _services?.GetService<T>();
+    }
+
+    public IntPtr WindowHandle(string name)
+    {
+        if (_windows.TryGetValue(name, out var window))
+        {
+            try { return WinRT.Interop.WindowNative.GetWindowHandle(window); } catch { }
+        }
+
+        return IntPtr.Zero;
     }
 }

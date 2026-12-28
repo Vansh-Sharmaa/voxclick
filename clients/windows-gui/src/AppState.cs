@@ -153,6 +153,8 @@ public sealed class AppState : INotifyPropertyChanged
     private string _approvalMode = "smart";
     private string _replyLanguage = "";
     private bool _voiceProfile = false;
+    private string _voiceStyle = "";
+    private bool _blackout = false;
     private DateTime _lastUpdateCheckUtc = DateTime.MinValue;
     private double[]? _pendingRegion;
     private string? _pendingReferenceImage;
@@ -169,6 +171,7 @@ public sealed class AppState : INotifyPropertyChanged
     private string? _brainNote = null;
     private bool _wantsLive = false;
     private bool _needsDisclosure = false;
+    private bool _showInScreenshots = false;
     private string? _answer = null;
     private string? _answerNote = null;
     private bool _answerIsProblem = false;
@@ -220,6 +223,11 @@ public sealed class AppState : INotifyPropertyChanged
     private readonly BrainProcessManager _brain;
     private readonly EngineProcessManager _engineProcess;
     private readonly EngineClient _engine;
+    // Live 3D lesson: the stage is a local page that speaks in step with VoxClick.
+    private string _lessonToken = "";
+    private string _lessonStagePort = "";
+    private bool _lessonActive;
+    private CancellationTokenSource? _lessonPollCts;
     private readonly Queue<(string Id, string Summary, double Countdown, string? ScopeKey, string? ScopeLabel)> _pendingConfirms = new();
     private OverlayManager? _overlay;
     private MediaPlayer? _testPlayer;
@@ -297,6 +305,7 @@ public sealed class AppState : INotifyPropertyChanged
         _personalCommands = new PersonalCommandStore();
         _engine = new EngineClient(dispatcher, ResolveEngineEndpointAsync);
         _speedFlags = SpeedFlags.FromEnvironment(settingsManager);
+        _showInScreenshots = _settingsManager.GetBool("showInScreenshots", false);
         _browser = new BrowserAutomation(enabled: _speedFlags.BrowserAutomation);
         _browserNavigator = new BrowserNavigator(_browser, _speedFlags.BrowserAutomation);
         _actionScheduler = new ActionScheduler(
@@ -517,6 +526,9 @@ public sealed class AppState : INotifyPropertyChanged
     public void OnVoiceTurnStarted()
     {
         try { _wakeListener?.Pause(); } catch { }
+        // Buddy-style readAhead: prime the planner with max_tokens=1 while the
+        // user is still talking so first headers are ready on transcript end.
+        try { _engine.SendReadaheadPrime(); } catch { }
         // Speculative context prep (Phase 3) & warm live session (Phase 5)
         // in parallel while the user is still speaking. Capture the frame and
         // the UIA tree together so the first vision step can reuse both (0 ms)
@@ -676,6 +688,30 @@ public sealed class AppState : INotifyPropertyChanged
     {
         get => _letModelSeeVoxClick;
         set { if (SetProperty(ref _letModelSeeVoxClick, value)) { _settingsManager.Set("letModelSeeVoxClick", value); CaptureChanged(); } }
+    }
+
+    public bool ShowInScreenshots
+    {
+        get => _showInScreenshots;
+        set
+        {
+            if (!SetProperty(ref _showInScreenshots, value)) return;
+            _settingsManager.Set("showInScreenshots", value);
+            CaptureExclusion.VisibleInScreenshots = value;
+        }
+    }
+
+    private bool _sidekickEnabled = true;
+
+    public bool SidekickEnabled
+    {
+        get => _sidekickEnabled;
+        set
+        {
+            if (!SetProperty(ref _sidekickEnabled, value)) return;
+            _settingsManager.Set("sidekickEnabled", value);
+            ClickIndicatorWindow.SidekickEnabled = value;
+        }
     }
 
     public bool DrawingOn
@@ -923,7 +959,7 @@ public sealed class AppState : INotifyPropertyChanged
         && !string.Equals(_ttsEngine, "azure", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>True when spoken replies use Azure neural TTS matched to the reply script.</summary>
-    public bool UseAzureVoice => string.Equals(_ttsEngine, "azure", StringComparison.OrdinalIgnoreCase);
+    public bool UseAzureVoice => !Blackout && string.Equals(_ttsEngine, "azure", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Azure Speech region (e.g. centralindia); the key lives in Credential Manager.</summary>
     public string AzureRegion
@@ -1092,6 +1128,52 @@ public sealed class AppState : INotifyPropertyChanged
             if (SetProperty(ref _voiceProfile, value))
             {
                 _settingsManager.Set("voiceProfile", value);
+                BrainSettingsChanged();
+            }
+        }
+    }
+
+    /// <summary>
+    /// Named voice style preset ("", "conversation", "operator", "calm", "witty", "nixi").
+    /// Maps to SystemSpeech.Rate / Kokoro speed and MascotFace expressions.
+    /// </summary>
+    public string VoiceStyle
+    {
+        get => _voiceStyle;
+        set
+        {
+            var norm = (value ?? "").Trim().ToLowerInvariant();
+            if (SetProperty(ref _voiceStyle, norm))
+            {
+                _settingsManager.Set("voiceStyle", norm);
+                VoiceRate = norm switch
+                {
+                    "operator" => 0.62,
+                    "calm" => 0.42,
+                    "witty" => 0.55,
+                    "nixi" => 0.52,
+                    _ => 0.50,
+                };
+                BrainSettingsChanged();
+            }
+        }
+    }
+
+    /// <summary>
+    /// Blackout / offline privacy mode: forces local LLM/STT/decider, disables CloudSpeech,
+    /// blocks outbound network tools, and displays a PRIVATE badge on the notch.
+    /// </summary>
+    public bool Blackout
+    {
+        get => _blackout;
+        set
+        {
+            if (SetProperty(ref _blackout, value))
+            {
+                _settingsManager.Set("blackout", value);
+                Environment.SetEnvironmentVariable("VOXCLICK_BLACKOUT", value ? "1" : "0");
+                VectorNotchWindow.SetBlackout(value);
+                OnPropertyChanged(nameof(UseAzureVoice));
                 BrainSettingsChanged();
             }
         }
@@ -1317,8 +1399,8 @@ public sealed class AppState : INotifyPropertyChanged
     {
         get
         {
-            var args = new List<string>(BrainLaunch.SpeechArguments(VoiceLocal, VoiceEngine, VoiceLanguage));
-            args.AddRange(BrainLaunch.VoiceProfileArguments(VoiceProfile));
+            var args = new List<string>(BrainLaunch.SpeechArguments(VoiceLocal || Blackout, VoiceEngine, VoiceLanguage));
+            args.AddRange(BrainLaunch.VoiceStyleArguments(VoiceStyle, VoiceProfile));
             args.AddRange(BrainLaunch.PlansArguments(Plans));
             args.AddRange(BrainLaunch.SingleWakeGateArguments());
             return args.ToArray();
@@ -1775,7 +1857,7 @@ public sealed class AppState : INotifyPropertyChanged
             var local = await LocalSpeech.TranscribeAsync(wavBytes).ConfigureAwait(false);
             if (LocalSpeech.ShouldUseTranscript(local, hasGeminiKey: true, preferLocalOnly: true))
             {
-                if (LooksLikeCloudTask(local.Text))
+                if (LooksLikeCloudTask(local.Text) || ShouldRouteToBrain(local.Text))
                 {
                     _dispatcher.TryEnqueue(() => Ask(local.Text));
                     return;
@@ -2094,6 +2176,7 @@ public sealed class AppState : INotifyPropertyChanged
             var integrationContext = string.Empty;
             var integrationBlock = _integrations.FormatPrompt();
             var repairsUsed = 0;
+            var pillShown = false;
             var stuckDetector = new AgentStuckDetector();
             // Fused UIA + OCR element map cache across the steps of this run.
             List<PerceptionElement>? cachedPerception = null;
@@ -2130,10 +2213,13 @@ public sealed class AppState : INotifyPropertyChanged
                 await Task.Delay(15, token);
                 trace.Mark("park");
 
-                statusPill = await GetStatusPillAsync(
+                // Kick the status pill off without awaiting it: the first show
+                // costs a UI frame (~170 ms), which overlaps the capture + UIA
+                // walk below instead of delaying the model request. It is
+                // awaited just before streaming starts.
+                var pillTask = GetStatusPillAsync(
                     "⚡ VoxClick",
                     pendingAudio != null ? "Listening..." : "Thinking...");
-                trace.Mark("pill");
 
                 const int maxVisionSteps = 14;
                 for (int step = 0; step < maxVisionSteps; step++)
@@ -2365,6 +2451,11 @@ public sealed class AppState : INotifyPropertyChanged
                         },
                     });
                     trace.Mark("payload");
+
+                    // Make sure the pill exists before tokens/actions start
+                    // touching it; by now its UI work has usually finished.
+                    statusPill = await pillTask;
+                    if (!pillShown) { pillShown = true; trace.Mark("pill"); }
 
                     // 4) Stream the call so the floating pill shows tokens as they arrive.
                     var lastPartial = string.Empty;
@@ -3966,6 +4057,27 @@ public sealed class AppState : INotifyPropertyChanged
             @"\b(gmail|e-?mails?|mails?|inbox|calendar|weather|news|imap|smtp)\b",
             System.Text.RegularExpressions.RegexOptions.IgnoreCase);
 
+    /// <summary>
+    /// Requests owned by the Python brain rather than the GUI screen-vision loop:
+    /// model-driven 3D lessons, durable memory, reminders/schedules, diary and
+    /// briefings. Without this gate the vision loop answered them with a chat
+    /// reply and the brain's features were unreachable from the command box.
+    /// </summary>
+    private static readonly System.Text.RegularExpressions.Regex BrainNativeTaskPattern = new(
+        @"(?ix)" +
+        @"(?:(?:hey|ok|okay|hi)\s+(?:voxclick\b[,:\s]*|)[,:\s]*|voxclick\b[,:\s]*|please\s+|can\s+you\s+)*" +
+        @"(?:" +
+        @"(?:explain|teach\s+me(?:\s+how)?|show\s+me\s+how|walk\s+me\s+through)\b.*\b(?:works?|in\s+3-?d|3-?d)\b" +
+        @"|\b(?:in\s+3-?d|as\s+a\s+3-?d\s+model|3-?d\s+(?:explainer|lesson|model\s+of))\b" +
+        @"|\b(?:remember\s+that|what\s+do\s+you\s+remember|recall\s+that|forget\s+that)\b|^remember\b" +
+        @"|\b(?:remind\s+me|set\s+(?:a\s+)?reminder|every\s+\d+\s+(?:minutes?|hours?))\b" +
+        @"|\b(?:morning\s+briefing|daily\s+briefing|what\s+did\s+(?:we|i)\s+do\s+yesterday)\b" +
+        @")",
+        System.Text.RegularExpressions.RegexOptions.Compiled);
+
+    private static bool ShouldRouteToBrain(string? text) =>
+        !string.IsNullOrWhiteSpace(text) && BrainNativeTaskPattern.IsMatch(text.Trim());
+
     private void ShowEnginePill(string header, string message)
     {
         if (string.IsNullOrWhiteSpace(message)) return;
@@ -4325,9 +4437,9 @@ public sealed class AppState : INotifyPropertyChanged
                 return;
         }
 
-        // Cloud/account tasks (mail, calendar, ...) go to the brain's own
-        // tools so a missing credential or folder is reported in one turn.
-        if (!LooksLikeCloudTask(trimmed) && RunDynamicAiAction(trimmed))
+        // Cloud/account and brain-native tasks (3D lessons, memory, reminders,
+        // briefing) go to the brain's own tools so they report real outcomes.
+        if (!LooksLikeCloudTask(trimmed) && !ShouldRouteToBrain(trimmed) && RunDynamicAiAction(trimmed))
         {
             return;
         }
@@ -5018,6 +5130,37 @@ public sealed class AppState : INotifyPropertyChanged
     /// <summary>True when VoxClick is allowed to send real mouse/keyboard input.</summary>
     private bool CanActNow() => ActionGate.CanAct(Mode);
 
+    /// <summary>
+    /// Hides the command box before a local input action (type, press, scroll)
+    /// and waits until Windows has handed focus back to the app the user was
+    /// in. Without this the synthetic input lands in VoxClick's own box (or is
+    /// dropped by the focused button) while the status still says it typed.
+    /// </summary>
+    private async Task ParkCommandBoxForInputAsync(CancellationToken token = default)
+    {
+        var app = Microsoft.UI.Xaml.Application.Current as App;
+        if (app == null) return;
+        var box = app.WindowHandle("commandBox");
+        if (box == IntPtr.Zero) return;
+        await OnUiAsync(() =>
+        {
+            app.ParkWindow("commandBox");
+            return true;
+        });
+        for (var i = 0; i < 12; i++)
+        {
+            token.ThrowIfCancellationRequested();
+            if (WindowLayout.ForegroundWindow() != box) break;
+            await Task.Delay(10, token).ConfigureAwait(false);
+        }
+    }
+
+    private static void RestoreCommandBox()
+    {
+        var app = Microsoft.UI.Xaml.Application.Current as App;
+        app?.RestoreWindow("commandBox");
+    }
+
     private static string BoundForPrompt(string? text, int maxChars)
     {
         var value = text ?? string.Empty;
@@ -5183,7 +5326,7 @@ public sealed class AppState : INotifyPropertyChanged
     private async Task<bool> RunModelFallbackAsync(string originalCommand, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        if (!LooksLikeCloudTask(originalCommand))
+        if (!LooksLikeCloudTask(originalCommand) && !ShouldRouteToBrain(originalCommand))
         {
             var vision = StartDynamicAiAction(originalCommand, null);
             if (vision != null)
@@ -5324,10 +5467,13 @@ public sealed class AppState : INotifyPropertyChanged
             return LocalOutcome.Cancelled;
         }
 
+        await ParkCommandBoxForInputAsync(token).ConfigureAwait(false);
         var count = 1;
         var digits = new string(direction.Where(char.IsDigit).ToArray());
         if (int.TryParse(digits, out var parsedCount)) count = Math.Clamp(parsedCount, 1, 20);
-        if (!NativeInput.Scroll(direction.StartsWith("up") ? 360 * count : -360 * count))
+        var scrolled = NativeInput.Scroll(direction.StartsWith("up") ? 360 * count : -360 * count);
+        RestoreCommandBox();
+        if (!scrolled)
         {
             Label = BuddyState.Error;
             LabelText = "Could not scroll";
@@ -5355,7 +5501,10 @@ public sealed class AppState : INotifyPropertyChanged
             return LocalOutcome.Cancelled;
         }
 
-        if (NativeInput.SendKey(key))
+        await ParkCommandBoxForInputAsync(token).ConfigureAwait(false);
+        var pressed = NativeInput.SendKey(key);
+        RestoreCommandBox();
+        if (pressed)
         {
             Label = BuddyState.Done;
             LabelText = $"Pressed {key}";
@@ -5384,7 +5533,10 @@ public sealed class AppState : INotifyPropertyChanged
             return LocalOutcome.Cancelled;
         }
 
-        if (!NativeInput.SendText(payload))
+        await ParkCommandBoxForInputAsync(token).ConfigureAwait(false);
+        var typed = NativeInput.SendText(payload);
+        RestoreCommandBox();
+        if (!typed)
         {
             Label = BuddyState.Error;
             LabelText = "Could not type text";
@@ -6190,6 +6342,32 @@ public sealed class AppState : INotifyPropertyChanged
                 await OnUiAsync(() => { ClearRunHistory(); return true; }).ConfigureAwait(false);
                 SetVoiceStatus("History cleared");
                 return LocalOutcome.Done;
+            case "clock_time":
+            case "clock_date":
+            case "clock_day":
+            {
+                var now = DateTime.Now;
+                var culture = System.Globalization.CultureInfo.InvariantCulture;
+                var answer = target switch
+                {
+                    "clock_time" => $"It is {now.ToString("h:mm tt", culture)}.",
+                    "clock_date" => $"Today is {now.ToString("dddd, MMMM d, yyyy", culture)}.",
+                    _ => $"Today is {now.ToString("dddd", culture)}.",
+                };
+                await OnUiAsync(() =>
+                {
+                    Label = BuddyState.Done;
+                    LabelText = answer;
+                    Answer = answer;
+                    AnswerNote = string.Empty;
+                    AnswerIsProblem = false;
+                    OnPropertyChanged(nameof(SendingText));
+                    _overlay?.ShowAnswer(answer, spoken: VoiceOn);
+                    if (VoiceOn) Speak(answer);
+                    return true;
+                }).ConfigureAwait(false);
+                return LocalOutcome.Done;
+            }
         }
         return LocalOutcome.Failed;
     }
@@ -7226,6 +7404,66 @@ public sealed class AppState : INotifyPropertyChanged
     public bool CancelTask(string taskId) => _engine.SendTaskCancel(taskId);
 
     public void InsertAnswer(string text) => _engine.SendAnswerInsert(text);
+    public void ShowExplainer3D(string text, string model = "", string title = "", string note = "")
+        => _engine.SendExplain3DShow(text, model, title, note);
+
+    /// <summary>Open a model-driven live 3D lesson ("explain how X works").</summary>
+    public void ShowLesson(string question) => _engine.SendExplain3DShow(question);
+
+    /// <summary>Pause, resume, rewind, replay, slow down, speed up or close the 3D lesson.</summary>
+    public void LessonControl(string action)
+    {
+        if (action == "close")
+        {
+            StopSpeaking();
+            _lessonActive = false;
+            StopLessonUiPoll();
+        }
+        _engine.SendExplain3DControl(action);
+    }
+
+    private void StartLessonUiPoll()
+    {
+        StopLessonUiPoll();
+        if (string.IsNullOrEmpty(_lessonToken) || string.IsNullOrEmpty(_lessonStagePort)) return;
+        var cts = new CancellationTokenSource();
+        _lessonPollCts = cts;
+        _ = Task.Run(async () =>
+        {
+            using var http = new System.Net.Http.HttpClient { Timeout = TimeSpan.FromMilliseconds(600) };
+            while (!cts.IsCancellationRequested && _lessonActive)
+            {
+                try
+                {
+                    var json = await http.GetStringAsync(
+                        $"http://127.0.0.1:{_lessonStagePort}/api/events?token={Uri.EscapeDataString(_lessonToken)}",
+                        cts.Token);
+                    using var doc = JsonDocument.Parse(json);
+                    if (doc.RootElement.TryGetProperty("events", out var events) &&
+                        events.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var ev in events.EnumerateArray())
+                        {
+                            var action = ev.TryGetProperty("action", out var a) ? a.GetString() : "";
+                            if (string.IsNullOrEmpty(action)) continue;
+                            // The browser stage already applied the control locally;
+                            // echo it to the brain so speech and lesson state stay in step.
+                            _engine.SendExplain3DControl(action);
+                        }
+                    }
+                }
+                catch { }
+                try { await Task.Delay(350, cts.Token); } catch { break; }
+            }
+        });
+    }
+
+    private void StopLessonUiPoll()
+    {
+        try { _lessonPollCts?.Cancel(); } catch { }
+        _lessonPollCts?.Dispose();
+        _lessonPollCts = null;
+    }
 
     public void StartAudio() => _engine.SendAudioStart();
 
@@ -7754,6 +7992,61 @@ public sealed class AppState : INotifyPropertyChanged
             Speak(text);
         };
         _engine.Confirm += QueueConfirm;
+        _engine.Explain3DOpen += data =>
+        {
+            var url = data.GetProperty("url").GetString();
+            if (string.IsNullOrWhiteSpace(url)) return;
+            var mode = data.TryGetProperty("mode", out var m) ? m.GetString() : "";
+            _lessonToken = data.TryGetProperty("token", out var t) ? t.GetString() ?? "" : "";
+            _lessonActive = mode == "lesson" && !string.IsNullOrEmpty(_lessonToken);
+            var uri = new Uri(url);
+            _lessonStagePort = uri.IsLoopback ? uri.Port.ToString() : "";
+            try
+            {
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url)
+                {
+                    UseShellExecute = true
+                });
+                SetVoiceStatus(_lessonActive ? "3D lesson opened" : "3D explainer opened");
+            }
+            catch { }
+            if (_lessonActive) StartLessonUiPoll();
+            else StopLessonUiPoll();
+        };
+        _engine.Explain3DBeat += data =>
+        {
+            var action = data.TryGetProperty("action", out var a) ? a.GetString() ?? "" : "";
+            var say = data.TryGetProperty("say", out var s) ? s.GetString() ?? "" : "";
+            var title = data.TryGetProperty("title", out var ti) ? ti.GetString() ?? "" : "";
+            if (action == "close")
+            {
+                StopSpeaking();
+                _lessonActive = false;
+                StopLessonUiPoll();
+                SetVoiceStatus("3D lesson closed");
+                return;
+            }
+            if (action == "pause" || action == "pace")
+            {
+                if (action == "pause") StopSpeaking();
+                SetVoiceStatus($"3D lesson {action}");
+                return;
+            }
+            if (action == "done")
+            {
+                SetVoiceStatus("3D lesson finished");
+                return;
+            }
+            if (!string.IsNullOrWhiteSpace(title))
+            {
+                SetVoiceStatus($"3D lesson: {title}");
+            }
+            if (!string.IsNullOrWhiteSpace(say))
+            {
+                StopSpeaking();
+                Speak(say);
+            }
+        };
 
         _engine.Error += error =>
         {
@@ -8625,6 +8918,7 @@ public sealed class AppState : INotifyPropertyChanged
         Countdown = _settingsManager.GetInt("countdown", 3);
         ShowBuddy = _settingsManager.GetBool("showBuddy", true);
         FollowCursor = _settingsManager.GetBool("followCursor", true);
+        SidekickEnabled = _settingsManager.GetBool("sidekickEnabled", true);
         Speed = _settingsManager.GetDouble("speed", 0.5);
         LetModelSeeVoxClick = _settingsManager.GetBool("letModelSeeVoxClick", true);
         DrawingOn = _settingsManager.GetBool("drawingOn", true);
@@ -8659,6 +8953,13 @@ public sealed class AppState : INotifyPropertyChanged
         ApprovalMode = _settingsManager.Get("approvalMode", "smart");
         ReplyLanguage = _settingsManager.Get("replyLanguage", "");
         VoiceProfile = _settingsManager.GetBool("voiceProfile", false);
+        _voiceStyle = _settingsManager.Get("voiceStyle", "");
+        _blackout = _settingsManager.GetBool("blackout", false);
+        if (_blackout)
+        {
+            Environment.SetEnvironmentVariable("VOXCLICK_BLACKOUT", "1");
+            VectorNotchWindow.SetBlackout(true);
+        }
         if (DateTime.TryParse(
                 _settingsManager.Get("lastUpdateCheckUtc", ""),
                 null,

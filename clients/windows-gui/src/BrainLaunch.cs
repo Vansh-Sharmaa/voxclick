@@ -244,6 +244,17 @@ public static class BrainLaunch
             : Array.Empty<string>();
     }
 
+    /// <summary>--voice-profile for the brain from a named preset (or fallback to bool).</summary>
+    public static string[] VoiceStyleArguments(string? style, bool conversationFallback = false)
+    {
+        var clean = (style ?? "").Trim().ToLowerInvariant();
+        if (!string.IsNullOrEmpty(clean))
+        {
+            return new[] { "--voice-profile", clean };
+        }
+        return VoiceProfileArguments(conversationFallback);
+    }
+
     /// <summary>--no-plans when the user turns typed plans off (the brain default is on).</summary>
     public static string[] PlansArguments(bool plans)
     {

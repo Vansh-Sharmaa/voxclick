@@ -183,6 +183,9 @@ fn client_payloads_round_trip_with_every_field() {
     check::<AnswerInsert>(&s, "AnswerInsert");
     check::<DrawEvent>(&s, "DrawEvent");
     check::<ApprovalSet>(&s, "ApprovalSet");
+    check::<WebcamFrame>(&s, "WebcamFrame");
+    check::<Explain3DShow>(&s, "Explain3DShow");
+    check::<Explain3DControl>(&s, "Explain3DControl");
 }
 
 #[test]

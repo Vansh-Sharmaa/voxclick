@@ -77,6 +77,9 @@ pub struct SessionCreate {
     /// One-shot base64 reference image for the first task.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reference_image: Option<String>,
+    /// Buddy-style strict action policy: refuse unrequested risky shortcuts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strict_action_policy: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -388,6 +391,27 @@ pub struct DrawEvent {
     pub by: Option<DrawBy>,
 }
 
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct WebcamFrame {
+    pub jpeg: String,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Explain3DShow {
+    pub text: Option<String>,
+    pub model: Option<String>,
+    pub title: Option<String>,
+    pub note: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Explain3DControl {
+    pub action: String,
+}
+
 /// A decoded client event, as the brain receives it.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ClientEvent {
@@ -412,6 +436,10 @@ pub enum ClientEvent {
     AnswerInsert(AnswerInsert),
     DrawEvent(DrawEvent),
     ApprovalSet(ApprovalSet),
+    ReadaheadPrime,
+    WebcamFrame(WebcamFrame),
+    Explain3DShow(Explain3DShow),
+    Explain3DControl(Explain3DControl),
 }
 
 /// One received text frame: the envelope's fields and the decoded event.
@@ -452,6 +480,10 @@ impl ClientEvent {
             ev::ANSWER_INSERT => ClientEvent::AnswerInsert(d(kind, data)?),
             ev::DRAW_EVENT => ClientEvent::DrawEvent(d(kind, data)?),
             ev::APPROVAL_SET => ClientEvent::ApprovalSet(d(kind, data)?),
+            ev::READAHEAD_PRIME => d::<Empty>(kind, data).map(|_| ClientEvent::ReadaheadPrime)?,
+            ev::WEBCAM_FRAME => ClientEvent::WebcamFrame(d(kind, data)?),
+            ev::EXPLAIN3D_SHOW => ClientEvent::Explain3DShow(d(kind, data)?),
+            ev::EXPLAIN3D_CONTROL => ClientEvent::Explain3DControl(d(kind, data)?),
             other if BRAIN_TO_CLIENT.contains(&other) => return Err(format!("{other} goes brain to client")),
             other => return Err(format!("unknown event {other}")),
         })
@@ -481,6 +513,10 @@ impl ClientEvent {
             ClientEvent::AnswerInsert(_) => ev::ANSWER_INSERT,
             ClientEvent::DrawEvent(_) => ev::DRAW_EVENT,
             ClientEvent::ApprovalSet(_) => ev::APPROVAL_SET,
+            ClientEvent::ReadaheadPrime => ev::READAHEAD_PRIME,
+            ClientEvent::WebcamFrame(_) => ev::WEBCAM_FRAME,
+            ClientEvent::Explain3DShow(_) => ev::EXPLAIN3D_SHOW,
+            ClientEvent::Explain3DControl(_) => ev::EXPLAIN3D_CONTROL,
         }
     }
 }

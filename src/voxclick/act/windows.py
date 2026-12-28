@@ -159,6 +159,10 @@ VK_NAMES.update(
         "volumeup": 0xAF,
         "volumedown": 0xAE,
         "mute": 0xAD,
+        "mediaprev": 0xB1,
+        "medianext": 0xB0,
+        "mediaplaypause": 0xB3,
+        "mediastop": 0xB2,
         # Meta/Super is called cmd in the shared grammar; option is Alt.
         "cmd": 0x5B,
         "shift": 0xA0,

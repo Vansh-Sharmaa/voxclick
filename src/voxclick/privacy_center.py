@@ -146,13 +146,17 @@ def collect_report(cfg: Config) -> dict[str, Any]:
     except Exception:
         pass
 
-    # 7. Destinations
+    # 7. Destinations & blackout state
+    from .blackout import get_blackout_status
+
+    blackout_status = get_blackout_status(cfg)
     destinations = {
         "provider": cfg.provider,
         "decider": cfg.decider,
         "fallback_providers": list(getattr(cfg, "fallback_providers", []) or []),
         "offline_provider": getattr(cfg, "offline_provider", "") or "",
         "lite_mode": bool(getattr(cfg, "lite_mode", False)),
+        "blackout": bool(blackout_status.get("enabled", False)),
         "app_notes": bool(getattr(cfg, "app_notes", True)),
         "approval_mode": getattr(cfg, "approval_mode", "smart"),
     }
@@ -169,6 +173,7 @@ def collect_report(cfg: Config) -> dict[str, Any]:
             "proposals_count": proposals_count,
             "quarantine_count": quarantine_count,
         },
+        "blackout": blackout_status,
         "app_notes": app_notes,
         "routines": routines_info,
         "skills": skills_info,

@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import math
 import re
+import time
 from dataclasses import dataclass
 
 from .act.keys import parse_combo
@@ -219,6 +220,123 @@ _SCHEDULED_TASK = re.compile(
     re.I,
 )
 
+# Instant OS controls that must never reach a model (OpenUltron-style <0.1 s
+# local commands). Only system-level chords live here: browser-only shortcuts
+# stay in _SHORTCUT/_BROWSER_ONLY, and destructive chords (alt+f4, ctrl+w,
+# shift+delete) are deliberately excluded so they go through ActionPolicy.
+_SYSTEM_COMMANDS: dict[str, tuple[str, ...]] = {
+    "volume up": ("volumeup",),
+    "turn volume up": ("volumeup",),
+    "turn up the volume": ("volumeup",),
+    "turn the volume up": ("volumeup",),
+    "increase volume": ("volumeup",),
+    "increase the volume": ("volumeup",),
+    "louder": ("volumeup",),
+    "volume down": ("volumedown",),
+    "turn volume down": ("volumedown",),
+    "turn down the volume": ("volumedown",),
+    "turn the volume down": ("volumedown",),
+    "decrease volume": ("volumedown",),
+    "decrease the volume": ("volumedown",),
+    "lower volume": ("volumedown",),
+    "lower the volume": ("volumedown",),
+    "quieter": ("volumedown",),
+    "mute": ("mute",),
+    "unmute": ("mute",),
+    "mute sound": ("mute",),
+    "mute the sound": ("mute",),
+    "mute audio": ("mute",),
+    "mute volume": ("mute",),
+    "play": ("mediaplaypause",),
+    "pause": ("mediaplaypause",),
+    "play pause": ("mediaplaypause",),
+    "play/pause": ("mediaplaypause",),
+    "toggle play": ("mediaplaypause",),
+    "toggle music": ("mediaplaypause",),
+    "pause music": ("mediaplaypause",),
+    "pause the music": ("mediaplaypause",),
+    "pause video": ("mediaplaypause",),
+    "pause the video": ("mediaplaypause",),
+    "resume": ("mediaplaypause",),
+    "resume music": ("mediaplaypause",),
+    "resume video": ("mediaplaypause",),
+    "next track": ("medianext",),
+    "next song": ("medianext",),
+    "skip track": ("medianext",),
+    "skip song": ("medianext",),
+    "previous track": ("mediaprev",),
+    "previous song": ("mediaprev",),
+    "prev track": ("mediaprev",),
+    "prev song": ("mediaprev",),
+    "last track": ("mediaprev",),
+    "last song": ("mediaprev",),
+    "restart song": ("mediaprev",),
+    "maximize": ("cmd", "up"),
+    "maximize window": ("cmd", "up"),
+    "maximize the window": ("cmd", "up"),
+    "maximise": ("cmd", "up"),
+    "maximise window": ("cmd", "up"),
+    "minimize": ("cmd", "down"),
+    "minimize window": ("cmd", "down"),
+    "minimize the window": ("cmd", "down"),
+    "minimise": ("cmd", "down"),
+    "minimise window": ("cmd", "down"),
+    "restore window": ("cmd", "down"),
+    "restore the window": ("cmd", "down"),
+    "snap left": ("cmd", "left"),
+    "snap window left": ("cmd", "left"),
+    "snap the window left": ("cmd", "left"),
+    "move window left": ("cmd", "left"),
+    "snap right": ("cmd", "right"),
+    "snap window right": ("cmd", "right"),
+    "snap the window right": ("cmd", "right"),
+    "move window right": ("cmd", "right"),
+    "show desktop": ("cmd", "d"),
+    "go to desktop": ("cmd", "d"),
+    "task view": ("cmd", "tab"),
+    "show task view": ("cmd", "tab"),
+    "lock screen": ("cmd", "l"),
+    "lock the screen": ("cmd", "l"),
+    "switch window": ("alt", "tab"),
+    "switch windows": ("alt", "tab"),
+    "next window": ("alt", "tab"),
+    "cycle windows": ("alt", "tab"),
+}
+
+
+# Multilingual instant system phrases: exact canonical mappings checked before
+# the English table. Command lines stay English on every language.
+_LOCALIZED_SYSTEM: dict[str, str] = {
+    "sube el volumen": "volume up",
+    "baja el volumen": "volume down",
+    "silencia": "mute",
+    "silenciar": "mute",
+    "sube le son": "volume up",
+    "baisse le volume": "volume down",
+    "montre le bureau": "show desktop",
+    "lauter": "volume up",
+    "leiser": "volume down",
+    "stumm": "mute",
+    "आवाज़ बढ़ाओ": "volume up",
+    "आवाज़ घटाओ": "volume down",
+    "म्यूट करो": "mute",
+    "आवाज़ बंद करो": "mute",
+    "स्क्रीन लॉक करो": "lock screen",
+    "音量增大": "volume up",
+    "音量减小": "volume down",
+    "静音": "mute",
+    "ボリュームを上げて": "volume up",
+    "ボリュームを下げて": "volume down",
+    "음량 올려": "volume up",
+    "음량 낮춰": "volume down",
+}
+
+
+def _match_system_command(low: str) -> Intent | None:
+    """Zero-model-call system chord for an exact spoken phrase."""
+    keys = _SYSTEM_COMMANDS.get(" ".join(low.split()))
+    return Intent("press", keys=keys) if keys else None
+
 
 def _match_remind(s: str) -> Intent | None:
     from .schedules import parse_schedule
@@ -271,6 +389,74 @@ def match_scheduled_task(text: str) -> Intent | None:
     if len(instruction) > 300:
         return None
     return Intent("remind", text=instruction, when=when, task=True)
+
+
+_CLOCK_TIME = frozenset({
+    "what time is it", "what's the time", "whats the time", "what is the time",
+    "what time is it now", "tell me the time", "time please", "current time",
+    "what is the current time", "what's the current time", "the time",
+})
+_CLOCK_DATE = frozenset({
+    "what's today's date", "whats today's date", "what is today's date",
+    "what's the date", "whats the date", "what is the date", "today's date",
+    "what date is it", "what date is today", "what is today's date today",
+    "what's the date today", "whats the date today", "date today", "current date",
+    "what is the current date", "what's the current date",
+})
+_CLOCK_DAY = frozenset({
+    "what day is it", "what day is today", "what's today", "whats today",
+    "what day is it today", "which day is it", "what's the day", "whats the day",
+})
+_CLOCK_EXCLUDE = re.compile(
+    r"\b(?:tomorrow|yesterday|next|last|birthday|anniversary|holiday|calendar|schedule|reminder|"
+    r"appointment|meeting|did\s+(?:we|i|you)|about|\d{4})\b",
+    re.I,
+)
+_CLOCK_TIME_RE = re.compile(
+    r"\b(?:what(?:'s|\s+is)?\s+(?:the\s+)?time|current\s+time|tell\s+me\s+the\s+time|time\s+please|what\s+time\s+is\s+it)\b",
+    re.I,
+)
+_CLOCK_DATE_RE = re.compile(
+    r"\b(?:what(?:'s|\s+is)?\s+(?:the\s+)?(?:date|today'?s\s+date)|which\s+date|current\s+date|"
+    r"today'?s\s+date|what\s+date|date\s+today)\b",
+    re.I,
+)
+_CLOCK_DAY_RE = re.compile(
+    r"\b(?:what(?:'s|\s+is)?\s+(?:the\s+)?(?:day|today)|which\s+day|today'?s\s+day|what\s+day)\b",
+    re.I,
+)
+
+
+def _match_clock(s: str, now: float | None = None) -> Intent | None:
+    """Local time/date/day answers with zero model call and zero network."""
+    from datetime import datetime
+
+    # The session passes its monotonic clock as `now`; only an epoch-sized
+    # value is a wall clock. Otherwise read the system time directly.
+    wall = now if (now is not None and now > 1_000_000_000) else time.time()
+    low = " ".join(s.lower().replace("’", "'").split()).strip(" ?!.")
+    kind = None
+    if low in _CLOCK_TIME:
+        kind = "time"
+    elif low in _CLOCK_DATE:
+        kind = "date"
+    elif low in _CLOCK_DAY:
+        kind = "day"
+    elif not _CLOCK_EXCLUDE.search(low):
+        if _CLOCK_DATE_RE.search(low):
+            kind = "date"
+        elif _CLOCK_DAY_RE.search(low):
+            kind = "day"
+        elif _CLOCK_TIME_RE.search(low):
+            kind = "time"
+    if kind is None:
+        return None
+    dt = datetime.fromtimestamp(wall)
+    if kind == "time":
+        return Intent("clock", answer="It is " + dt.strftime("%I:%M %p").lstrip("0") + ".")
+    if kind == "date":
+        return Intent("clock", answer="Today is " + dt.strftime("%A, %B ") + str(dt.day) + dt.strftime(", %Y") + ".")
+    return Intent("clock", answer="Today is " + dt.strftime("%A") + ".")
 
 
 def _match_calculate(s: str) -> Intent | None:
@@ -516,8 +702,20 @@ def match(
     if not s:
         return None
     low = s.lower()
+    if clock := _match_clock(low, now):
+        return clock
     if scheduled := match_scheduled_task(s):
         return scheduled
+    # Windows Settings deep links: "where do I turn on Night Shift?" opens the
+    # exact ms-settings pane with zero model call (Buddy SettingsIndex idea).
+    from . import windows_settings
+    if windows_settings.is_settings_lookup(s):
+        hit = windows_settings.resolve(s)
+        if hit is not None and hit[2] >= 0.62:
+            return Intent("open", text=hit[1])
+    # Instant system controls (OpenUltron-style <0.1 s, no AI call).
+    if sys_intent := _match_system_command(_LOCALIZED_SYSTEM.get(low, low)):
+        return sys_intent
     # Quoted words are text to act on, never a shortcut ("search 'undo'").
     # Shortcut phrases are checked before localization: the shortcut table
     # already carries its own localized phrasings ("abre una nueva pestana"),
@@ -901,6 +1099,10 @@ def plan(intent: Intent, width: int, height: int, pointer: tuple[int, int] | Non
     (the pointer then does not jump), else at the frame centre. A click
     needs the pointer.
     """
+    if intent.kind == "clock":
+        if not intent.answer:
+            raise InstantError("nothing to say")
+        return ["say " + quote(intent.answer)]
     if width <= 0 or height <= 0:
         raise InstantError("no screen frame yet")
     if pointer is not None and not (0 <= pointer[0] < width and 0 <= pointer[1] < height):

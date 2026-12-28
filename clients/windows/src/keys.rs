@@ -68,6 +68,10 @@ const NAMED: &[(&str, u16)] = &[
     ("mute", 0xAD),
     ("volumedown", 0xAE),
     ("volumeup", 0xAF),
+    ("mediaprev", 0xB1),
+    ("medianext", 0xB0),
+    ("mediaplaypause", 0xB3),
+    ("mediastop", 0xB2),
 ];
 
 const EXTENDED: &[&str] = &[

@@ -96,6 +96,34 @@ public class BrainRuntimeTests : IDisposable
     }
 
     [Fact]
+    public void Resolve_UsesTheCheckoutVenvBeforePathPythons()
+    {
+        File("src", "voxclick", "__init__.py");
+        var venvPython = File(".venv", "Scripts", "python.exe");
+        var gui = Dir("gui");
+
+        var runtime = BrainRuntime.Resolve(
+            gui, gui, NoEnvironment(), (candidate, _) => candidate == Path.GetFullPath(venvPython) || candidate == "python");
+
+        runtime.Should().NotBeNull();
+        runtime!.Python.Should().Be(Path.GetFullPath(venvPython));
+        runtime.ModuleRoot.Should().Be(Path.GetFullPath(_root));
+    }
+
+    [Fact]
+    public void Resolve_SkipsAnUnusableVenvAndFallsBackToPath()
+    {
+        File("src", "voxclick", "__init__.py");
+        File(".venv", "Scripts", "python.exe");
+        var gui = Dir("gui");
+
+        var runtime = BrainRuntime.Resolve(gui, gui, NoEnvironment(), (candidate, _) => candidate == "python3");
+
+        runtime.Should().NotBeNull();
+        runtime!.Python.Should().Be("python3");
+    }
+
+    [Fact]
     public void Resolve_SkipsPythonsThatCannotImportTheBrain()
     {
         var asked = new List<string>();

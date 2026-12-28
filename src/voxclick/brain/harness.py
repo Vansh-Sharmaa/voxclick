@@ -62,7 +62,23 @@ class GoalStore:
         fd, tmp = tempfile.mkstemp(prefix=".goals-", suffix=".tmp", dir=str(self.path.parent))
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             json.dump(payload, fh, ensure_ascii=False, indent=2)
-        os.replace(tmp, self.path)
+        # On Windows a reader or the indexer can hold the target briefly while
+        # the notch redraws; retry the atomic replace instead of losing the
+        # checkpoint (WinError 5 / 32).
+        import time
+
+        for attempt in range(6):
+            try:
+                os.replace(tmp, self.path)
+                return
+            except PermissionError:
+                if attempt == 5:
+                    try:
+                        os.unlink(tmp)
+                    except OSError:
+                        pass
+                    raise
+                time.sleep(0.015 * (attempt + 1))
 
     def active(self) -> Goal | None:
         for g in self._goals.values():
@@ -141,11 +157,13 @@ class GoalStore:
         self._save()
         return goal
 
-    def cancel(self, goal_id: str) -> Goal:
+    def cancel(self, goal_id: str, reason: str = "") -> Goal:
         goal = self._goals.get(goal_id)
         if goal is None:
             raise KeyError(f"unknown goal: {goal_id}")
         goal.status = "cancelled"
+        if reason:
+            goal.evidence = str(reason).strip()
         goal.updated_at = _utc_now()
         self._save()
         return goal
@@ -291,6 +309,9 @@ class MemoryDreamer:
             if body != raw and fid:
                 mem_store.update(fid, body, source=str(f.get("source") or "dream"))
             kept.append(body)
+
+        if hasattr(mem_store, "decay"):
+            mem_store.decay(now=ref.timestamp())
 
         return DreamResult(kept=kept, dropped=dropped, deduplicated=deduped)
 

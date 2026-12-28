@@ -124,6 +124,7 @@ def moves_focus(cmd: Command) -> bool:
 
 @dataclass
 class BrainConfig:
+    strict_action_policy: bool = False  # Buddy-style: refuse unrequested risky chords
     max_turns: int = 6
     max_seconds: float = 120.0
     max_tokens: int = 600
@@ -1473,6 +1474,14 @@ class Brain:
             if cmd.verb in draw.ALL_DRAW_VERBS:
                 self.draw_budget.release(cmd)  # not on screen: its kept slot is free
             self.feedback.append(f"{cmd.as_written} failed: {res.error}")
+            mem = getattr(self, "memory", None) or getattr(self.cfg, "memory", None)
+            if mem is not None:
+                try:
+                    from ..reflection import record_failure
+
+                    record_failure(mem, action=cmd.as_written, error=str(res.error), repeat_count=1)
+                except Exception:
+                    pass
             self._stop_on_refused(cmd, f"{cmd.verb} failed: {res.error}")
         self._finish_timing(timing)
 
@@ -1635,7 +1644,9 @@ class Brain:
     # ------------------------------------------------------------------- turn
     async def _turn(self, turn: int) -> tuple[int, bool]:
         """Run one planner turn. Returns (#commands, stopped_early)."""
-        if self.cfg.lite_mode:
+        # lite_mode and frames_per_turn=0 (text-only SIMPLE route) both run
+        # without screenshots; the newest frame only supplies the screen size.
+        if self.cfg.lite_mode or self.cfg.frames_per_turn <= 0:
             frame = self.ring.newest() or Frame(jpeg=b"", width=1280, height=720, t=self.clock.now())
             frames = ()
             self.draw_budget.new_turn()
@@ -1868,6 +1879,8 @@ class Brain:
             stopped = False
             text_parts = []
             done_queued = False
+            gate_stopped = False
+            acted_in_stream = False
 
             def handle(
                 parsed: list,
@@ -1878,9 +1891,48 @@ class Brain:
                 queue=queue,
                 risk_batch=risk_batch,
             ) -> None:
-                nonlocal n_cmds, done_queued
+                nonlocal n_cmds, done_queued, gate_stopped, acted_in_stream
                 pt = getattr(active_provider, "timing", None)
                 headers_t = _mono_to_session(self.clock, getattr(pt, "headers_at", None))
+                # Buddy-style ActionGate: in strict mode, allow one real step
+                # out of a streamed reply, then look at a fresh screen before
+                # planning the rest. Lines arrive in chunks, so the cap spans
+                # the whole stream rather than a single chunk. Non-strict
+                # CLI/test paths keep their existing behavior.
+                if getattr(self.cfg, "strict_action_policy", False) and not gate_stopped:
+                    from ..action_guard import ActionGate
+                    from ..commands import MUTATING
+
+                    def _mutating_at(items):
+                        return [
+                            i for i, p in enumerate(items)
+                            if not isinstance(p, Rejected) and p.verb in MUTATING
+                        ]
+
+                    idx = _mutating_at(parsed)
+                    acts = []
+                    for i in idx:
+                        p = parsed[i]
+                        act = {"verb": p.verb}
+                        if p.verb == "press" and isinstance(p.args.get("keys"), (list, tuple)):
+                            act["key"] = "+".join(str(k) for k in p.args["keys"])
+                        acts.append(act)
+                    if len(acts) > 1:
+                        _, verdict = ActionGate().filter(acts, self.task)
+                        if verdict.action == "stop_and_look":
+                            dropped = len(parsed) - idx[0] - 1
+                            self.print(f"action gate: one step, then look again ({dropped} line(s) deferred)")
+                            self._log("action_gate", turn=turn, deferred=dropped, reason=verdict.reason)
+                            parsed = parsed[: idx[0] + 1]
+                            gate_stopped = True
+                            acted_in_stream = True
+                    elif acts and acted_in_stream:
+                        self.print("action gate: one step, then look again (next chunk deferred)")
+                        self._log("action_gate", turn=turn, deferred=len(parsed) - idx[0], reason="one step per screen")
+                        parsed = parsed[: idx[0]]
+                        gate_stopped = True
+                    elif acts:
+                        acted_in_stream = True
                 for p in parsed:
                     if done_queued:
                         self.print(f"ignored after done: {p.raw}")
@@ -1891,6 +1943,22 @@ class Brain:
                         self.feedback.append(f"rejected {p.raw!r}: {p.reason}")
                         self._log("rejected", raw=p.raw, reason=p.reason)
                         continue
+                    # Buddy-style ActionPolicy: refuse a destructive chord the
+                    # user's own request never asked for, before the safety gate
+                    # or the client ever sees it (no confirmation prompt for a
+                    # guessed recipe).
+                    if (
+                        getattr(self.cfg, "strict_action_policy", False)
+                        and p.verb == "press"
+                        and isinstance(p.args.get("keys"), (list, tuple))
+                    ):
+                        from ..action_guard import ActionPolicy
+                        verdict = ActionPolicy.check("+".join(p.args["keys"]), self.task)
+                        if verdict.action != "run":
+                            self.print(f"policy refused: {p.raw} ({verdict.reason})")
+                            self.feedback.append(verdict.reason)
+                            self._log("policy_refused", turn=turn, raw=p.raw, reason=verdict.reason)
+                            continue
                     n_cmds += 1
                     t = ActionTiming(
                         turn=turn,
@@ -1947,6 +2015,8 @@ class Brain:
                         parsed = parser.feed(chunk)
                         handle(parsed, now, line_start)
                         line_start = now if parser.buffer.strip() else None
+                        if gate_stopped:
+                            break
                     else:
                         parser.feed(chunk)
                 else:
@@ -2472,6 +2542,7 @@ class Brain:
                     dry_run=self.cfg.dry_run,
                     confirmations=getattr(self.gate, "confirmations", True),
                     log=self.cfg.session_log,
+                    root=getattr(self.cfg, "workspace_root", "") or None,
                 )
                 self.cfg.tool_pipeline = pipe
             location = belt.settings.weather_location if isinstance(belt, ToolBelt) else ""
@@ -2724,7 +2795,12 @@ class Brain:
         workers = WorkerRegistry(context, default=run_worker)
         for worker_name in WORKERS:
             workers.register(worker_name, run_worker)
-        scheduler = Scheduler(concurrency=4, retries=1, timeout_s=self.cfg.max_seconds)
+        scheduler = Scheduler(
+            concurrency=4,
+            retries=1,
+            timeout_s=self.cfg.max_seconds,
+            workspace_root=getattr(self.cfg, "workspace_root", ""),
+        )
         report = await scheduler.run(steps, workers, cancel=cancel, context=context)
         skipped = [r for r in report.results.values() if r.skipped]
         failed = [r for r in report.results.values() if not r.ok and not r.skipped]

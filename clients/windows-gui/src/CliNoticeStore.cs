@@ -7,6 +7,67 @@ using System.Text.Json;
 
 namespace VoxClick.Windows;
 
+public sealed class GoalView
+{
+    public string Id { get; set; } = "";
+    public string Objective { get; set; } = "";
+    public string Status { get; set; } = "active";
+    public int StepsTaken { get; set; }
+    public int MaxSteps { get; set; } = 20;
+    public string LastCheckpoint { get; set; } = "";
+    public string Evidence { get; set; } = "";
+}
+
+/// <summary>
+/// Read-only view of the brain's durable agent harness goals
+/// (<c>goals.json</c> in <c>VOXCLICK_DATA_DIR</c> or <c>~/.voxclick</c>).
+/// </summary>
+public static class GoalStoreView
+{
+    private static readonly JsonSerializerOptions Opts = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower,
+        PropertyNameCaseInsensitive = true,
+    };
+
+    public static string DefaultPath
+    {
+        get
+        {
+            var env = Environment.GetEnvironmentVariable("VOXCLICK_DATA_DIR");
+            var dir = !string.IsNullOrWhiteSpace(env)
+                ? env
+                : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".voxclick");
+            return Path.Combine(dir, "goals.json");
+        }
+    }
+
+    public static GoalView? Active(string? path = null)
+    {
+        try
+        {
+            var target = path ?? DefaultPath;
+            if (!File.Exists(target)) return null;
+            // The brain replaces goals.json atomically via os.replace; on
+            // Windows the reader must allow FileShare.Delete or that replace
+            // intermittently fails with WinError 5 while the notch redraws.
+            string text;
+            using (var stream = new FileStream(target, FileMode.Open, FileAccess.Read,
+                       FileShare.ReadWrite | FileShare.Delete))
+            using (var reader = new StreamReader(stream))
+            {
+                text = reader.ReadToEnd();
+            }
+            var goals = JsonSerializer.Deserialize<List<GoalView>>(text, Opts);
+            return goals?.FirstOrDefault(g => string.Equals(g.Status, "active", StringComparison.OrdinalIgnoreCase));
+        }
+        catch
+        {
+            return null;
+        }
+    }
+}
+
 public sealed class CliNoticeItem
 {
     public string Id { get; set; } = Guid.NewGuid().ToString("N")[..12];

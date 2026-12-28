@@ -319,6 +319,28 @@ def _url_origin(match: re.Match[str]) -> str:
     return f"{parts.scheme}://{host}{f':{port}' if port else ''}{rest}{tail}"
 
 
+# OpenUltron-style extra patterns for tool results and action logs: payment
+# cards, one-time codes, password assignments and PEM private keys. These run
+# in addition to redact() (which already handles provider keys and tokens).
+_SENSITIVE_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"(?<!\d)(?:\d[ -]?){13,19}(?!\d)"), "[redacted-card]"),
+    (re.compile(r"\b(?:otp|verification[\s_-]?code|one[\s_-]?time[\s_-]?(?:code|password)|pin[\s_-]?code|mfa[\s_-]?code)\b[\"']?\s*[:=]\s*[\"']?[^\s,;\"'}]+", re.I), "[redacted-otp]"),
+    (re.compile(r"\b(?:password|passwd|pwd|api[\s_-]?secret|client[\s_-]?secret)\b[\"']?\s*[:=]\s*[\"']?[^\s,;\"'}]+", re.I), "[redacted-password]"),
+    (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----"), "[redacted-private-key]"),
+)
+
+
+def sensitive_redact(text: str, extra: tuple[str, ...] | list[str] = ()) -> str:
+    """Scrub credentials, cards, one-time codes and passwords before a tool
+    result reaches a cloud model or the action log."""
+    if not text:
+        return text
+    out = redact(text, extra)
+    for pattern, repl in _SENSITIVE_PATTERNS:
+        out = pattern.sub(repl, out)
+    return out
+
+
 def error_text(exc: BaseException, limit: int = 300) -> str:
     """One line that names what went wrong in `exc`, safe to show and log.
 

@@ -16,17 +16,38 @@ internal static class SkiaLyricsRenderer
 {
     public const float LinePitchDip = 32f;
 
+    private static readonly SKColor LyricsInk = new(237, 237, 237);
+
     private static readonly SKTypeface RegularTypeface =
-        SKTypeface.FromFamilyName("Segoe UI", SKFontStyleWeight.Normal, SKFontStyleWidth.Normal, SKFontStyleSlant.Upright)
-        ?? SKTypeface.Default;
+        SKTypeface.FromFamilyName("Cascadia Mono") ?? SKTypeface.Default;
 
     private static readonly SKTypeface SemiBoldTypeface =
-        SKTypeface.FromFamilyName("Segoe UI", SKFontStyleWeight.SemiBold, SKFontStyleWidth.Normal, SKFontStyleSlant.Upright)
+        SKTypeface.FromFamilyName("Cascadia Mono", new SKFontStyle(600, (int)SKFontStyleWidth.Normal, SKFontStyleSlant.Upright))
         ?? RegularTypeface;
 
     private static readonly SKTypeface BoldTypeface =
-        SKTypeface.FromFamilyName("Segoe UI", SKFontStyleWeight.Bold, SKFontStyleWidth.Normal, SKFontStyleSlant.Upright)
+        SKTypeface.FromFamilyName("Cascadia Mono", SKFontStyle.Bold)
         ?? SemiBoldTypeface;
+
+    // Nirmala UI covers Gurmukhi / Devanagari / Bengali / Tamil and other
+    // Indic scripts that Cascadia Mono has no glyphs for.
+    private static readonly SKTypeface IndicRegularTypeface =
+        SKTypeface.FromFamilyName("Nirmala UI") ?? RegularTypeface;
+
+    private static readonly SKTypeface IndicBoldTypeface =
+        SKTypeface.FromFamilyName("Nirmala UI", SKFontStyle.Bold) ?? IndicRegularTypeface;
+
+    private static SKTypeface TypefaceFor(string text, bool bold)
+    {
+        foreach (var ch in text)
+        {
+            if (ch is >= '\u0900' and <= '\u0DFF')
+            {
+                return bold ? IndicBoldTypeface : IndicRegularTypeface;
+            }
+        }
+        return bold ? BoldTypeface : SemiBoldTypeface;
+    }
 
     private static SKFont MakeFont(SKTypeface tf, float sizePx) => new(tf, sizePx)
     {
@@ -131,14 +152,14 @@ internal static class SkiaLyricsRenderer
             return;
         }
 
-        var tf = isActive ? BoldTypeface : SemiBoldTypeface;
+        var tf = TypefaceFor(line.Text, isActive);
         using var font = MakeFont(tf, fontSizePx);
         var words = line.Words;
         if (words == null || words.Count == 0)
         {
             using var paint = new SKPaint
             {
-                Color = SKColors.White.WithAlpha((byte)Math.Clamp((int)(baseAlpha * 255), 0, 255)),
+                Color = LyricsInk.WithAlpha((byte)Math.Clamp((int)(baseAlpha * 255), 0, 255)),
                 IsAntialias = true,
             };
             var y = bounds.MidY + fontSizePx * 0.34f;
@@ -204,7 +225,7 @@ internal static class SkiaLyricsRenderer
             {
                 using var dimPaint = new SKPaint
                 {
-                    Color = SKColors.White.WithAlpha((byte)Math.Clamp((int)(baseAlpha * 255), 0, 255)),
+                    Color = LyricsInk.WithAlpha((byte)Math.Clamp((int)(baseAlpha * 255), 0, 255)),
                     IsAntialias = true,
                 };
                 canvas.DrawText(word.Text, cursorX, baseY, SKTextAlign.Left, font, dimPaint);
@@ -213,7 +234,7 @@ internal static class SkiaLyricsRenderer
             {
                 using var unsungPaint = new SKPaint
                 {
-                    Color = SKColors.White.WithAlpha((byte)Math.Clamp((int)(baseAlpha * 108), 0, 255)),
+                    Color = LyricsInk.WithAlpha((byte)Math.Clamp((int)(baseAlpha * 108), 0, 255)),
                     IsAntialias = true,
                 };
                 canvas.DrawText(word.Text, cursorX, baseY, SKTextAlign.Left, font, unsungPaint);
@@ -222,7 +243,7 @@ internal static class SkiaLyricsRenderer
             {
                 using var sungPaint = new SKPaint
                 {
-                    Color = SKColors.White.WithAlpha((byte)Math.Clamp((int)(baseAlpha * 255), 0, 255)),
+                    Color = LyricsInk.WithAlpha((byte)Math.Clamp((int)(baseAlpha * 255), 0, 255)),
                     IsAntialias = true,
                 };
                 canvas.DrawText(word.Text, cursorX, baseY, SKTextAlign.Left, font, sungPaint);
@@ -235,7 +256,7 @@ internal static class SkiaLyricsRenderer
                     using var glowFilter = SKMaskFilter.CreateBlur(SKBlurStyle.Normal, 3.2f * s);
                     using var glowPaint = new SKPaint
                     {
-                        Color = SKColors.White.WithAlpha((byte)(85 * MathF.Sin(prog * MathF.PI))),
+                        Color = LyricsInk.WithAlpha((byte)(85 * MathF.Sin(prog * MathF.PI))),
                         MaskFilter = glowFilter,
                         IsAntialias = true,
                     };
@@ -253,8 +274,8 @@ internal static class SkiaLyricsRenderer
                     new SKPoint(cursorX + Math.Max(1f, w), baseY),
                     new[]
                     {
-                        SKColors.White.WithAlpha(255),
-                        SKColors.White.WithAlpha(108),
+                        LyricsInk.WithAlpha(255),
+                        LyricsInk.WithAlpha(108),
                     },
                     new[] { p0, p1 },
                     SKShaderTileMode.Clamp);
@@ -293,7 +314,7 @@ internal static class SkiaLyricsRenderer
             var fillBoost = Math.Clamp(gapProg * 3f - i, 0f, 1f);
             var alpha = (byte)Math.Clamp((int)(baseAlpha * (95 + 115 * wave + 45 * fillBoost)), 25, 255);
             var r = (2.8f + 1.15f * wave) * s;
-            using var dotPaint = new SKPaint { Color = SKColors.White.WithAlpha(alpha), IsAntialias = true };
+            using var dotPaint = new SKPaint { Color = LyricsInk.WithAlpha(alpha), IsAntialias = true };
             canvas.DrawCircle(startX + i * 14f * s, cy, r, dotPaint);
         }
     }

@@ -24,6 +24,7 @@ import inspect
 import json
 import time
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Callable
 
 from ..redact import redact
@@ -119,6 +120,10 @@ class ToolPipeline:
                 text = json.dumps(value, ensure_ascii=False, default=str)
             except (TypeError, ValueError):
                 text = str(value)
+        # Scrub secrets, cards, OTPs and passwords from EVERY tool result
+        # before it can reach a cloud model or the action log.
+        from ..redact import sensitive_redact
+        text = sensitive_redact(text)
         if spec.untrusted and "<untrusted-data" not in text:
             text = fence_untrusted(spec.name, text)
         return text
@@ -133,6 +138,12 @@ class ToolPipeline:
         timeout_s: float | None = None,
         source: str = "",
     ) -> ToolResult:
+        from ..blackout import block_reason, is_tool_blocked
+
+        if is_tool_blocked(name):
+            reason = block_reason(name)
+            self._log("tool_blocked_blackout", tool=name, source=source)
+            raise PermissionError(reason)
         spec = self.registry.get(name)
         if spec is None:
             raise ToolUnavailable(f"Unknown tool {name!r}.")
@@ -207,9 +218,14 @@ class ToolPipeline:
             except Exception:
                 requests = None
             if requests:
+                from ..blackout import block_reason, is_tool_blocked
+
                 started = time.monotonic()
                 parts: list[str] = []
                 for req in requests:
+                    if is_tool_blocked(req.tool):
+                        self._log("tool_blocked_blackout", tool=req.tool, source="fast_lane")
+                        raise PermissionError(block_reason(req.tool))
                     parts.append(await belt.execute_request(req, strict=True))
                 out = "\n\n".join(parts)
                 elapsed = round((time.monotonic() - started) * 1000.0, 1)
@@ -287,6 +303,39 @@ def build_pipeline(
         plugins.add("subagents", "start, read and stop background tool workers", lambda: subagent_specs(manager))
         pipe.subagents = manager
         pipe.closers.append(manager)
+        from .extra_tools import extra_specs
+
+        for spec in extra_specs():
+            registry.register(spec, replace=True)
+
+    # Register local RAG `docs_ask` tool (local-only, never uploads) when tools are enabled.
+    if want_power or any(x is not None for x in (belt, shell, files, mcp)):
+        async def _docs_ask_handler(args: dict[str, Any], _ctx: ToolContext) -> str:
+            from ..config import _default_data_dir
+            from ..rag import LocalRAGStore
+
+            q = str(args.get("question") or args.get("query") or "").strip()
+            if not q:
+                return "Provide a question to search local documents."
+            store = LocalRAGStore(Path(_default_data_dir()) / "rag.db")
+            return store.ask(q)["answer"]
+
+        registry.register(
+            ToolSpec(
+                name="docs_ask",
+                description="Search locally ingested documents (RAG) without network access.",
+                parameters={
+                    "type": "object",
+                    "properties": {"question": {"type": "string"}},
+                    "required": ["question"],
+                },
+                handler=_docs_ask_handler,
+                mutating=False,
+                source="rag",
+                untrusted=True,
+            ),
+            replace=True,
+        )
     if shell is not None:
         pipe.closers.append(shell)
     chosen = "power" if want_power else "core"
@@ -296,4 +345,12 @@ def build_pipeline(
     if mcp is not None:
         for spec in mcp_specs(mcp):
             registry.register(spec, replace=True)
+    # User-authored single-file plugins (Torvis-inspired kit): approval-pinned,
+    # off by default, hash-checked on load. Built-in and MCP tool names win.
+    from .user_plugins import UserPluginManager, user_plugin_specs
+
+    user_plugins = UserPluginManager(reserved_names=set(registry.names()))
+    for spec in user_plugin_specs(user_plugins):
+        registry.register(spec, replace=False)
+    pipe.user_plugins = user_plugins
     return pipe

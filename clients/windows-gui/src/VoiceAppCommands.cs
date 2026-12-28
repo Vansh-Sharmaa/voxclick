@@ -117,6 +117,12 @@ public static class VoiceAppCommands
             "copy screen text",
             "what text is on screen",
         }),
+        new VoiceCapability("time", "app_control", "Answer the time and date locally", new[]
+        {
+            "what time is it",
+            "what's today's date",
+            "what day is it",
+        }),
         new VoiceCapability("apps", "open", "Open apps and websites", new[]
         {
             "open notepad",
@@ -266,19 +272,73 @@ public static class VoiceAppCommands
     /// <summary>All examples from the catalog, used for stress and coverage checks.</summary>
     public static IEnumerable<string> AllExamples => Capabilities.SelectMany(c => c.Examples);
 
+    private static readonly Regex ClockExclude = new(
+        @"\b(?:tomorrow|yesterday|next|last|birthday|anniversary|holiday|calendar|schedule|reminder|"
+        + @"appointment|meeting|did\s+(?:we|i|you)|about|\d{4})\b",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex ClockTimeQuestion = new(
+        @"\b(?:what(?:'s|\s+is)?\s+(?:the\s+)?time|current\s+time|tell\s+me\s+the\s+time|time\s+please|what\s+time\s+is\s+it)\b",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex ClockDateQuestion = new(
+        @"\b(?:what(?:'s|\s+is)?\s+(?:the\s+)?(?:date|today'?s\s+date)|which\s+date|current\s+date|today'?s\s+date|what\s+date|date\s+today)\b",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex ClockDayQuestion = new(
+        @"\b(?:what(?:'s|\s+is)?\s+(?:the\s+)?(?:day|today)|which\s+day|today'?s\s+day|what\s+day)\b",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
     public static bool TryRoute(string? input, out RouteDecision decision)
     {
         decision = new RouteDecision();
         var key = Normalize(input);
-        if (key.Length == 0 || !Phrases.TryGetValue(key, out var command)) return false;
-        decision = new RouteDecision
+        if (key.Length == 0) return false;
+        if (Phrases.TryGetValue(key, out var command))
         {
-            Kind = RouteKind.Local,
-            Intent = command.Intent,
-            Target = command.Target,
-            Reason = "app command: " + command.Label,
-        };
-        return true;
+            decision = new RouteDecision
+            {
+                Kind = RouteKind.Local,
+                Intent = command.Intent,
+                Target = command.Target,
+                Reason = "app command: " + command.Label,
+            };
+            return true;
+        }
+
+        // Any natural phrasing of "what's today / what day / what's the date"
+        // is answered from the local system clock. A vision model guessing the
+        // date from stale context (e.g. "Wednesday, May 22, 2024") must never
+        // override the computer's own calendar.
+        if (!ClockExclude.IsMatch(key))
+        {
+            string? clockTarget = null;
+            string? clockLabel = null;
+            if (ClockDateQuestion.IsMatch(key))
+            {
+                clockTarget = "clock_date";
+                clockLabel = "today's date";
+            }
+            else if (ClockDayQuestion.IsMatch(key))
+            {
+                clockTarget = "clock_day";
+                clockLabel = "what day it is";
+            }
+            else if (ClockTimeQuestion.IsMatch(key))
+            {
+                clockTarget = "clock_time";
+                clockLabel = "current time";
+            }
+            if (clockTarget != null)
+            {
+                decision = new RouteDecision
+                {
+                    Kind = RouteKind.Local,
+                    Intent = "app_control",
+                    Target = clockTarget,
+                    Reason = "app command: " + clockLabel,
+                };
+                return true;
+            }
+        }
+        return false;
     }
 
     /// <summary>Normalizes spoken phrasing (case, spacing, punctuation, polite prefix/suffix).</summary>
@@ -445,6 +505,18 @@ public static class VoiceAppCommands
             "clear memory", "clear saved memory", "delete memory", "clear my memory", "forget saved memory", "forget everything");
         Add("app_control", "clear_history", "clear history",
             "clear history", "clear run history", "delete history", "clear command history");
+
+        // Local clock answers: zero model call, zero network, never stale.
+        Add("app_control", "clock_time", "current time",
+            "what time is it", "what time is it now", "what time is it right now", "what's the time",
+            "whats the time", "what is the time", "tell me the time", "current time", "time please");
+        Add("app_control", "clock_date", "today's date",
+            "what's today's date", "what is today's date", "whats today's date", "what's the date",
+            "what is the date", "what date is it", "what date is it today", "today's date",
+            "current date", "tell me today's date", "what is today's date today");
+        Add("app_control", "clock_day", "what day it is",
+            "what day is it", "what day is it today", "what day is today", "what's the day",
+            "whats the day", "which day is it", "tell me what day it is");
 
         return map;
     }

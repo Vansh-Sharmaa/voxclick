@@ -200,7 +200,8 @@ impl<T: Transport> Engine<T> {
             "live.start" | "live.stop" => self.live_command(&kind, &msg),
             "state" => self.state(&msg),
             "task.activate" | "task.dismiss" | "task.finish" | "task.cancel" => self.task(&kind, &msg),
-            "draw.event" | "memory.set" | "routines.set" => self.passthrough(&kind, &msg),
+            "draw.event" | "memory.set" | "routines.set" | "readahead.prime" | "webcam.frame"
+            | "explain3d.show" | "explain3d.control" => self.passthrough(&kind, &msg),
             "answer.insert" => self.answer_insert(&msg),
             "shutdown" => {
                 self.stop("shutdown");
@@ -478,8 +479,7 @@ impl<T: Transport> Engine<T> {
         self.with_client(kind, |c| c.send_event(event, &json!({"task_id": task_id})));
     }
 
-    /// `draw.event`, `memory.set` and `routines.set`: the GUI's own payload
-    /// goes to the brain as it came.
+    /// GUI-owned events whose payload goes to the brain as it came.
     fn passthrough(&mut self, kind: &str, msg: &Value) {
         let Some(data) = msg.get("data").cloned() else {
             return self.error("bad_request", &format!("{kind} needs data"));
@@ -487,7 +487,11 @@ impl<T: Transport> Engine<T> {
         let event = match kind {
             "draw.event" => ev::DRAW_EVENT,
             "memory.set" => ev::MEMORY_SET,
-            _ => ev::ROUTINES_SET,
+            "routines.set" => ev::ROUTINES_SET,
+            "readahead.prime" => ev::READAHEAD_PRIME,
+            "webcam.frame" => ev::WEBCAM_FRAME,
+            "explain3d.control" => ev::EXPLAIN3D_CONTROL,
+            _ => ev::EXPLAIN3D_SHOW,
         };
         if event == ev::ROUTINES_SET
             && let Some(list) = data.get("routines").and_then(Value::as_array)
@@ -625,8 +629,12 @@ impl<T: Transport> Engine<T> {
             ev::LIVE_STATE => self.live_event("state", data),
             ev::LIVE_TRANSCRIPT => self.live_event("transcript", data),
             ev::LIVE_ACTIVITY => self.live_event("activity", data),
+            // The bundled 3D explainer URL comes from the brain's loopback
+            // server; forward it verbatim so the GUI can open it in a browser.
+            ev::EXPLAIN3D_OPEN => self.emit(json!({"type": "explain3d.open", "data": data})),
+            ev::EXPLAIN3D_BEAT => self.emit(json!({"type": "explain3d.beat", "data": data})),
             // The session itself answers these; the GUI has nothing to show.
-            ev::SESSION_CREATED | ev::COMMANDS | ev::AX_QUERY | ev::SAFETY_FINISHED => {}
+            ev::SESSION_CREATED | ev::COMMANDS | ev::AX_QUERY | ev::SAFETY_FINISHED | ev::READAHEAD_PRIMED => {}
             other => self.log("warn", &format!("brain event {other} is not forwarded")),
         }
     }

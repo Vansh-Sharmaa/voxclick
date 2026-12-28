@@ -683,6 +683,9 @@ class ToolBelt:
         self.allow_private_urls = allow_private_urls
         # Injectable clock: tests pin "today" instead of relying on the wall date.
         self._now_fn = now_fn or (lambda: datetime.now().timestamp())
+        from ..reflex_cache import ReflexCache
+
+        self.reflex_cache = ReflexCache(now_fn=self._now_fn)
 
     @classmethod
     def from_env(cls, **kwargs: Any) -> ToolBelt:
@@ -776,11 +779,16 @@ class ToolBelt:
 
     async def news(self, topic: str = "", *, max_results: int = 5) -> dict[str, Any]:
         q = " ".join((topic or "").split()) or "top headlines today"
+        cache_key = f"{q}:{int(max_results)}"
+        hit_ok, cached = self.reflex_cache.get("news", cache_key)
+        if hit_ok:
+            return cached
         out = await self.search(q, topic="news", period="day", max_results=max_results)
         if len(out.get("results") or []) < 2:
             wider = await self.search(q, topic="news", period="week", max_results=max_results)
             if len(wider.get("results") or []) > len(out.get("results") or []):
                 out = wider | {"widened": "week"}
+        self.reflex_cache.set("news", cache_key, out)
         return out
 
     async def read_page(self, url: str) -> dict[str, Any]:
@@ -813,6 +821,9 @@ class ToolBelt:
         place = " ".join((location or self.settings.weather_location or "").split())
         if not place:
             raise ToolUnavailable("Tell me which city for the weather.")
+        hit_ok, cached = self.reflex_cache.get("weather", place)
+        if hit_ok:
+            return cached
         try:
             async with self._client() as client:
                 geo = await client.get(
@@ -847,7 +858,7 @@ class ToolBelt:
         daily = data.get("daily") or {}
         code = int(current.get("weather_code") or 0)
         name = ", ".join(x for x in (hit.get("name"), hit.get("country")) if x)
-        return {
+        result = {
             "location": name,
             "summary": _WEATHER_CODES.get(code, "unknown sky"),
             "temperature_c": current.get("temperature_2m"),
@@ -858,6 +869,8 @@ class ToolBelt:
             "rain_chance": (daily.get("precipitation_probability_max") or [None])[0],
             "url": "https://open-meteo.com/",
         }
+        self.reflex_cache.set("weather", place, result)
+        return result
 
     async def youtube_latest(self, channel: str, *, count: int = 1) -> dict[str, Any]:
         name = (channel or "").strip()

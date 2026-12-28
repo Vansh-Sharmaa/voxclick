@@ -71,12 +71,17 @@ def snapshot(cfg, now: float | None = None) -> dict[str, Any]:
         )
     recent = recent[-RECENT_LIMIT:]
 
+    from .diary import DiaryStore
+
+    yesterday = DiaryStore(data).yesterday_excerpt()
+
     return {
         "now": now,
         "due": due[:DUE_LIMIT],
         "commitments": commitments,
         "recovery": recovery,
         "recent": recent,
+        "yesterday": yesterday,
     }
 
 
@@ -105,4 +110,8 @@ def format_lines(view: dict[str, Any]) -> list[str]:
     for row in recent:
         ms = f" {row['ms'] / 1000.0:.2f}s" if row.get("ms") else ""
         lines.append(f"  [#{row.get('task_id')}] {row.get('heard')} → {row.get('status')}{ms}")
+
+    yesterday = str(view.get("yesterday") or "").strip()
+    if yesterday:
+        lines.append(f"yesterday: {yesterday}")
     return lines

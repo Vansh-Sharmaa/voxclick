@@ -196,6 +196,7 @@ impl<T: Transport> Client<T> {
             language: self.cfg.language.clone(),
             region: None,
             reference_image: None,
+            strict_action_policy: Some(true),
         };
         self.send(ev::SESSION_CREATE, &create)?;
         let deadline = Instant::now() + timeout;

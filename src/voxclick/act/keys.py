@@ -94,6 +94,9 @@ KEY_CODES: dict[str, int] = {
     "volumeup": 72,
     "volumedown": 73,
     "mute": 74,
+    "medianext": 176,
+    "mediaprev": 177,
+    "mediaplaypause": 179,
     # modifiers
     "cmd": 55,
     "shift": 56,
