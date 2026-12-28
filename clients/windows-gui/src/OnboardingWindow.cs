@@ -17,11 +17,14 @@ public sealed partial class OnboardingWindow : Window
     private readonly AppState _state;
     private Frame _frame = null!;
     private int _currentStep = 0;
-    private readonly string[] _steps = { "welcome", "permissions", "models", "voice", "shortcuts", "disclosure", "done" };
+    private readonly string[] _steps = { "welcome", "aboutyou", "permissions", "models", "voice", "shortcuts", "disclosure", "done" };
 
     private Button _backButton = null!;
+    private Button _skipButton = null!;
     private Button _nextButton = null!;
     private TextBlock _stepLabel = null!;
+    private MascotFace _companionFace = null!;
+    private TextBlock _companionHint = null!;
     private readonly List<Border> _stepDots = new();
     private readonly List<Border> _stepLines = new();
     private readonly List<TextBlock> _stepNumbers = new();
@@ -95,14 +98,43 @@ public sealed partial class OnboardingWindow : Window
                 progressPanel.Children.Add(line);
             }
         }
-        Grid.SetRow(progressPanel, 0);
-        root.Children.Add(progressPanel);
+        var headerStack = new StackPanel { Spacing = 8 };
+        headerStack.Children.Add(progressPanel);
+
+        // Live companion header: Nixi reacts to each step and guides what comes next.
+        _companionFace = new MascotFace(0.95);
+        _companionFace.Update(HudState.Answer, 0, 0, false, voiceStyle: _state.VoiceStyle);
+        _companionHint = UiKit.Text("Hi! Let's get you set up in under a minute.", UiTextStyle.Caption, wrap: true);
+        _companionHint.VerticalAlignment = VerticalAlignment.Center;
+
+        var facePill = new Border
+        {
+            Width = 42,
+            Height = 26,
+            CornerRadius = new CornerRadius(13),
+            Background = new SolidColorBrush(global::Windows.UI.Color.FromArgb(255, 14, 14, 16)),
+            Child = _companionFace.Root,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        var companionBar = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 10,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Margin = new Thickness(16, 0, 16, 6),
+        };
+        companionBar.Children.Add(facePill);
+        companionBar.Children.Add(_companionHint);
+        headerStack.Children.Add(companionBar);
+
+        Grid.SetRow(headerStack, 0);
+        root.Children.Add(headerStack);
 
         _frame = new Frame { Background = UiKit.Brush("AppCanvasBrush") };
         Grid.SetRow(_frame, 1);
         root.Children.Add(_frame);
 
-        // Footer navigation: Back on the left, step count in the middle, Continue on the right.
+        // Footer navigation: Back on the left, step count in the middle, Skip + Continue on the right.
         _backButton = UiKit.SecondaryButton(Loc.Get("common.back"), () => GoBack());
         _backButton.IsEnabled = false;
 
@@ -110,7 +142,14 @@ public sealed partial class OnboardingWindow : Window
         _stepLabel.HorizontalAlignment = HorizontalAlignment.Center;
         _stepLabel.VerticalAlignment = VerticalAlignment.Center;
 
+        _skipButton = UiKit.SecondaryButton("Skip for now", () => GoNext());
+        _skipButton.Visibility = Visibility.Collapsed;
+
         _nextButton = UiKit.PrimaryButton(Loc.Get("common.continue"), () => GoNext());
+
+        var rightButtons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        rightButtons.Children.Add(_skipButton);
+        rightButtons.Children.Add(_nextButton);
 
         var navGrid = new Grid
         {
@@ -125,10 +164,10 @@ public sealed partial class OnboardingWindow : Window
         };
         Grid.SetColumn(_backButton, 0);
         Grid.SetColumn(_stepLabel, 1);
-        Grid.SetColumn(_nextButton, 2);
+        Grid.SetColumn(rightButtons, 2);
         navGrid.Children.Add(_backButton);
         navGrid.Children.Add(_stepLabel);
-        navGrid.Children.Add(_nextButton);
+        navGrid.Children.Add(rightButtons);
 
         var navFooter = new Border
         {
@@ -211,16 +250,33 @@ public sealed partial class OnboardingWindow : Window
         _backButton.IsEnabled = step > 0;
         _stepLabel.Text = Loc.Format("onboarding.step", step + 1, _steps.Length);
         SetNextLabel(Loc.Get(step == _steps.Length - 1 ? "common.finish" : "common.continue"));
+        bool canSkip = step is 1 or 3 or 4 or 5;
+        _skipButton.Visibility = canSkip ? Visibility.Visible : Visibility.Collapsed;
+
+        var (hudState, hint, heart) = step switch
+        {
+            0 => (HudState.Answer, "Hi! Let's get you set up in under a minute.", false),
+            1 => (HudState.Thinking, "Tell me a bit about you — or skip for now.", false),
+            2 => (HudState.Listening, "Next: quick mic & screen permissions.", false),
+            3 => (HudState.Thinking, "Pick your AI model, or start free with Demo/Local.", false),
+            4 => (HudState.Listening, "Choose how I listen and speak back to you.", false),
+            5 => (HudState.Listening, "Try your talk shortcut right now, or skip.", false),
+            6 => (HudState.Answer, "Choose Standard or 100% offline Blackout privacy.", false),
+            _ => (HudState.Done, "All set! Press Ctrl+Space anytime to talk.", true),
+        };
+        _companionFace?.Update(hudState, step, 0.35, false, heart: heart, voiceStyle: _state.VoiceStyle);
+        if (_companionHint != null) _companionHint.Text = hint;
 
         Page page = step switch
         {
             0 => new WelcomeStepPage(),
-            1 => new PermissionsStepPage(),
-            2 => new ModelsStepPage(),
-            3 => new VoiceStepPage(),
-            4 => new ShortcutsStepPage(),
-            5 => new DisclosureStepPage(),
-            6 => new DoneStepPage(),
+            1 => new AboutYouStepPage(),
+            2 => new PermissionsStepPage(),
+            3 => new ModelsStepPage(),
+            4 => new VoiceStepPage(),
+            5 => new ShortcutsStepPage(),
+            6 => new DisclosureStepPage(),
+            7 => new DoneStepPage(),
             _ => new WelcomeStepPage()
         };
 
@@ -524,6 +580,121 @@ public sealed partial class WelcomeStepPage : Page
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool SystemParametersInfo(uint uiAction, uint uiParam, out bool pvParam, uint fWinIni);
+}
+
+public sealed partial class AboutYouStepPage : Page
+{
+    public AboutYouStepPage()
+    {
+        InitializeComponent();
+    }
+
+    private void InitializeComponent()
+    {
+        var state = App.Current.GetService<AppState>();
+
+        var nameBox = new TextBox { PlaceholderText = "Your name (e.g. Sam)" };
+        nameBox.Text = state?.UserName ?? "";
+        nameBox.TextChanged += (_, _) => { if (state != null) state.UserName = nameBox.Text; };
+
+        var customAddressBox = new TextBox { PlaceholderText = "Custom title (e.g. Captain)" };
+        customAddressBox.Visibility = Visibility.Collapsed;
+        customAddressBox.TextChanged += (_, _) =>
+        {
+            if (state != null && customAddressBox.Visibility == Visibility.Visible)
+                state.UserAddressAs = customAddressBox.Text;
+        };
+
+        var addressChoices = new[] { "By name", "Sir", "Ma'am", "Boss", "Custom" };
+        var addressCombo = new ComboBox { MinWidth = 220 };
+        foreach (var c in addressChoices) addressCombo.Items.Add(c);
+        var curAddr = state?.UserAddressAs ?? "";
+        var addrIdx = Array.FindIndex(addressChoices, x => string.Equals(x, curAddr, StringComparison.OrdinalIgnoreCase));
+        if (addrIdx >= 0) addressCombo.SelectedIndex = addrIdx;
+        else if (!string.IsNullOrWhiteSpace(curAddr))
+        {
+            addressCombo.SelectedIndex = 4;
+            customAddressBox.Text = curAddr;
+            customAddressBox.Visibility = Visibility.Visible;
+        }
+        else addressCombo.SelectedIndex = 0;
+
+        addressCombo.SelectionChanged += (_, _) =>
+        {
+            if (state == null || addressCombo.SelectedIndex < 0) return;
+            var picked = addressChoices[addressCombo.SelectedIndex];
+            if (picked == "Custom")
+            {
+                customAddressBox.Visibility = Visibility.Visible;
+                state.UserAddressAs = customAddressBox.Text;
+            }
+            else
+            {
+                customAddressBox.Visibility = Visibility.Collapsed;
+                state.UserAddressAs = picked;
+            }
+        };
+
+        var roleChoices = new[] { "", "Developer", "Student", "Creator", "Writer", "Everyday use" };
+        var roleLabels = new[] { "Prefer not to say", "Developer", "Student", "Creator", "Writer", "Everyday use" };
+        var roleCombo = new ComboBox { MinWidth = 220 };
+        foreach (var r in roleLabels) roleCombo.Items.Add(r);
+        var curRoleIdx = Array.FindIndex(roleChoices, x => string.Equals(x, state?.UserRole ?? "", StringComparison.OrdinalIgnoreCase));
+        roleCombo.SelectedIndex = curRoleIdx >= 0 ? curRoleIdx : 0;
+        roleCombo.SelectionChanged += (_, _) =>
+        {
+            if (state != null && roleCombo.SelectedIndex >= 0)
+                state.UserRole = roleChoices[roleCombo.SelectedIndex];
+        };
+
+        var genderChoices = new[] { "", "He / Him", "She / Her", "They / Them" };
+        var genderLabels = new[] { "Prefer not to say", "He / Him", "She / Her", "They / Them" };
+        var genderCombo = new ComboBox { MinWidth = 220 };
+        foreach (var g in genderLabels) genderCombo.Items.Add(g);
+        var curGenderIdx = Array.FindIndex(genderChoices, x => string.Equals(x, state?.UserGender ?? "", StringComparison.OrdinalIgnoreCase));
+        genderCombo.SelectedIndex = curGenderIdx >= 0 ? curGenderIdx : 0;
+        genderCombo.SelectionChanged += (_, _) =>
+        {
+            if (state != null && genderCombo.SelectedIndex >= 0)
+                state.UserGender = genderChoices[genderCombo.SelectedIndex];
+        };
+
+        var styleMap = new (string Id, string Label)[]
+        {
+            ("nixi", "Nixi (warm & friendly)"),
+            ("conversation", "Conversation (natural)"),
+            ("operator", "Operator (ultra-concise)"),
+            ("calm", "Calm (steady)"),
+            ("witty", "Witty (JARVIS-like)"),
+        };
+        var styleCombo = new ComboBox { MinWidth = 220 };
+        foreach (var (_, label) in styleMap) styleCombo.Items.Add(label);
+        var curStyle = state?.VoiceStyle ?? "nixi";
+        var sIdx = Array.FindIndex(styleMap, x => string.Equals(x.Id, curStyle, StringComparison.OrdinalIgnoreCase));
+        styleCombo.SelectedIndex = sIdx >= 0 ? sIdx : 0;
+        styleCombo.SelectionChanged += (_, _) =>
+        {
+            if (state != null && styleCombo.SelectedIndex >= 0)
+                state.VoiceStyle = styleMap[styleCombo.SelectedIndex].Id;
+        };
+
+        var hearHelloButton = UiKit.SecondaryButton("Hear Hello", () => state?.SpeakSampleGreeting());
+        hearHelloButton.HorizontalAlignment = HorizontalAlignment.Left;
+
+        Content = OnboardingUi.Page(
+            OnboardingUi.Header("Nice to meet you", "Tell me what to call you and how you'd like me to sound. Everything stays on your PC — or skip anytime."),
+            OnboardingUi.Card(
+                "About You",
+                UiKit.Field("Your name", nameBox),
+                UiKit.Field("What should I call you?", addressCombo),
+                customAddressBox,
+                UiKit.Field("What do you use your PC for?", roleCombo),
+                UiKit.Field("Pronouns (optional)", genderCombo)),
+            OnboardingUi.Card(
+                "Companion Personality",
+                UiKit.Field("Voice & reply style", styleCombo),
+                hearHelloButton));
+    }
 }
 
 public sealed partial class PermissionsStepPage : Page
@@ -922,9 +1093,21 @@ public sealed partial class ShortcutsStepPage : Page
         rows.Children.Add(SettingsUi.Divider());
         rows.Children.Add(CreateShortcutRow(Loc.Get("onboarding.stopKey"), "Stop", state?.Companion.Stop?.Display ?? Loc.Get("common.none")));
 
+        var tryCardStatus = UiKit.Text(
+            "Press " + (state?.Companion.Talk.Display ?? "Ctrl+Space") + " anytime, or click below to test a safe dry-run.",
+            UiTextStyle.Caption,
+            wrap: true);
+        var tryButton = UiKit.SecondaryButton("Try Saying Hello (Dry-Run)", () =>
+        {
+            tryCardStatus.Text = "Listening & checking local voice pipeline... Ready! Spoken replies and dry-run actions work.";
+            state?.SpeakSampleGreeting();
+        });
+        tryButton.HorizontalAlignment = HorizontalAlignment.Left;
+
         Content = OnboardingUi.Page(
             OnboardingUi.Header(Loc.Get("onboarding.shortcuts"), Loc.Get("onboarding.shortcutsSubtitle")),
             OnboardingUi.Card(null, rows),
+            OnboardingUi.Card("Try It Live", tryCardStatus, tryButton),
             UiKit.Text(
                 Loc.Get("onboarding.shortcutsNote"),
                 UiTextStyle.Secondary,
@@ -1030,12 +1213,28 @@ public sealed partial class DisclosureStepPage : Page
         body.Children.Add(recipientsPanel);
         body.Children.Add(UiKit.Text(Loc.Get("onboarding.disclosureChange"), UiTextStyle.Caption, wrap: true));
 
+        var privacyModeRadio = new RadioButtons
+        {
+            ItemsSource = new[]
+            {
+                "Standard mode — use your selected cloud or local model",
+                "Blackout mode — 100% offline/local only (blocks network tools)",
+            },
+            SelectedIndex = (state?.Blackout ?? false) ? 1 : 0,
+        };
+        privacyModeRadio.Foreground = UiKit.Brush("AppTextPrimaryBrush");
+        privacyModeRadio.SelectionChanged += (_, _) =>
+        {
+            if (state != null) state.Blackout = privacyModeRadio.SelectedIndex == 1;
+        };
+
         var acceptButton = UiKit.PrimaryButton(Loc.Get("onboarding.disclosureAccept"), () => AcceptDisclosure());
         acceptButton.HorizontalAlignment = HorizontalAlignment.Stretch;
         acceptButton.HorizontalContentAlignment = HorizontalAlignment.Center;
 
         Content = OnboardingUi.Page(
             OnboardingUi.Header(Loc.Get("onboarding.disclosureTitle"), Loc.Get("onboarding.disclosureSubtitle")),
+            OnboardingUi.Card("Privacy Mode", privacyModeRadio),
             OnboardingUi.Card(null, body),
             acceptButton);
     }

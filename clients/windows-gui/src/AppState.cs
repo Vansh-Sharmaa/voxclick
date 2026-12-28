@@ -155,6 +155,10 @@ public sealed class AppState : INotifyPropertyChanged
     private bool _voiceProfile = false;
     private string _voiceStyle = "";
     private bool _blackout = false;
+    private string _userName = "";
+    private string _userAddressAs = "";
+    private string _userRole = "";
+    private string _userGender = "";
     private DateTime _lastUpdateCheckUtc = DateTime.MinValue;
     private double[]? _pendingRegion;
     private string? _pendingReferenceImage;
@@ -1177,6 +1181,93 @@ public sealed class AppState : INotifyPropertyChanged
                 BrainSettingsChanged();
             }
         }
+    }
+
+    public string UserName
+    {
+        get => _userName;
+        set
+        {
+            var clean = (value ?? "").Trim();
+            if (SetProperty(ref _userName, clean))
+            {
+                _settingsManager.Set("userName", clean);
+                SaveUserProfileJson();
+            }
+        }
+    }
+
+    public string UserAddressAs
+    {
+        get => _userAddressAs;
+        set
+        {
+            var clean = (value ?? "").Trim();
+            if (SetProperty(ref _userAddressAs, clean))
+            {
+                _settingsManager.Set("userAddressAs", clean);
+                SaveUserProfileJson();
+            }
+        }
+    }
+
+    public string UserRole
+    {
+        get => _userRole;
+        set
+        {
+            var clean = (value ?? "").Trim();
+            if (SetProperty(ref _userRole, clean))
+            {
+                _settingsManager.Set("userRole", clean);
+                SaveUserProfileJson();
+            }
+        }
+    }
+
+    public string UserGender
+    {
+        get => _userGender;
+        set
+        {
+            var clean = (value ?? "").Trim();
+            if (SetProperty(ref _userGender, clean))
+            {
+                _settingsManager.Set("userGender", clean);
+                SaveUserProfileJson();
+            }
+        }
+    }
+
+    private void SaveUserProfileJson()
+    {
+        try
+        {
+            var dir = AppPaths.DataDirectory;
+            Directory.CreateDirectory(dir);
+            var address = string.Equals(_userAddressAs, "By name", StringComparison.OrdinalIgnoreCase)
+                ? _userName
+                : _userAddressAs;
+            var payload = new Dictionary<string, string>
+            {
+                ["name"] = _userName,
+                ["address_as"] = address,
+                ["role"] = _userRole,
+                ["gender"] = _userGender,
+            };
+            File.WriteAllText(
+                Path.Combine(dir, "user-profile.json"),
+                System.Text.Json.JsonSerializer.Serialize(payload));
+        }
+        catch { }
+    }
+
+    public void SpeakSampleGreeting()
+    {
+        var who = !string.IsNullOrWhiteSpace(_userAddressAs) && !string.Equals(_userAddressAs, "By name", StringComparison.OrdinalIgnoreCase)
+            ? _userAddressAs
+            : (!string.IsNullOrWhiteSpace(_userName) ? _userName : "there");
+        Speak($"Hello {who}, I'm ready whenever you are.");
     }
 
     /// <summary>One-shot region in frame pixels for the next request sent to the brain.</summary>
@@ -3453,29 +3544,23 @@ public sealed class AppState : INotifyPropertyChanged
     }
 
     /// <summary>
-    /// Fast adaptive wait: polls a sampled hash of the screen every 80ms and
-    /// returns as soon as pixels change, capped at maxWaitMs.
+    /// Fast adaptive wait: polls the ~1-3 ms 32x18 StretchBlt screen grid
+    /// instead of encoding a full JPEG every tick. Returns as soon as pixels
+    /// change, capped at maxWaitMs.
     /// </summary>
-    private static int SampleFrameHash(byte[] raw)
-    {
-        var h = raw.Length;
-        var step = Math.Max(1, raw.Length / 64);
-        for (int i = 0; i < raw.Length; i += step) h = unchecked(h * 31 + raw[i]);
-        return h;
-    }
-
     private static async Task<bool> WaitForScreenChangeAsync(
         global::Windows.Graphics.RectInt32 bounds,
-        int baselineHash,
+        long baselineHash,
         int maxWaitMs = 1200,
         CancellationToken ct = default)
     {
         var deadline = Environment.TickCount64 + maxWaitMs;
         while (Environment.TickCount64 < deadline)
         {
-            await Task.Delay(80, ct).ConfigureAwait(false);
-            var next = CaptureJpeg(bounds, useCache: false).Raw;
-            if (SampleFrameHash(next) != baselineHash) return true;
+            await Task.Delay(40, ct).ConfigureAwait(false);
+            LatencyTrace.AddCurrentMetric("poll_count", 1);
+            var next = ScreenDiff.CaptureHash(bounds);
+            if (next != 0 && next != baselineHash) return true;
         }
         return false;
     }
@@ -3500,10 +3585,12 @@ public sealed class AppState : INotifyPropertyChanged
                     _frameCache.Quality == quality &&
                     Environment.TickCount64 - _frameCache.Tick <= 400)
                 {
+                    LatencyTrace.AddCurrentMetric("frame_cache_hits", 1);
                     return (_frameCache.Base64, _frameCache.Raw, _frameCache.Width, _frameCache.Height);
                 }
             }
         }
+        var t0 = Stopwatch.GetTimestamp();
         var scale = Math.Min(1.0, Math.Min((double)maxW / Math.Max(1, bounds.Width), (double)maxH / Math.Max(1, bounds.Height)));
         var w = Math.Max(1, (int)Math.Round(bounds.Width * scale));
         var h = Math.Max(1, (int)Math.Round(bounds.Height * scale));
@@ -3523,6 +3610,7 @@ public sealed class AppState : INotifyPropertyChanged
             g.DrawImage(src, 0, 0, w, h);
         }
 
+        var tEncoded = Stopwatch.GetTimestamp();
         using var ms = new MemoryStream();
         var jpeg = _jpegCodec;
         if (jpeg != null)
@@ -3536,8 +3624,15 @@ public sealed class AppState : INotifyPropertyChanged
             dst.Save(ms, System.Drawing.Imaging.ImageFormat.Jpeg);
         }
 
+        var tB64 = Stopwatch.GetTimestamp();
         var raw = ms.ToArray();
         var b64 = Convert.ToBase64String(raw);
+        var tDone = Stopwatch.GetTimestamp();
+        LatencyTrace.AddCurrentMetric("capture_ms", Stopwatch.GetElapsedTime(t0, tEncoded).TotalMilliseconds);
+        LatencyTrace.AddCurrentMetric("jpeg_ms", Stopwatch.GetElapsedTime(tEncoded, tB64).TotalMilliseconds);
+        LatencyTrace.AddCurrentMetric("b64_ms", Stopwatch.GetElapsedTime(tB64, tDone).TotalMilliseconds);
+        LatencyTrace.AddCurrentMetric("upload_bytes", b64.Length);
+        LatencyTrace.AddCurrentMetric("frame_captures", 1);
         lock (_frameCacheLock)
         {
             _frameCache = (b64, raw, w, h, maxW, maxH, quality, bounds, Environment.TickCount64);
@@ -6602,7 +6697,7 @@ public sealed class AppState : INotifyPropertyChanged
     private readonly Dictionary<int, (int X, int Y, string Text)> _numberedTargets = new();
     private readonly AreaCropController _areaCrop = new();
     private readonly List<GuideStep> _pendingGuideSteps = new();
-    private readonly Dictionary<int, int> _guideBaselines = new();
+    private readonly Dictionary<int, long> _guideBaselines = new();
     public GuideWalkthroughSession? ActiveGuide { get; private set; }
     private CancellationTokenSource? _guideClickWatchCts;
 
@@ -6698,8 +6793,7 @@ public sealed class AppState : INotifyPropertyChanged
         {
             try
             {
-                var raw = CaptureJpeg(bounds, useCache: false).Raw;
-                var hash = SampleFrameHash(raw);
+                var hash = ScreenDiff.CaptureHash(bounds);
                 _dispatcher.TryEnqueue(() =>
                 {
                     if (ReferenceEquals(ActiveGuide, session))
@@ -8954,6 +9048,10 @@ public sealed class AppState : INotifyPropertyChanged
         ReplyLanguage = _settingsManager.Get("replyLanguage", "");
         VoiceProfile = _settingsManager.GetBool("voiceProfile", false);
         _voiceStyle = _settingsManager.Get("voiceStyle", "");
+        _userName = _settingsManager.Get("userName", "");
+        _userAddressAs = _settingsManager.Get("userAddressAs", "");
+        _userRole = _settingsManager.Get("userRole", "");
+        _userGender = _settingsManager.Get("userGender", "");
         _blackout = _settingsManager.GetBool("blackout", false);
         if (_blackout)
         {

@@ -1105,11 +1105,14 @@ class Session:
         except Exception as exc:
             log(f"provider warm-up skipped: {type(exc).__name__}")
 
-    async def _run_readahead(self, spec, frame):
-        """Best-effort model prime; reports timing as `readahead.primed`."""
-        from ..readahead import prime_spec
+    async def _run_readahead(self, spec, frame, system=None, user=None):
+        """Best-effort prefix-locked prime; reports timing as `readahead.primed`."""
+        from ..readahead import canonical_system, prime_spec
 
-        result = await prime_spec(spec, self.cfg, frame=frame)
+        if system is None:
+            brain = getattr(self, "brain", None)
+            system = (getattr(brain, "last_system_prompt", "") or canonical_system(brain.cfg)) if brain else None
+        result = await prime_spec(spec, self.cfg, frame=frame, system=system, user=user)
         await self.emit(
             "readahead.primed",
             ok=result.ok,
@@ -1478,10 +1481,13 @@ class Session:
                     self.region, self.reference_image = old_region, old_reference
                     raise
             case "readahead.prime":
-                # Buddy-style readAhead: while the user is still speaking, make
-                # one max_tokens=1 call on the pooled HTTP client so the real
-                # planner request skips TCP/TLS/HTTP2 setup. Never runs when a
-                # turn is active or when the provider is local/scripted.
+                # Prefix-locked readAhead: while the user is still speaking,
+                # make one max_tokens=1 call using the planner's exact system
+                # prompt and the same speculative screen frame the real turn
+                # will send. This warms TCP/TLS/HTTP2 *and* the provider's
+                # cached prefix (system + image tokens), rather than only the
+                # socket. Never runs when a turn is active or the provider is
+                # local/scripted.
                 if (
                     (self.job is not None and not self.job.done())
                     or scripted(self.cfg.provider)
@@ -1491,12 +1497,22 @@ class Session:
                     return
                 if self._readahead is not None and not self._readahead.done():
                     self._readahead.cancel()
-                from ..readahead import prime_spec
-
                 spec = self.cfg.provider
-                latest = self.ring.latest(1)
-                frame = latest[0] if latest else None
-                self._readahead = asyncio.create_task(self._run_readahead(spec, frame))
+                frame = None
+                client_frame = d.get("frame")
+                if isinstance(client_frame, str) and client_frame.strip():
+                    try:
+                        frame = decode_reference_image(client_frame, time.time())
+                        frame.label = "the current screen (readAhead)"
+                    except ValueError:
+                        frame = None
+                if frame is None:
+                    latest = self.ring.latest(1)
+                    frame = latest[0] if latest else None
+                hint = str(d.get("hint") or "").strip()[:200] or None
+                self._readahead = asyncio.create_task(
+                    self._run_readahead(spec, frame, user=hint)
+                )
             case "webcam.frame":
                 # One camera frame per question, kept only in memory for the
                 # next plan turn (OpenUltron-style webcam vision).
@@ -1861,6 +1877,30 @@ class Session:
                 if l_hint:
                     b.hints.append(l_hint)
                     b.private_hints.append(l_hint)
+            except Exception:
+                pass
+            try:
+                prof = dict(self.memory_store.get_profile() or {})
+                user_prof_path = Path(cfg.data_dir) / "user-profile.json"
+                if user_prof_path.is_file():
+                    file_prof = json.loads(user_prof_path.read_text(encoding="utf-8"))
+                    if isinstance(file_prof, dict):
+                        for k, v in file_prof.items():
+                            if v and not prof.get(k):
+                                prof[str(k).lower()] = str(v)
+                prof_parts: list[str] = []
+                if prof.get("name"):
+                    prof_parts.append(f"User's name: {prof['name']}")
+                if prof.get("address_as"):
+                    prof_parts.append(f"ALWAYS address the user as {prof['address_as']!r}")
+                if prof.get("role"):
+                    prof_parts.append(f"User role: {prof['role']}")
+                if prof.get("gender"):
+                    prof_parts.append(f"Pronouns/gender: {prof['gender']}")
+                if prof_parts:
+                    p_hint = "User profile: " + "; ".join(prof_parts) + "."
+                    b.hints.append(p_hint)
+                    b.private_hints.append(p_hint)
             except Exception:
                 pass
             try:
