@@ -58,6 +58,7 @@ Concise summary of what you found or created.
 _TAG_ANSWER = re.compile(r"<ANSWER>(.*?)</ANSWER>", re.DOTALL | re.I)
 _TAG_ARTIFACTS = re.compile(r"<ARTIFACTS>(.*?)</ARTIFACTS>", re.DOTALL | re.I)
 _TAG_NEXT = re.compile(r"<NEXT_ACTIONS>(.*?)</NEXT_ACTIONS>", re.DOTALL | re.I)
+_TAG_WAIT = re.compile(r"<WAIT_FOR>(.*?)</WAIT_FOR>", re.DOTALL | re.I)
 _TOOL_LINE = re.compile(r"^tool\s+([A-Za-z0-9_.-]+)\s*(\{.*\})?\s*$", re.MULTILINE)
 
 
@@ -110,10 +111,20 @@ def _parse_final_response(text: str, workspace: JobWorkspace) -> dict[str, Any]:
             if child.is_file():
                 resolved_artifacts.append(str(child.resolve()))
 
+    wait_m = _TAG_WAIT.search(text or "")
+    wait_for: Any = None
+    if wait_m:
+        raw_wait = wait_m.group(1).strip()
+        try:
+            wait_for = json.loads(raw_wait)
+        except ValueError:
+            wait_for = raw_wait
+
     return {
         "answer": answer,
         "artifacts": resolved_artifacts,
         "next_actions": next_actions,
+        "waiting": wait_for,
     }
 
 
@@ -133,6 +144,7 @@ async def run_autonomous_job(
 
     ws = JobWorkspace.create(cfg.data_dir, clean_goal)
     ws.log_event("job_started", clean_goal, attachments=list(attachments or []))
+    ws.append_memory(f"Goal: {clean_goal}")
 
     shell = ShellTool(ws.root)
     files = FileTools(ws.root)
@@ -170,13 +182,12 @@ async def run_autonomous_job(
             reply = str(getattr(reply_obj, "text", reply_obj) or "").strip()
 
             tool_matches = list(_TOOL_LINE.finditer(reply))
-            if not tool_matches or _TAG_ANSWER.search(reply):
+            if not tool_matches or _TAG_ANSWER.search(reply) or _TAG_WAIT.search(reply):
                 final_text = reply
                 ws.log_step(turn, "final response", status="completed")
                 break
 
-            tool_outputs: list[str] = []
-            for m in tool_matches[:4]:
+            async def _run_one(m: re.Match[str]) -> str:
                 t_name = m.group(1).strip()
                 raw_args = m.group(2) or "{}"
                 try:
@@ -192,7 +203,10 @@ async def run_autonomous_job(
                 except Exception as exc:
                     out_str = f"tool_error: {exc}"
                     ws.log_event("tool_error", t_name, error=str(exc)[:240])
-                tool_outputs.append(f"[{t_name} result]\n{out_str}")
+                return f"[{t_name} result]\n{out_str}"
+
+            # Run tool calls in the same turn concurrently (Promise.allSettled style).
+            tool_outputs = list(await asyncio.gather(*(_run_one(m) for m in tool_matches[:6])))
 
             transcript.append(f"Assistant:\n{reply}\n\n" + "\n\n".join(tool_outputs))
             ws.log_step(turn, "tool batch done", status="active", count=len(tool_outputs))
@@ -211,15 +225,20 @@ async def run_autonomous_job(
     ]
     if parsed["artifacts"]:
         report_lines.extend(["", "## Files", *[f"- {a}" for a in parsed["artifacts"]]])
-    ws.finalize("completed", evidence=parsed["answer"][:200], report="\n".join(report_lines))
-    ws.log_event("job_finished", "completed", artifacts=parsed["artifacts"])
+    final_status = "waiting" if parsed.get("waiting") else "completed"
+    if parsed["artifacts"]:
+        ws.append_memory("Artifacts: " + ", ".join(parsed["artifacts"]))
+    ws.finalize(final_status, evidence=parsed["answer"][:200], report="\n".join(report_lines))
+    ws.log_event("job_finished", final_status, artifacts=parsed["artifacts"])
 
     return {
         "job_id": ws.job_id,
         "title": clean_goal[:80],
+        "status": final_status,
         "answer": parsed["answer"],
         "artifacts": parsed["artifacts"],
         "next_actions": parsed["next_actions"],
+        "waiting": parsed.get("waiting"),
         "workspace": str(ws.root),
         "report": str(ws.report_path),
     }

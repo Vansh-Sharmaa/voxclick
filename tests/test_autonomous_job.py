@@ -49,7 +49,41 @@ def test_autonomous_job_creates_deliverable_from_attachment(tmp_path):
     )
 
     assert "Created jobs.csv" in res["answer"]
+    assert res["status"] == "completed"
     assert len(res["artifacts"]) == 1
     assert res["artifacts"][0].endswith("jobs.csv")
     assert res["next_actions"] == ["Open output/jobs.csv"]
     assert (tmp_path / "data" / "jobs" / "WORK.md").is_file()
+
+
+class _ParallelAndWaitProvider:
+    def __init__(self) -> None:
+        self.turn = 0
+
+    async def complete(self, _system: str, prompt: str) -> _FakeReply:
+        self.turn += 1
+        if self.turn == 1:
+            return _FakeReply(
+                'tool write_file {"path": "tmp/a.txt", "content": "one"}\n'
+                'tool write_file {"path": "output/b.txt", "content": "two"}'
+            )
+        assert "[write_file result]" in prompt
+        return _FakeReply(
+            "<ANSWER>\nNeed your login to continue.\n</ANSWER>\n"
+            '<WAIT_FOR>{"reason": "sign_in", "url": "https://example.com/login"}</WAIT_FOR>'
+        )
+
+
+def test_autonomous_job_parallel_tools_and_wait_for(tmp_path):
+    cfg = Config(data_dir=str(tmp_path / "data"), runs_dir=str(tmp_path / "runs"))
+    res = asyncio.run(
+        run_autonomous_job(
+            "Parallel tools and wait",
+            cfg=cfg,
+            provider=_ParallelAndWaitProvider(),
+            belt=ToolBelt(ToolSettings()),
+        )
+    )
+    assert res["status"] == "waiting"
+    assert res["waiting"]["reason"] == "sign_in"
+    assert any(a.endswith("b.txt") for a in res["artifacts"])

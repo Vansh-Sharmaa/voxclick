@@ -7697,8 +7697,15 @@ public sealed class AppState : INotifyPropertyChanged
                 var root = doc.RootElement.Clone();
                 _dispatcher.TryEnqueue(() =>
                 {
-                    UI.WorkspaceWindow.Instance?.AddResultCard(root);
-                    UI.ResultCardWindow.ShowOrUpdate(root);
+                    if (UI.WorkspaceWindow.Instance is { } ws)
+                    {
+                        ws.AddResultCard(root);
+                        ws.RefreshSidebar();
+                    }
+                    else
+                    {
+                        UI.ResultCardWindow.ShowOrUpdate(root);
+                    }
                 });
                 return;
             }
@@ -8359,11 +8366,11 @@ public sealed class AppState : INotifyPropertyChanged
         _engine.Confirm += QueueConfirm;
         _engine.ResultCard += data =>
         {
-            try
+            if (UI.WorkspaceWindow.Instance is { } ws)
             {
-                UI.WorkspaceWindow.Instance?.AddResultCard(data);
+                try { ws.AddResultCard(data); } catch { }
+                return;
             }
-            catch { }
             try
             {
                 _dispatcher.TryEnqueue(() => UI.ResultCardWindow.ShowOrUpdate(data));

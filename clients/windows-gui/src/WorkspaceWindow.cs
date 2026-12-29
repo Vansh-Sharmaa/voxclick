@@ -883,7 +883,7 @@ public sealed class WorkspaceWindow : Window
 
     // --- Sidebar contents ------------------------------------------------
 
-    private void RefreshSidebar()
+    public void RefreshSidebar()
     {
         _sidebarItems.Children.Clear();
         try { AddRecentConversations(); } catch { }
