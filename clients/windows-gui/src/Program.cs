@@ -279,7 +279,17 @@ internal sealed class Program
             _showWait = ThreadPool.RegisterWaitForSingleObject(
                 _showSignal,
                 (_, _) => dispatcher.TryEnqueue(() =>
-                    app.GetOrCreateWindow("commandBox", () => new CommandBoxWindow(state))),
+                {
+                    if (UI.StudioWindow.HasWebBundle())
+                    {
+                        var notch = UI.NotchWebWindow.EnsureShown(state);
+                        notch.SetOpen(true);
+                    }
+                    else
+                    {
+                        app.GetOrCreateWindow("commandBox", () => new CommandBoxWindow(state));
+                    }
+                }),
                 null,
                 Timeout.Infinite,
                 executeOnlyOnce: false);

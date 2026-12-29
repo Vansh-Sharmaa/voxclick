@@ -22,6 +22,7 @@ import { ToolCallCard, type ToolCallStatus } from "@/components/affectui/tool-ca
 import { DecisionInbox, type Decision } from "@/components/affectui/decision-inbox-clean";
 import { ProgressTracker } from "@/components/affectui/progress-tracker-clean";
 import { ChangeSummary } from "@/components/affectui/change-summary-clean";
+import { SmartRecommendation } from "@/components/affectui/smart-recommendation-clean";
 import { SegmentedControl } from "@/components/affectui/segmented-control-clean";
 import { Switch } from "@/components/affectui/switch-clean";
 import { postToHost, type StudioHostEvent, type StudioHostState } from "./bridge";
@@ -39,11 +40,19 @@ type ChatEntry = {
   artifacts?: string[];
 };
 
+const MODE_DESCRIPTIONS: Record<string, string> = {
+  "Dry run": "Shows what VoxClick would do without touching your screen.",
+  Background: "Runs tasks silently without stealing focus.",
+  Drive: "Full autonomous screen & keyboard control.",
+  Guide: "Draws step-by-step hints on screen without clicking.",
+};
+
 export default function NotchApp() {
   const [open, setOpen] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [activeTab, setActiveTab] = useState(0);
   const [sideOpen, setSideOpen] = useState(false);
+  const [execMode, setExecMode] = useState<"Dry run" | "Background" | "Drive" | "Guide">("Drive");
   const [phase, setPhase] = useState<string | null>(null);
   const [phaseDone, setPhaseDone] = useState(false);
   const [messages, setMessages] = useState<ChatEntry[]>([
@@ -182,33 +191,68 @@ export default function NotchApp() {
       label: "Home",
       content: (
         <div className="space-y-2.5 text-left">
-          <div className="flex items-center justify-between rounded-xl border border-white/10 bg-zinc-900/80 px-3 py-2">
-            <div>
-              <div className="text-[11px] font-semibold text-zinc-100">
-                {hostState.blackout ? "Private Blackout Active" : "VoxClick Ready"}
+          <div className="rounded-xl border border-white/10 bg-zinc-900/80 px-3 py-2 space-y-2">
+            <div className="flex items-center justify-between">
+              <div className="min-w-0">
+                <div className="text-[11px] font-semibold text-zinc-100">
+                  {hostState.blackout ? "Private Blackout Active" : "VoxClick Ready"}
+                </div>
+                <div className="text-[10px] text-zinc-400 truncate max-w-[260px]">
+                  {MODE_DESCRIPTIONS[execMode]}
+                </div>
               </div>
-              <div className="text-[11px] text-zinc-400 truncate max-w-[320px]">
-                {hostState.activeApp || "Desktop"} · {hostState.coreMode}
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => postToHost("ask_screen")}
+                  className="inline-flex items-center gap-1 rounded-full border border-white/10 bg-zinc-800 px-2.5 py-1 text-[11px] text-zinc-200 hover:text-white"
+                >
+                  <RiApps2Line size={12} />
+                  <span>Snip</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setExpanded((v) => !v)}
+                  className="inline-flex items-center gap-1 rounded-full bg-blue-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-blue-500"
+                >
+                  <span>{expanded ? "Compact" : "Expand"}</span>
+                </button>
               </div>
             </div>
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => postToHost("ask_screen")}
-                className="inline-flex items-center gap-1 rounded-full border border-white/10 bg-zinc-800 px-2.5 py-1 text-[11px] text-zinc-200 hover:text-white"
-              >
-                <RiApps2Line size={12} />
-                <span>Ask Screen</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setExpanded((v) => !v)}
-                className="inline-flex items-center gap-1 rounded-full bg-blue-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-blue-500"
-              >
-                <span>{expanded ? "Compact" : "Expand"}</span>
-              </button>
-            </div>
+
+            <SegmentedControl
+              options={[
+                { value: "Dry run", label: "Dry run" },
+                { value: "Background", label: "Background" },
+                { value: "Drive", label: "Drive" },
+                { value: "Guide", label: "Guide" },
+              ]}
+              value={execMode}
+              onChange={(v) => {
+                setExecMode(v as "Dry run" | "Background" | "Drive" | "Guide");
+                postToHost("set_exec_mode", { mode: v });
+              }}
+            />
           </div>
+
+          <SmartRecommendation
+            title="Quick Actions"
+            options={[
+              {
+                id: "sum-screen",
+                label: "Summarize what's on my screen",
+                reason: "Captures current screen context and answers right here.",
+                signal: 3,
+              },
+              {
+                id: "jobs-excel",
+                label: "Find 5 remote AI jobs & export Excel",
+                reason: "Runs an autonomous background job and generates a spreadsheet.",
+                signal: 2,
+              },
+            ]}
+            onAccept={(opt) => submitNotchPrompt(opt.label)}
+          />
 
           <SidePanel
             panelOpen={sideOpen}
@@ -582,7 +626,7 @@ export default function NotchApp() {
 
         {/* Expanded 5-Tab DirectionAwareTabs */}
         {open && (
-          <div className="px-3.5 pb-3.5 pt-0.5">
+          <div className="px-3.5 pb-3 pt-0.5">
             <DirectionAwareTabs
               tabs={tabs}
               activeTab={activeTab}
@@ -594,6 +638,13 @@ export default function NotchApp() {
                 }
               }}
             />
+            <div className="mt-2.5 flex items-center justify-between border-t border-white/10 pt-2 text-[10px] text-zinc-500">
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                <span>Connected · {execMode}</span>
+              </span>
+              <span>Approval: smart · Ctrl+Space voice</span>
+            </div>
           </div>
         )}
       </DynamicIsland>

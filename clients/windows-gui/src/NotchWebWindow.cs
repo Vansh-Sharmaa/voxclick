@@ -228,6 +228,20 @@ public sealed class NotchWebWindow : Window
                     _ = FetchCliAndDispatchAsync("continuity", "memory", "continuity");
                     break;
 
+                case "set_exec_mode":
+                {
+                    var m = root.TryGetProperty("mode", out var mv) ? mv.GetString() ?? "Drive" : "Drive";
+                    var mapped = m.ToLowerInvariant() switch
+                    {
+                        "dry run" => InputMode.DryRun,
+                        "background" => InputMode.Background,
+                        "guide" => InputMode.Guide,
+                        _ => InputMode.Drive,
+                    };
+                    DispatcherQueue.TryEnqueue(() => _state.SelectMode(mapped));
+                    break;
+                }
+
                 case "open_studio":
                     DispatcherQueue.TryEnqueue(() => StudioWindow.EnsureShown(_state));
                     break;

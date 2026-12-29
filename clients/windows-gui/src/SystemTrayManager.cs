@@ -446,6 +446,12 @@ public sealed class SystemTrayManager : IDisposable
     private void ShowCommandBox()
     {
         if (_disposed || _state == null) return;
+        if (UI.StudioWindow.HasWebBundle())
+        {
+            var notch = UI.NotchWebWindow.EnsureShown(_state);
+            notch.SetOpen(true);
+            return;
+        }
         var app = App.Current as App;
         app?.GetOrCreateWindow("commandBox", () => new CommandBoxWindow(_state));
     }
