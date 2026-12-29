@@ -22,6 +22,7 @@ public sealed class WorkspaceWindow : Window
 
     /// <summary>Raised when the user sends a prompt from the workspace composer.</summary>
     public event Action<string>? PromptSubmitted;
+    public event Action<string, IReadOnlyList<string>>? JobSubmitted;
 
     private sealed class WorkspaceLayout
     {
@@ -59,6 +60,8 @@ public sealed class WorkspaceWindow : Window
     private readonly StackPanel _messages = new() { Spacing = 10 };
     private readonly ScrollViewer _conversationScroll;
     private readonly TextBox _input;
+    private readonly List<string> _attachedFiles = new();
+    private readonly StackPanel _attachmentStrip = new() { Orientation = Orientation.Horizontal, Spacing = 6, Visibility = Visibility.Collapsed };
     private readonly TextBlock _rightPaneTitle;
     private readonly TextBlock _rightPlaceholder;
 
@@ -210,8 +213,9 @@ public sealed class WorkspaceWindow : Window
         };
         _input.KeyDown += Input_KeyDown;
 
-        var micButton = UiKit.IconButton(AppIconKind.Mic, "Voice input (coming soon)");
-        var attachButton = UiKit.IconButton(AppIconKind.Plus, "Attach file (coming soon)");
+        var micButton = UiKit.IconButton(AppIconKind.Mic, "Voice input");
+        var attachButton = UiKit.IconButton(AppIconKind.Plus, "Attach PDF, Excel, or text file");
+        attachButton.Click += (_, _) => _ = AttachFileAsync();
         var sendButton = UiKit.SecondaryButton("Send", SendCurrentPrompt, AppIconKind.Send);
 
         var composerRow = new Grid
@@ -234,13 +238,17 @@ public sealed class WorkspaceWindow : Window
         composerRow.Children.Add(_input);
         composerRow.Children.Add(sendButton);
 
+        var composerStack = new StackPanel { Spacing = 8 };
+        composerStack.Children.Add(_attachmentStrip);
+        composerStack.Children.Add(composerRow);
+
         var composer = new Border
         {
             Background = UiKit.Brush("AppSurfaceBrush"),
             BorderBrush = UiKit.Brush("AppBorderSubtleBrush"),
             BorderThickness = new Thickness(0, 1, 0, 0),
             Padding = new Thickness(14, 10, 14, 12),
-            Child = composerRow,
+            Child = composerStack,
         };
 
         var centerPane = new Grid
@@ -748,13 +756,85 @@ public sealed class WorkspaceWindow : Window
         SendCurrentPrompt();
     }
 
+    private async System.Threading.Tasks.Task AttachFileAsync()
+    {
+        try
+        {
+            var picker = new global::Windows.Storage.Pickers.FileOpenPicker();
+            picker.FileTypeFilter.Add("*");
+            WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(this));
+            var file = await picker.PickSingleFileAsync();
+            if (file == null || string.IsNullOrWhiteSpace(file.Path)) return;
+            if (!_attachedFiles.Contains(file.Path, StringComparer.OrdinalIgnoreCase))
+            {
+                _attachedFiles.Add(file.Path);
+                RefreshAttachmentStrip();
+            }
+        }
+        catch
+        {
+            AppendMessage("VoxClick", "Could not open file picker.");
+        }
+    }
+
+    private void RefreshAttachmentStrip()
+    {
+        _attachmentStrip.Children.Clear();
+        _attachmentStrip.Visibility = _attachedFiles.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        foreach (var path in _attachedFiles.ToList())
+        {
+            var captured = path;
+            var chip = new Button
+            {
+                Content = $"{Path.GetFileName(captured)} ×",
+                Padding = new Thickness(8, 3, 8, 3),
+            };
+            chip.Click += (_, _) =>
+            {
+                _attachedFiles.Remove(captured);
+                RefreshAttachmentStrip();
+            };
+            _attachmentStrip.Children.Add(chip);
+        }
+    }
+
+    private static bool LooksLikeAutonomousJob(string text, int attachmentCount)
+    {
+        if (attachmentCount > 0) return true;
+        if (text.StartsWith("job:", StringComparison.OrdinalIgnoreCase)) return true;
+        return System.Text.RegularExpressions.Regex.IsMatch(
+            text,
+            @"\b(?:excel|xlsx|spreadsheet|csv|pdf report|generate report|find \d+ jobs|research report)\b",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+    }
+
     private void SendCurrentPrompt()
     {
         var text = _input.Text?.Trim();
         if (string.IsNullOrWhiteSpace(text)) return;
 
+        var attached = _attachedFiles.ToList();
+        _attachedFiles.Clear();
+        RefreshAttachmentStrip();
         _input.Text = string.Empty;
-        AppendMessage("You", text);
+
+        var display = attached.Count > 0
+            ? $"{text}\n[Attached: {string.Join(", ", attached.Select(Path.GetFileName))}]"
+            : text;
+        AppendMessage("You", display);
+
+        if (LooksLikeAutonomousJob(text, attached.Count) && JobSubmitted != null)
+        {
+            var cleanGoal = text.StartsWith("job:", StringComparison.OrdinalIgnoreCase) ? text[4..].Trim() : text;
+            AppendMessage("VoxClick", "Started autonomous background job…");
+            try
+            {
+                JobSubmitted.Invoke(cleanGoal, attached);
+            }
+            catch { }
+            return;
+        }
+
         try
         {
             PromptSubmitted?.Invoke(text);

@@ -7649,6 +7649,8 @@ public sealed class AppState : INotifyPropertyChanged
             var win = UI.WorkspaceWindow.EnsureShown();
             win.PromptSubmitted -= OnWorkspacePromptSubmitted;
             win.PromptSubmitted += OnWorkspacePromptSubmitted;
+            win.JobSubmitted -= OnWorkspaceJobSubmitted;
+            win.JobSubmitted += OnWorkspaceJobSubmitted;
             win.Activate();
         }
         catch
@@ -7661,6 +7663,52 @@ public sealed class AppState : INotifyPropertyChanged
     {
         if (string.IsNullOrWhiteSpace(prompt)) return;
         _dispatcher.TryEnqueue(() => Ask(prompt));
+    }
+
+    private void OnWorkspaceJobSubmitted(string goal, IReadOnlyList<string> attachments)
+    {
+        if (string.IsNullOrWhiteSpace(goal)) return;
+        RunAutonomousJobAsync(goal, attachments);
+    }
+
+    /// <summary>Runs a universal autonomous deliverable job in an isolated JobWorkspace.</summary>
+    public async void RunAutonomousJobAsync(string goal, IReadOnlyList<string>? attachments = null)
+    {
+        if (string.IsNullOrWhiteSpace(goal)) return;
+        var args = new List<string> { "job", "run", goal };
+        if (attachments != null)
+        {
+            foreach (var path in attachments)
+            {
+                if (!string.IsNullOrWhiteSpace(path))
+                {
+                    args.Add("--attach");
+                    args.Add(path);
+                }
+            }
+        }
+        args.Add("--json");
+        try
+        {
+            var res = await BrainCli.RunAsync(args.ToArray()).ConfigureAwait(false);
+            if (res.ExitCode == 0 && !string.IsNullOrWhiteSpace(res.Stdout))
+            {
+                using var doc = System.Text.Json.JsonDocument.Parse(res.Stdout);
+                var root = doc.RootElement.Clone();
+                _dispatcher.TryEnqueue(() =>
+                {
+                    UI.WorkspaceWindow.Instance?.AddResultCard(root);
+                    UI.ResultCardWindow.ShowOrUpdate(root);
+                });
+                return;
+            }
+            var err = string.IsNullOrWhiteSpace(res.Stderr) ? "Autonomous job failed." : res.Stderr.Trim();
+            _dispatcher.TryEnqueue(() => UI.WorkspaceWindow.Instance?.AppendMessage("VoxClick", err));
+        }
+        catch (Exception ex)
+        {
+            _dispatcher.TryEnqueue(() => UI.WorkspaceWindow.Instance?.AppendMessage("VoxClick", $"Job error: {ex.Message}"));
+        }
     }
 
     private static void ForwardToWorkspace(string role, string text)

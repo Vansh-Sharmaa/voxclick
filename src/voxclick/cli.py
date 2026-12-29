@@ -2074,6 +2074,10 @@ def build_parser() -> argparse.ArgumentParser:
     jres.add_argument("job_id")
     jres.add_argument("--url", default="")
     jres.add_argument("--json", action="store_true")
+    jrun = jsub.add_parser("run", help="run an autonomous deliverable job inside an isolated workspace")
+    jrun.add_argument("goal")
+    jrun.add_argument("--attach", action="append", default=[], help="attached file path (PDF/CSV/XLSX/MD)")
+    jrun.add_argument("--json", action="store_true")
     jb.set_defaults(func=cmd_job)
 
     dc = sub.add_parser("document", help="read a whole PDF, Word, Excel, PowerPoint or text file (redacted)")
@@ -3837,6 +3841,17 @@ def cmd_job(args) -> int:
 
     cfg = _config_from_args(args)
     action = getattr(args, "job_action", None) or "list"
+    if action == "run":
+        from .autonomous_job import run_autonomous_job_sync
+
+        res = run_autonomous_job_sync(args.goal, cfg=cfg, attachments=list(getattr(args, "attach", []) or []))
+        if getattr(args, "json", False):
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+        else:
+            print(res["answer"])
+            for art in res.get("artifacts") or []:
+                print(f"artifact: {art}")
+        return 0
     jobs_dir = Path(cfg.data_dir) / "jobs"
 
     def _list() -> list[dict]:
