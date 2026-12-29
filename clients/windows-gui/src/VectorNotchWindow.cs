@@ -138,7 +138,7 @@ internal static class VectorNotchWindow
     private static double _horizontalOffsetDip;
     private static string _notchShape = "Notch";
     private static string _notchMaterial = "Solid";
-    private static string _notchTheme = "Terminal";
+    private static string _notchTheme = "Nixi";
     private static bool _detached;
     private static double _detachedXFrac = 0.5;
     private static double _detachedYFrac = 0.08;
@@ -4271,22 +4271,22 @@ internal static class VectorNotchWindow
     private static float NotchRowR => IsNixi ? 14f : 5f;
 
     private static Color VcSurface => IsNixi
-        ? Color.FromArgb(255, 0, 0, 0)
+        ? Color.FromArgb(255, 9, 9, 11)
         : Color.FromArgb(255, 10, 10, 11);
     private static Color VcRaised => IsNixi
-        ? Color.FromArgb(255, 28, 28, 30)
+        ? Color.FromArgb(255, 24, 24, 28)
         : Color.FromArgb(255, 20, 20, 22);
     private static Color VcHairline => IsNixi
-        ? Color.FromArgb(255, 56, 56, 58)
+        ? Color.FromArgb(255, 42, 42, 48)
         : Color.FromArgb(255, 42, 42, 46);
     private static Color VcInk => IsNixi
-        ? Color.FromArgb(255, 245, 245, 247)
+        ? Color.FromArgb(255, 250, 250, 250)
         : Color.FromArgb(255, 237, 237, 237);
     private static Color VcMuted => IsNixi
-        ? Color.FromArgb(255, 152, 152, 159)
+        ? Color.FromArgb(255, 161, 161, 170)
         : Color.FromArgb(255, 112, 112, 118);
     private static Color VcAccent => IsNixi
-        ? Color.FromArgb(255, 56, 130, 246)   // heynixi's blue #3882F6
+        ? Color.FromArgb(255, 59, 130, 246)   // Studio blue #3B82F6
         : Color.FromArgb(255, 253, 65, 87);
     private static Color VcAccentHover => IsNixi
         ? Color.FromArgb(255, 76, 144, 255)
