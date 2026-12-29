@@ -108,9 +108,50 @@ async function handleNativeMessage(message) {
       case "list_tabs":
         result = await handleListTabs();
         break;
+      case "open_tab": {
+        const url = params && typeof params.url === "string" ? params.url.trim() : "";
+        if (!url) throw new Error("url is required");
+        const active = !params || params.active !== false;
+        const tab = await chrome.tabs.create({ url, active });
+        result = {
+          id: tab.id,
+          windowId: tab.windowId,
+          active: Boolean(tab.active),
+          url: tab.url || url,
+          title: tab.title || "",
+        };
+        break;
+      }
+      case "focus_tab": {
+        const tabId = await resolveTargetTabId(params);
+        const tab = await chrome.tabs.update(tabId, { active: true });
+        if (tab && typeof tab.windowId === "number") {
+          await chrome.windows.update(tab.windowId, { focused: true });
+        }
+        result = {
+          focused: true,
+          id: tabId,
+          title: (tab && tab.title) || "",
+          url: (tab && tab.url) || "",
+        };
+        break;
+      }
+      case "navigate": {
+        const url = params && typeof params.url === "string" ? params.url.trim() : "";
+        if (!url) throw new Error("url is required");
+        const tabId = await resolveTargetTabId(params);
+        const tab = await chrome.tabs.update(tabId, { url });
+        result = {
+          navigated: true,
+          id: tabId,
+          url: (tab && tab.url) || url,
+        };
+        break;
+      }
       case "read_page":
       case "click_selector":
       case "type_selector":
+      case "select_option":
       case "scroll": {
         const tabId = await resolveTargetTabId(params);
         const resp = await sendToContentScript(tabId, action, params);
@@ -128,6 +169,23 @@ async function handleNativeMessage(message) {
     sendReply(id, false, null, String(err && err.message ? err.message : err));
   }
 }
+
+chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+  if (!message || typeof message !== "object") return false;
+  if (message.type === "get_status") {
+    sendResponse({ connected: Boolean(nativePort), extensionId: chrome.runtime.id });
+    return false;
+  }
+  if (message.type === "reconnect") {
+    if (!nativePort) {
+      reconnectAttempt = 0;
+      connectNative();
+    }
+    sendResponse({ connected: Boolean(nativePort) });
+    return false;
+  }
+  return false;
+});
 
 chrome.runtime.onStartup.addListener(connectNative);
 chrome.runtime.onInstalled.addListener(connectNative);

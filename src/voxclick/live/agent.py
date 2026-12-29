@@ -357,7 +357,9 @@ class LiveAgent:
             except Exception:
                 continue
             frac, box = diff_box(prev, img)
-            if box is None:
+            # SDV quiescence gate: ignore sub-0.4% cosmetic flicker (cursor blink, clock tick)
+            # once an initial frame has been sent.
+            if box is None or (prev is not None and frac < 0.004):
                 self.metrics.frames_skipped += 1
                 continue
             send, note = f, ""

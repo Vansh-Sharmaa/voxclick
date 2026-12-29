@@ -28,9 +28,13 @@ MAX_HOST_TO_BROWSER_BYTES = 1024 * 1024
 MAX_BROWSER_TO_HOST_BYTES = 64 * 1024 * 1024
 SUPPORTED_ACTIONS = (
     "list_tabs",
+    "open_tab",
+    "focus_tab",
+    "navigate",
     "read_page",
     "click_selector",
     "type_selector",
+    "select_option",
     "scroll",
     "ping",
 )

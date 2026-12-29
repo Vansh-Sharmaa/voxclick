@@ -1,8 +1,12 @@
 {
   "manifest_version": 3,
   "name": "VoxClick Browser Bridge",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Connects Chrome tabs and DOM actions to VoxClick via Native Messaging.",
+  "action": {
+    "default_title": "VoxClick Browser Bridge",
+    "default_popup": "popup.html"
+  },
   "permissions": [
     "nativeMessaging",
     "tabs",

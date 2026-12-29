@@ -64,6 +64,42 @@ public sealed class BrowserBridgeClient : IDisposable
     public Task<BrowserBridgeResponse> ListTabsAsync(CancellationToken cancellation = default) =>
         CallActionAsync("list_tabs", parameters: null, cancellation);
 
+    public Task<BrowserBridgeResponse> OpenTabAsync(
+        string url,
+        bool active = true,
+        CancellationToken cancellation = default)
+    {
+        if (string.IsNullOrWhiteSpace(url))
+            throw new ArgumentException("URL must not be empty.", nameof(url));
+        return CallActionAsync("open_tab", new { url, active }, cancellation);
+    }
+
+    public Task<BrowserBridgeResponse> FocusTabAsync(
+        int tabId,
+        CancellationToken cancellation = default) =>
+        CallActionAsync("focus_tab", new { tabId }, cancellation);
+
+    public Task<BrowserBridgeResponse> NavigateAsync(
+        string url,
+        int? tabId = null,
+        CancellationToken cancellation = default)
+    {
+        if (string.IsNullOrWhiteSpace(url))
+            throw new ArgumentException("URL must not be empty.", nameof(url));
+        return CallActionAsync("navigate", new { url, tabId }, cancellation);
+    }
+
+    public Task<BrowserBridgeResponse> SelectOptionAsync(
+        string selector,
+        string value,
+        int? tabId = null,
+        CancellationToken cancellation = default)
+    {
+        if (string.IsNullOrWhiteSpace(selector))
+            throw new ArgumentException("Selector must not be empty.", nameof(selector));
+        return CallActionAsync("select_option", new { selector, value = value ?? "", tabId }, cancellation);
+    }
+
     public Task<BrowserBridgeResponse> ReadPageAsync(
         int? tabId = null,
         int? maxLength = null,

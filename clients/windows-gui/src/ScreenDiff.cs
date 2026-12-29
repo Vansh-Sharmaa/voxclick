@@ -208,4 +208,51 @@ internal static class ScreenDiff
 
     public static bool IsChanged(ScreenGrid? before, ScreenGrid? after, double threshold = DefaultChangedThreshold)
         => ChangedFraction(before, after) >= threshold;
+
+    /// <summary>
+    /// Computes the screen-space bounding box of changed 32x18 grid cells in ~1-3 ms.
+    /// Returns null when no cell changed beyond <paramref name="tolerance"/>.
+    /// </summary>
+    public static global::Windows.Graphics.RectInt32? ChangedBounds(
+        ScreenGrid? before,
+        ScreenGrid? after,
+        int screenWidth,
+        int screenHeight,
+        int tolerance = DefaultPixelTolerance)
+    {
+        if (screenWidth <= 0 || screenHeight <= 0) return null;
+        if (before == null || after == null || before.Cols != after.Cols || before.Rows != after.Rows)
+            return new global::Windows.Graphics.RectInt32(0, 0, screenWidth, screenHeight);
+
+        var cols = before.Cols;
+        var rows = before.Rows;
+        var minX = cols;
+        var minY = rows;
+        var maxX = -1;
+        var maxY = -1;
+        for (var y = 0; y < rows; y++)
+        {
+            for (var x = 0; x < cols; x++)
+            {
+                var offset = (y * cols + x) * 4;
+                var db = Math.Abs(before.Pixels[offset] - after.Pixels[offset]);
+                var dg = Math.Abs(before.Pixels[offset + 1] - after.Pixels[offset + 1]);
+                var dr = Math.Abs(before.Pixels[offset + 2] - after.Pixels[offset + 2]);
+                if (db > tolerance || dg > tolerance || dr > tolerance)
+                {
+                    if (x < minX) minX = x;
+                    if (y < minY) minY = y;
+                    if (x > maxX) maxX = x;
+                    if (y > maxY) maxY = y;
+                }
+            }
+        }
+        if (maxX < 0 || maxY < 0) return null;
+
+        var x0 = Math.Clamp((int)Math.Floor(minX * (double)screenWidth / cols), 0, screenWidth - 1);
+        var y0 = Math.Clamp((int)Math.Floor(minY * (double)screenHeight / rows), 0, screenHeight - 1);
+        var x1 = Math.Clamp((int)Math.Ceiling((maxX + 1) * (double)screenWidth / cols), x0 + 1, screenWidth);
+        var y1 = Math.Clamp((int)Math.Ceiling((maxY + 1) * (double)screenHeight / rows), y0 + 1, screenHeight);
+        return new global::Windows.Graphics.RectInt32(x0, y0, x1 - x0, y1 - y0);
+    }
 }

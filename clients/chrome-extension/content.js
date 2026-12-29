@@ -4,10 +4,17 @@
 
   function buildSelectorHint(el) {
     if (el.id) return `#${CSS.escape(el.id)}`;
+    const testId = el.getAttribute("data-testid") || el.getAttribute("data-test");
+    if (testId) {
+      const attr = el.hasAttribute("data-testid") ? "data-testid" : "data-test";
+      return `${el.tagName.toLowerCase()}[${attr}="${CSS.escape(testId)}"]`;
+    }
     const name = el.getAttribute("name");
     if (name) return `${el.tagName.toLowerCase()}[name="${CSS.escape(name)}"]`;
     const aria = el.getAttribute("aria-label");
     if (aria) return `${el.tagName.toLowerCase()}[aria-label="${CSS.escape(aria)}"]`;
+    const placeholder = el.getAttribute("placeholder");
+    if (placeholder) return `${el.tagName.toLowerCase()}[placeholder="${CSS.escape(placeholder)}"]`;
     return el.tagName.toLowerCase();
   }
 
@@ -182,6 +189,31 @@
     return { scrolled: true, scrollX: window.scrollX, scrollY: window.scrollY };
   }
 
+  function selectOption(params) {
+    const selector = params && params.selector;
+    const value = params && typeof params.value === "string" ? params.value : "";
+    const el = requireElement(selector);
+    if (!(el instanceof HTMLSelectElement)) {
+      throw new Error(`element is not a <select>: ${selector}`);
+    }
+    const options = Array.from(el.options);
+    const match =
+      options.find((opt) => opt.value === value) ||
+      options.find((opt) => (opt.text || "").trim().toLowerCase() === value.trim().toLowerCase());
+    if (!match) {
+      throw new Error(`option not found: ${value}`);
+    }
+    el.value = match.value;
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+    el.dispatchEvent(new Event("change", { bubbles: true }));
+    return {
+      selected: true,
+      selector,
+      value: el.value,
+      label: (match.text || "").trim(),
+    };
+  }
+
   chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     if (!message || typeof message !== "object") return false;
     try {
@@ -195,6 +227,9 @@
           break;
         case "type_selector":
           result = typeSelector(message.params);
+          break;
+        case "select_option":
+          result = selectOption(message.params);
           break;
         case "scroll":
           result = scrollPage(message.params);
