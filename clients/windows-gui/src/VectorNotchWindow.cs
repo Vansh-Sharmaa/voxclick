@@ -311,6 +311,23 @@ internal static class VectorNotchWindow
         RenderFrame();
     }
 
+    // Live tool-call card state (affectUI-style)
+    private static string _lastToolName = "";
+    private static string _lastToolDetail = "";
+    private static bool _lastToolError;
+    private static bool _lastToolDone;
+    private static long _lastToolAtMs;
+
+    public static void SetToolStatus(string toolName, string detail = "", bool isError = false, bool done = false)
+    {
+        _lastToolName = (toolName ?? "").Trim();
+        _lastToolDetail = (detail ?? "").Trim();
+        _lastToolError = isError;
+        _lastToolDone = done;
+        _lastToolAtMs = Environment.TickCount64;
+        _forceRender = true;
+    }
+
     public static void SetBlackout(bool enabled)
     {
         if (_blackout == enabled) return;
@@ -2322,22 +2339,25 @@ internal static class VectorNotchWindow
         // (the reference notch's SAY / TYPE treatment).
         string[] modes = { "Command", "Dictate", "Write" };
         var segX = rect.X + NotchInset * s;
-        var topY = rect.Y + 10f * s;
-        var segW = 232f * s;
-        var segH = 28f * s;
+        var topY = rect.Y + 9f * s;
+        var segW = 228f * s;
+        var segH = 26f * s;
         var activeMode = ModeIndex(_coreMode);
         var chipW = segW / 3f;
+
+        // BoardUI/affectUI SegmentedControl pill track + sliding active pill
+        var segTrack = new RectangleF(segX, topY, segW, segH);
+        FillRounded(g, segTrack, segH / 2f, VcRaised);
+        StrokeRounded(g, segTrack, segH / 2f, VcHairline, 1f * s);
+        var thumbRect = new RectangleF(segX + (float)_segThumb * chipW + 2f * s, topY + 2f * s, chipW - 4f * s, segH - 4f * s);
+        FillRounded(g, thumbRect, (segH - 4f * s) / 2f, VcAccent);
 
         for (var i = 0; i < 3; i++)
         {
             var hitRect = new RectangleF(segX + i * chipW, topY, chipW, segH);
             var active = i == activeMode;
-            DrawCaps(g, modes[i], segX + i * chipW, topY, chipW, segH - 4f * s, s,
-                8f, active ? VcInk : (VcMuted), 0.9f, center: true);
-            if (active && _hoverIndex != i)
-            {
-                // Underline slides smoothly with _segThumb.
-            }
+            DrawCaps(g, modes[i], segX + i * chipW, topY, chipW, segH, s,
+                7.8f, active ? Color.White : VcMuted, 0.9f, center: true);
             var m = modes[i];
             _hitZones.Add(new HitZone(hitRect, () =>
             {
@@ -2348,10 +2368,6 @@ internal static class VectorNotchWindow
                 _forceRender = true;
             }, i));
         }
-        // Sliding 2px coral underline under the active mode tab.
-        var ulW = chipW - 20f * s;
-        var ulX = segX + (float)_segThumb * chipW + (chipW - ulW) / 2f;
-        FillRounded(g, new RectangleF(ulX, topY + segH - 3f * s, ulW, 2f * s), 1f * s, VcAccent);
 
         // Top-Right: live clock/date + 4 minimal toolbar icons
         var rightX = rect.Right - 18f * s;
@@ -2394,10 +2410,10 @@ internal static class VectorNotchWindow
         }
 
         // Hairline separator: defines the header without a decorative border.
-        DrawHairline(g, rect.X + NotchInset * s, rect.Right - NotchInset * s, topY + segH + 8f * s, s);
+        DrawHairline(g, rect.X + NotchInset * s, rect.Right - NotchInset * s, topY + segH + 7f * s, s);
 
-        // Every page uses the same 20px grid and 56px header offset.
-        var cardY = rect.Y + 56f * s;
+        // Every page uses the same 20px grid and 49px header offset.
+        var cardY = rect.Y + 49f * s;
 
         switch (_page)
         {
@@ -2531,19 +2547,38 @@ internal static class VectorNotchWindow
             HudState.NeedsPermission => "Approval needed",
             _ => "Ready",
         };
-        var msgRect = new RectangleF(panelLeft, cardY + 52f * s, fullW, 96f * s);
+        var msgTop = cardY + 50f * s;
+        var hasTool = !string.IsNullOrWhiteSpace(_lastToolName) && (now - _lastToolAtMs) < 120000;
+        var msgH = hasTool ? 64f * s : 96f * s;
+        var msgRect = new RectangleF(panelLeft, msgTop, fullW, msgH);
         FillRounded(g, msgRect, 12f * s, VcRaised);
         StrokeRounded(g, msgRect, 12f * s, VcHairline, 1f * s);
         FillRounded(g, new RectangleF(msgRect.X + 12f * s, msgRect.Y + 12f * s, 7f * s, 7f * s), 3.5f * s, accent);
         DrawCaps(g, phaseLabel, msgRect.X + 24f * s, msgRect.Y + 8f * s, msgRect.Width - 36f * s, 15f * s, s, 8f, accent, 1.0f);
 
         var bodyText = string.IsNullOrWhiteSpace(_label)
-            ? "Say a command, or click Open Workspace for full chat, PDFs, Excel, and 3D lessons."
+            ? "Say a command, or click Open Studio for full chat, PDFs, Excel, and 3D lessons."
             : _label;
         using (var tb = new SolidBrush(VcInk))
-            g.DrawString(bodyText, UiText(10f, s), tb, new RectangleF(msgRect.X + 12f * s, msgRect.Y + 28f * s, msgRect.Width - 24f * s, msgRect.Height - 36f * s), SfLeftCenter);
+            g.DrawString(bodyText, UiText(10f, s), tb, new RectangleF(msgRect.X + 12f * s, msgRect.Y + 26f * s, msgRect.Width - 24f * s, msgRect.Height - 32f * s), SfLeftCenter);
 
-        var btnY = msgRect.Bottom + 10f * s;
+        var bottomAnchor = msgRect.Bottom;
+        if (hasTool)
+        {
+            var toolRect = new RectangleF(panelLeft, msgRect.Bottom + 6f * s, fullW, 28f * s);
+            var toolDot = _lastToolError ? VcError : (_lastToolDone ? VcSuccess : accent);
+            FillRounded(g, toolRect, 8f * s, VcRaised);
+            StrokeRounded(g, toolRect, 8f * s, VcHairline, 1f * s);
+            FillRounded(g, new RectangleF(toolRect.X + 10f * s, toolRect.Y + 10.5f * s, 7f * s, 7f * s), 3.5f * s, toolDot);
+            using (var nb = new SolidBrush(VcInk))
+                g.DrawString(_lastToolName, UiText(9f, s, bold: true), nb, new RectangleF(toolRect.X + 22f * s, toolRect.Y, 130f * s, toolRect.Height), SfLeftCenter);
+            using (var db = new SolidBrush(VcMuted))
+                g.DrawString(string.IsNullOrWhiteSpace(_lastToolDetail) ? (_lastToolDone ? "completed" : "running…") : _lastToolDetail,
+                    UiText(8.5f, s), db, new RectangleF(toolRect.X + 154f * s, toolRect.Y, toolRect.Width - 164f * s, toolRect.Height), SfLeftCenter);
+            bottomAnchor = toolRect.Bottom;
+        }
+
+        var btnY = bottomAnchor + 10f * s;
         var btnH = 30f * s;
         var gap = 8f * s;
         var btnW = (fullW - gap) / 2f;
@@ -3262,7 +3297,8 @@ internal static class VectorNotchWindow
         var barY = rect.Bottom - barH - 6f * s;
         var barRect = new RectangleF(barX, barY, barW, barH);
 
-        FillRounded(g, barRect, barH / 2f, Color.FromArgb(38, VcInk.R, VcInk.G, VcInk.B));
+        FillRounded(g, barRect, barH / 2f, VcRaised);
+        StrokeRounded(g, barRect, barH / 2f, VcHairline, 1f * s);
 
         var tabW = barW / tabCount;
         var thumbX = barX + (float)TabThumbSpring.Position * tabW + 2f * s;

@@ -7680,6 +7680,7 @@ public sealed class AppState : INotifyPropertyChanged
     public async void RunAutonomousJobAsync(string goal, IReadOnlyList<string>? attachments = null)
     {
         if (string.IsNullOrWhiteSpace(goal)) return;
+        VectorNotchWindow.SetToolStatus("autonomous_job", goal, isError: false, done: false);
         var args = new List<string> { "job", "run", goal };
         if (attachments != null)
         {
@@ -7702,6 +7703,7 @@ public sealed class AppState : INotifyPropertyChanged
                 var root = doc.RootElement.Clone();
                 _dispatcher.TryEnqueue(() =>
                 {
+                    VectorNotchWindow.SetToolStatus("autonomous_job", "Completed", isError: false, done: true);
                     if (UI.StudioWindow.Instance is { } studio)
                     {
                         studio.PushResultCard(root);
@@ -7719,11 +7721,19 @@ public sealed class AppState : INotifyPropertyChanged
                 return;
             }
             var err = string.IsNullOrWhiteSpace(res.Stderr) ? "Autonomous job failed." : res.Stderr.Trim();
-            _dispatcher.TryEnqueue(() => UI.WorkspaceWindow.Instance?.FailActiveJob(err));
+            _dispatcher.TryEnqueue(() =>
+            {
+                VectorNotchWindow.SetToolStatus("autonomous_job", err, isError: true, done: true);
+                UI.WorkspaceWindow.Instance?.FailActiveJob(err);
+            });
         }
         catch (Exception ex)
         {
-            _dispatcher.TryEnqueue(() => UI.WorkspaceWindow.Instance?.FailActiveJob($"Job error: {ex.Message}"));
+            _dispatcher.TryEnqueue(() =>
+            {
+                VectorNotchWindow.SetToolStatus("autonomous_job", ex.Message, isError: true, done: true);
+                UI.WorkspaceWindow.Instance?.FailActiveJob($"Job error: {ex.Message}");
+            });
         }
     }
 
