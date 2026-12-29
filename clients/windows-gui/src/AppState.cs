@@ -7736,6 +7736,8 @@ public sealed class AppState : INotifyPropertyChanged
             _dispatcher.TryEnqueue(() =>
             {
                 VectorNotchWindow.SetToolStatus("autonomous_job", err, isError: true, done: true);
+                UI.NotchWebWindow.Instance?.PushTool("job", "autonomous_job", err, "error");
+                UI.NotchWebWindow.Instance?.PushMessage("VoxClick", err);
                 UI.WorkspaceWindow.Instance?.FailActiveJob(err);
             });
         }
@@ -7744,6 +7746,8 @@ public sealed class AppState : INotifyPropertyChanged
             _dispatcher.TryEnqueue(() =>
             {
                 VectorNotchWindow.SetToolStatus("autonomous_job", ex.Message, isError: true, done: true);
+                UI.NotchWebWindow.Instance?.PushTool("job", "autonomous_job", ex.Message, "error");
+                UI.NotchWebWindow.Instance?.PushMessage("VoxClick", $"Job error: {ex.Message}");
                 UI.WorkspaceWindow.Instance?.FailActiveJob($"Job error: {ex.Message}");
             });
         }

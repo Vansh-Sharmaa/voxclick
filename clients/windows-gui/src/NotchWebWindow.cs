@@ -251,13 +251,18 @@ public sealed class NotchWebWindow : Window
                     var text = root.TryGetProperty("text", out var t) ? t.GetString() ?? "" : "";
                     var mode = root.TryGetProperty("mode", out var m) ? m.GetString() ?? "Command" : "Command";
                     if (string.IsNullOrWhiteSpace(text)) break;
-                    if (string.Equals(mode, "Job", StringComparison.OrdinalIgnoreCase)
+                    var isExplicitJob = string.Equals(mode, "Job", StringComparison.OrdinalIgnoreCase)
                         || text.StartsWith("/job ", StringComparison.OrdinalIgnoreCase)
-                        || text.StartsWith("job:", StringComparison.OrdinalIgnoreCase))
+                        || text.StartsWith("job:", StringComparison.OrdinalIgnoreCase);
+                    var allowAutoAgent = !string.Equals(mode, "Dry run", StringComparison.OrdinalIgnoreCase)
+                        && !string.Equals(mode, "Guide", StringComparison.OrdinalIgnoreCase);
+
+                    if (isExplicitJob || (allowAutoAgent && LooksLikeAutonomousAgentTask(text)))
                     {
                         var cleanGoal = text.StartsWith("/job ", StringComparison.OrdinalIgnoreCase)
                             ? text[5..].Trim()
-                            : (text.StartsWith("job:", StringComparison.OrdinalIgnoreCase) ? text[4..].Trim() : text);
+                            : (text.StartsWith("job:", StringComparison.OrdinalIgnoreCase) ? text[4..].Trim() : text.Trim());
+                        PushPhase("Spawning autonomous agent…");
                         _state.RunAutonomousJobAsync(cleanGoal);
                     }
                     else
@@ -418,6 +423,16 @@ public sealed class NotchWebWindow : Window
             DispatchEvent(new { type = eventType, text = ex.Message });
         }
     }
+
+    private static readonly System.Text.RegularExpressions.Regex AutoAgentRegex = new(
+        @"\b(?:excel|xlsx|csv|spreadsheet|pdf\s+report|word\s+doc|docx|generate\s+report|create\s+(?:a\s+)?report|export\s+(?:to|as)|research|investigate|deep\s+dive|compile\s+(?:a\s+)?list|find\s+top\s+\d+|gather\s+info|compare\s+.*\s+and\s+)\b",
+        System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled);
+
+    private static bool LooksLikeAutonomousAgentTask(string text) =>
+        !string.IsNullOrWhiteSpace(text) && AutoAgentRegex.IsMatch(text);
+
+    public void PushPhase(string phase, bool done = false) =>
+        DispatchEvent(new { type = "phase", phase, done });
 
     public void PushTool(string id, string name, string summary, string status) =>
         DispatchEvent(new { type = "tool", id, name, summary, status });
