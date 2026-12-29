@@ -2401,12 +2401,10 @@ internal static class VectorNotchWindow
 
         switch (_page)
         {
-            case 1: DrawNowPlayingPage(g, rect, s, now, accent, cardY); break;
-            case 2: DrawRecentPage(g, rect, s, cardY); break;
-            case 3: DrawTasksPage(g, rect, s, cardY); break;
-            case 4: DrawShelfAndControlsPage(g, rect, s, cardY); break;
-            case 5: DrawAgentJobsPage(g, rect, s, cardY); break;
-            default: DrawActionsPage(g, rect, s, now, accent, cardY); break;
+            case 1: DrawChatV2Page(g, rect, s, now, accent, cardY); break;
+            case 2: DrawJobsV2Page(g, rect, s, now, accent, cardY); break;
+            case 3: DrawSettingsV2Page(g, rect, s, now, accent, cardY); break;
+            default: DrawHomeV2Page(g, rect, s, now, accent, cardY); break;
         }
 
         DrawPageDots(g, rect, s);
@@ -2419,6 +2417,273 @@ internal static class VectorNotchWindow
             FillRounded(g, hintRect, NotchControlR * s, VcRaised);
             StrokeRounded(g, hintRect, NotchControlR * s, VcHairline, 1f * s);
             DrawCaps(g, _popupTitle, hintRect.X + 8f * s, hintRect.Y, hintRect.Width - 16f * s, hintRect.Height, s, 8f, VcInk, 0.8f, center: true);
+        }
+    }
+
+    private static void DrawHomeV2Page(Graphics g, RectangleF rect, float s, long now, Color accent, float cardY)
+    {
+        var panelLeft = rect.X + NotchInset * s;
+        var panelRight = rect.Right - NotchInset * s;
+        var av = DrawAvatarTile(g, panelLeft, cardY + 4f * s, s);
+        _hitZones.Add(new HitZone(new RectangleF(av.X - 4f * s, av.Y - 4f * s, av.Width + 8f * s, av.Height + 8f * s), OnMascotBoop, 80));
+
+        var hour = DateTime.Now.Hour;
+        var greeting = hour < 12 ? "Good morning" : (hour < 17 ? "Good afternoon" : "Good evening");
+        var headline = _timerEndTick > now ? $"Timer · {FormatClockMs(_timerEndTick - now)}" : greeting;
+        var rowX = av.Right + 14f * s;
+        DrawCaps(g, $"VOXCLICK · {_coreMode}", rowX, cardY + 2f * s, 260f * s, 14f * s, s, 8f, VcMuted, 1.3f);
+        using (var hb = new SolidBrush(VcInk))
+        {
+            g.DrawString(headline, UiText(12.5f, s, bold: true), hb,
+                new RectangleF(rowX, cardY + 16f * s, 280f * s, 20f * s), SfLeftCenter);
+        }
+
+        // Right-aligned status pill (PRIVATE when Blackout, ACTIVE/READY otherwise)
+        var status = _blackout ? "PRIVATE" : (_voiceActive ? "ACTIVE" : "READY");
+        var statusColor = _blackout ? VcSuccess : (_voiceActive ? accent : VcAccent);
+        var statusW = Math.Max(66f * s, g.MeasureString(status, UiText(8f, s)).Width + 18f * s);
+        var statusRect = new RectangleF(panelRight - statusW, cardY + 10f * s, statusW, 18f * s);
+        FillRounded(g, statusRect, 9f * s, Color.FromArgb(26, statusColor.R, statusColor.G, statusColor.B));
+        FillRounded(g, new RectangleF(statusRect.X + 7f * s, statusRect.Y + 6f * s, 6f * s, 6f * s), 3f * s, statusColor);
+        DrawCaps(g, status, statusRect.X + 16f * s, statusRect.Y, statusRect.Width - 18f * s, statusRect.Height, s, 7.6f, statusColor, 1.1f);
+
+        // Middle context card: Morning summary or live Music mini-bar (Alcove style)
+        var cardTop = cardY + 52f * s;
+        var midH = 54f * s;
+        var midRect = new RectangleF(panelLeft, cardTop, panelRight - panelLeft, midH);
+        FillRounded(g, midRect, 12f * s, VcRaised);
+        StrokeRounded(g, midRect, 12f * s, VcHairline, 1f * s);
+
+        if (HasMusic)
+        {
+            var playBtn = new RectangleF(midRect.Right - 66f * s, midRect.Y + 13f * s, 28f * s, 28f * s);
+            var nextBtn = new RectangleF(midRect.Right - 34f * s, midRect.Y + 13f * s, 26f * s, 28f * s);
+            DrawGhostButton(g, playBtn, _musicPlaying ? "❚❚" : "▶", 61, s);
+            DrawGhostButton(g, nextBtn, "»", 62, s);
+            _hitZones.Add(new HitZone(playBtn, () => SendMediaKey(0xB3), 61)); // VK_MEDIA_PLAY_PAUSE
+            _hitZones.Add(new HitZone(nextBtn, () => SendMediaKey(0xB0), 62)); // VK_MEDIA_NEXT_TRACK
+
+            var trackW = Math.Max(40f, playBtn.X - midRect.X - 18f * s);
+            using (var tb = new SolidBrush(VcInk))
+                g.DrawString(_trackTitle, UiText(10f, s, bold: true), tb, new RectangleF(midRect.X + 12f * s, midRect.Y + 8f * s, trackW, 18f * s), SfLeftCenter);
+            using (var ab = new SolidBrush(VcMuted))
+                g.DrawString(string.IsNullOrWhiteSpace(_musicArtist) ? "Now Playing" : _musicArtist, UiText(8.8f, s), ab, new RectangleF(midRect.X + 12f * s, midRect.Y + 27f * s, trackW, 16f * s), SfLeftCenter);
+        }
+        else
+        {
+            string summary;
+            lock (HomeGate) { summary = _homeSummaryTasks; }
+            if (string.IsNullOrWhiteSpace(summary)) summary = "All caught up · Hold Ctrl+Space to speak";
+            DrawCaps(g, "TODAY", midRect.X + 12f * s, midRect.Y + 7f * s, 120f * s, 13f * s, s, 7.5f, VcMuted, 1.2f);
+            using (var sb = new SolidBrush(VcInk))
+                g.DrawString(summary, UiText(10f, s, bold: true), sb, new RectangleF(midRect.X + 12f * s, midRect.Y + 23f * s, midRect.Width - 24f * s, 22f * s), SfLeftCenter);
+        }
+
+        // Bottom 3 quick starter actions
+        var actionY = cardTop + midH + 12f * s;
+        var btnH = 32f * s;
+        var gap = 8f * s;
+        var btnW = (panelRight - panelLeft - gap * 2f) / 3f;
+        string[] labels = { "Ask Screen", "Open Workspace", $"Mode: {_coreMode}" };
+        for (var a = 0; a < 3; a++)
+        {
+            var abRect = new RectangleF(panelLeft + a * (btnW + gap), actionY, btnW, btnH);
+            var aIdx = 30 + a;
+            DrawGhostButton(g, abRect, labels[a], aIdx, s, primary: a == 1);
+            var cap = a;
+            _hitZones.Add(new HitZone(abRect, () =>
+            {
+                if (cap == 0)
+                {
+                    _openedByHover = false;
+                    ToggleOpen();
+                    if (_onAskArea != null) _onAskArea();
+                    else { try { _ = new AreaSnipOverlay((_, _) => { }); } catch { } }
+                }
+                else if (cap == 1) OpenComposer();
+                else CycleCoreMode();
+                _forceRender = true;
+            }, aIdx));
+        }
+    }
+
+    private static void DrawChatV2Page(Graphics g, RectangleF rect, float s, long now, Color accent, float cardY)
+    {
+        var panelLeft = rect.X + NotchInset * s;
+        var panelRight = rect.Right - NotchInset * s;
+        var fullW = panelRight - panelLeft;
+
+        DrawSectionHeader(g, "Chat & Voice", $"Mode: {_coreMode} · Hold Ctrl+Space to talk", panelLeft, cardY + 2f * s, fullW - 128f * s, s);
+        var wsBtn = new RectangleF(panelRight - 122f * s, cardY + 4f * s, 122f * s, 28f * s);
+        DrawGhostButton(g, wsBtn, "Open Workspace", 63, s, primary: true);
+        _hitZones.Add(new HitZone(wsBtn, OpenComposer, 63));
+
+        DrawHairline(g, panelLeft, panelRight, cardY + 42f * s, s);
+
+        // affectUI-style phase pill + latest transcript card
+        var phaseLabel = _hudState switch
+        {
+            HudState.Listening => "Listening…",
+            HudState.Thinking => "Thinking…",
+            HudState.Acting => "Acting on screen…",
+            HudState.Done => "Done",
+            HudState.Error => "Error",
+            HudState.NeedsPermission => "Approval needed",
+            _ => "Ready",
+        };
+        var msgRect = new RectangleF(panelLeft, cardY + 52f * s, fullW, 96f * s);
+        FillRounded(g, msgRect, 12f * s, VcRaised);
+        StrokeRounded(g, msgRect, 12f * s, VcHairline, 1f * s);
+        FillRounded(g, new RectangleF(msgRect.X + 12f * s, msgRect.Y + 12f * s, 7f * s, 7f * s), 3.5f * s, accent);
+        DrawCaps(g, phaseLabel, msgRect.X + 24f * s, msgRect.Y + 8f * s, msgRect.Width - 36f * s, 15f * s, s, 8f, accent, 1.0f);
+
+        var bodyText = string.IsNullOrWhiteSpace(_label)
+            ? "Say a command, or click Open Workspace for full chat, PDFs, Excel, and 3D lessons."
+            : _label;
+        using (var tb = new SolidBrush(VcInk))
+            g.DrawString(bodyText, UiText(10f, s), tb, new RectangleF(msgRect.X + 12f * s, msgRect.Y + 28f * s, msgRect.Width - 24f * s, msgRect.Height - 36f * s), SfLeftCenter);
+
+        var btnY = msgRect.Bottom + 10f * s;
+        var btnH = 30f * s;
+        var gap = 8f * s;
+        var btnW = (fullW - gap) / 2f;
+        var askRect = new RectangleF(panelLeft, btnY, btnW, btnH);
+        var modeRect = new RectangleF(panelLeft + btnW + gap, btnY, btnW, btnH);
+        DrawGhostButton(g, askRect, "Ask Screen Area", 64, s);
+        DrawGhostButton(g, modeRect, $"Switch Mode ({_coreMode})", 65, s);
+        _hitZones.Add(new HitZone(askRect, () =>
+        {
+            _openedByHover = false;
+            ToggleOpen();
+            if (_onAskArea != null) _onAskArea();
+            else { try { _ = new AreaSnipOverlay((_, _) => { }); } catch { } }
+        }, 64));
+        _hitZones.Add(new HitZone(modeRect, CycleCoreMode, 65));
+    }
+
+    private static void DrawJobsV2Page(Graphics g, RectangleF rect, float s, long now, Color accent, float cardY)
+    {
+        var panelLeft = rect.X + NotchInset * s;
+        var panelRight = rect.Right - NotchInset * s;
+        var fullW = panelRight - panelLeft;
+
+        DrawSectionHeader(g, "Background Jobs", "Autonomous tasks & outputs", panelLeft, cardY + 2f * s, fullW - 86f * s, s);
+        var refBtn = new RectangleF(panelRight - 78f * s, cardY + 4f * s, 78f * s, 26f * s);
+        DrawGhostButton(g, refBtn, "Refresh", 66, s);
+        _hitZones.Add(new HitZone(refBtn, () => { BeginLoadJobs(); _forceRender = true; }, 66));
+
+        DrawHairline(g, panelLeft, panelRight, cardY + 42f * s, s);
+
+        List<JobWorkspaceEntry> snapshot;
+        lock (JobsGate) { snapshot = new List<JobWorkspaceEntry>(_jobs); }
+
+        var rowTop = cardY + 50f * s;
+        var rowH = 38f * s;
+        var rowGap = 7f * s;
+
+        if (snapshot.Count == 0)
+        {
+            var emptyRect = new RectangleF(panelLeft, rowTop, fullW, 64f * s);
+            FillRounded(g, emptyRect, 12f * s, VcRaised);
+            StrokeRounded(g, emptyRect, 12f * s, VcHairline, 1f * s);
+            using var eb = new SolidBrush(VcMuted);
+            g.DrawString("No background jobs yet. Say \"find 5 jobs and export Excel\" or start one in Workspace.",
+                UiText(9.5f, s), eb, new RectangleF(emptyRect.X + 12f * s, emptyRect.Y + 8f * s, emptyRect.Width - 24f * s, emptyRect.Height - 16f * s), SfLeftCenter);
+            return;
+        }
+
+        var nowUtc = DateTimeOffset.UtcNow;
+        var maxRows = Math.Min(3, snapshot.Count);
+        for (var i = 0; i < maxRows; i++)
+        {
+            var job = snapshot[i];
+            var row = new RectangleF(panelLeft, rowTop + i * (rowH + rowGap), fullW, rowH);
+            var dotColor = job.Status switch
+            {
+                "done" or "completed" => VcSuccess,
+                "failed" or "error" => VcError,
+                _ => accent,
+            };
+            DrawFlatRow(g, row, dotColor, s);
+
+            var openRect = new RectangleF(row.Right - 58f * s, row.Y + (row.Height - 24f * s) / 2f, 50f * s, 24f * s);
+            var idx = 90 + i;
+            DrawGhostButton(g, openRect, "Open", idx, s);
+            var captured = job;
+            _hitZones.Add(new HitZone(openRect, () =>
+            {
+                var target = !string.IsNullOrWhiteSpace(captured.ReportPath) && File.Exists(captured.ReportPath)
+                    ? captured.ReportPath
+                    : captured.FolderPath;
+                if (!string.IsNullOrWhiteSpace(target))
+                {
+                    try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(target) { UseShellExecute = true }); } catch { }
+                }
+            }, idx));
+
+            var rel = FormatRelativeTime(job.UpdatedAt, nowUtc);
+            var titleX = row.X + 24f * s;
+            var titleW = Math.Max(40f, openRect.X - titleX - 8f * s);
+            using (var pb = new SolidBrush(VcInk))
+                g.DrawString(string.IsNullOrWhiteSpace(job.Title) ? job.FolderName : job.Title, UiText(9.8f, s, bold: true), pb,
+                    new RectangleF(titleX, row.Y + 4f * s, titleW, 15f * s), SfLeftCenter);
+            using (var db = new SolidBrush(VcMuted))
+                g.DrawString($"{job.Status} · {rel}", UiText(8.5f, s), db,
+                    new RectangleF(titleX, row.Y + 19f * s, titleW, 13f * s), SfLeftCenter);
+        }
+    }
+
+    private static void DrawSettingsV2Page(Graphics g, RectangleF rect, float s, long now, Color accent, float cardY)
+    {
+        var panelLeft = rect.X + NotchInset * s;
+        var panelRight = rect.Right - NotchInset * s;
+        var fullW = panelRight - panelLeft;
+        var state = CurrentAppState();
+
+        DrawSectionHeader(g, "Quick Settings", "Live in-notch controls", panelLeft, cardY + 2f * s, fullW - 114f * s, s);
+        var allBtn = new RectangleF(panelRight - 108f * s, cardY + 4f * s, 108f * s, 26f * s);
+        DrawGhostButton(g, allBtn, "All Settings →", 67, s, primary: true);
+        _hitZones.Add(new HitZone(allBtn, () =>
+        {
+            _openedByHover = false;
+            ToggleOpen();
+            if (state != null && Microsoft.UI.Xaml.Application.Current is App app)
+                app.GetOrCreateWindow("settings", () => new UI.SettingsWindow(state));
+        }, 67));
+
+        DrawHairline(g, panelLeft, panelRight, cardY + 42f * s, s);
+
+        var style = (state?.VoiceStyle ?? _localVoiceStyle ?? "").Trim();
+        var styleLabel = string.IsNullOrEmpty(style) ? "Default" : char.ToUpperInvariant(style[0]) + style[1..];
+        var voiceOn = state?.VoiceOn ?? _localVoiceReplies;
+        var blackoutOn = state?.Blackout ?? _blackout;
+        var captureApp = string.Equals(state?.CaptureMode ?? _localCaptureMode, "app", StringComparison.OrdinalIgnoreCase);
+        var themeLabel = IsNixi ? "Nixi" : "Terminal";
+
+        var items = new (string Label, Action OnClick, bool Highlight)[]
+        {
+            ($"Style: {styleLabel}", CycleVoiceStyle, false),
+            ($"Blackout: {(blackoutOn ? "PRIVATE" : "OFF")}", ToggleBlackout, blackoutOn),
+            ($"Voice: {(voiceOn ? "ON" : "OFF")}", ToggleVoiceReplies, voiceOn),
+            ($"Capture: {(captureApp ? "Single App" : "Full")}", ToggleCaptureMode, captureApp),
+            ($"Theme: {themeLabel}", CycleTheme, false),
+            ("Open Workspace", OpenComposer, false),
+        };
+
+        var gapX = 8f * s;
+        var gapY = 8f * s;
+        var colW = (fullW - gapX) / 2f;
+        var rowH = 34f * s;
+        var startY = cardY + 52f * s;
+
+        for (var i = 0; i < items.Length; i++)
+        {
+            var col = i % 2;
+            var row = i / 2;
+            var r = new RectangleF(panelLeft + col * (colW + gapX), startY + row * (rowH + gapY), colW, rowH);
+            var idx = 100 + i;
+            DrawGhostButton(g, r, items[i].Label, idx, s, primary: items[i].Highlight);
+            _hitZones.Add(new HitZone(r, items[i].OnClick, idx));
         }
     }
 
