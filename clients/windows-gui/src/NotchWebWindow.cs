@@ -47,8 +47,9 @@ public sealed class NotchWebWindow : Window
     private AppWindow? _appWindow;
     private IntPtr _hwnd;
     private bool _ready;
-    private int _curW = 240;
-    private int _curH = 56;
+    private int _curW = 340;
+    private int _curH = 58;
+    private int _resizeSeq;
 
     public NotchWebWindow(AppState state)
     {
@@ -190,10 +191,32 @@ public sealed class NotchWebWindow : Window
                     var isExpanded = root.TryGetProperty("expanded", out var ex) && ex.GetBoolean();
                     var hasDecision = root.TryGetProperty("hasDecision", out var d) && d.GetBoolean();
                     var sideOpen = root.TryGetProperty("sideOpen", out var so) && so.GetBoolean();
-                    if (isOpen && isExpanded) ResizeAndCenter(820, 560);
-                    else if (isOpen) ResizeAndCenter(580, sideOpen ? 480 : 410);
-                    else if (hasDecision) ResizeAndCenter(450, 220);
-                    else ResizeAndCenter(340, 58);
+                    var seq = ++_resizeSeq;
+
+                    if (isOpen && isExpanded)
+                    {
+                        ResizeAndCenter(820, 560);
+                    }
+                    else if (isOpen)
+                    {
+                        ResizeAndCenter(580, sideOpen ? 480 : 420);
+                    }
+                    else if (hasDecision)
+                    {
+                        ResizeAndCenter(450, 220);
+                    }
+                    else
+                    {
+                        // Delay shrinking the transparent host window so the collapse spring finishes smoothly without clipping.
+                        _ = Task.Run(async () =>
+                        {
+                            await Task.Delay(280).ConfigureAwait(false);
+                            DispatcherQueue.TryEnqueue(() =>
+                            {
+                                if (seq == _resizeSeq) ResizeAndCenter(340, 58);
+                            });
+                        });
+                    }
                     break;
                 }
 

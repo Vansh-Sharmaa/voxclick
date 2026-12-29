@@ -51,19 +51,19 @@ export function DirectionAwareTabs({
 
   const variants = {
     initial: (dir: number) => ({
-      x: 240 * dir,
+      x: 160 * dir,
       opacity: 0,
-      filter: "blur(4px)",
+      scale: 0.985,
     }),
     active: {
       x: 0,
       opacity: 1,
-      filter: "blur(0px)",
+      scale: 1,
     },
     exit: (dir: number) => ({
-      x: -240 * dir,
+      x: -160 * dir,
       opacity: 0,
-      filter: "blur(4px)",
+      scale: 0.985,
     }),
   };
 

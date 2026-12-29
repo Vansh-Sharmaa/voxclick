@@ -26,7 +26,6 @@ export function DynamicIsland({
   const target = SIZE_STYLES[size];
   return (
     <motion.div
-      layout
       initial={false}
       animate={{
         width: target.width,
@@ -34,12 +33,13 @@ export function DynamicIsland({
       }}
       transition={{
         type: "spring",
-        stiffness: 420,
-        damping: 32,
-        mass: 0.85,
+        stiffness: 380,
+        damping: 34,
+        mass: 0.8,
       }}
+      style={{ willChange: "width, border-radius", transform: "translateZ(0)" }}
       className={cn(
-        "mx-auto overflow-hidden border border-white/12 bg-[#09090b]/95 text-zinc-100 shadow-[0_12px_40px_rgba(0,0,0,0.65)] backdrop-blur-xl",
+        "mx-auto overflow-hidden border border-white/12 bg-[#09090b]/95 text-zinc-100 shadow-[0_12px_40px_rgba(0,0,0,0.65)]",
         className,
       )}
     >
