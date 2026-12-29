@@ -209,6 +209,158 @@ public sealed class OverlayManager : IDisposable
         _skiaOverlay?.AddLabel((float)x, (float)y, text, ToSkColor(color), SkiaScreenOverlay.MarkCategory.Drawing);
     }
 
+    /// <summary>
+    /// The <c>stroke</c> verb: a smoothed freehand path through <paramref name="points"/>.
+    /// </summary>
+    public void DrawStroke(IReadOnlyList<SKPoint> points, global::Windows.UI.Color color, double thickness = 3, string? id = null, int ttlMs = 0)
+    {
+        if (_paused || !_visible) return;
+        if (points == null || points.Count == 0) return;
+        if (string.IsNullOrWhiteSpace(id) && ttlMs <= 0)
+        {
+            _skiaOverlay?.AddPenStroke(points, ToSkColor(color), (float)thickness, SkiaScreenOverlay.MarkCategory.Drawing);
+            return;
+        }
+        // Pen strokes carry no id/ttl, so wrap them as a single path mark: the
+        // stroke is stored as points and revealed like any other ink.
+        _skiaOverlay?.AddStroke(points, ToSkColor(color), (float)thickness, SkiaScreenOverlay.MarkCategory.Drawing, id, ttlMs);
+    }
+
+    /// <summary>The <c>highlight</c> / <c>box</c> verb drawn as a highlight rectangle.</summary>
+    public void DrawHighlight(double x, double y, double width, double height, global::Windows.UI.Color color, string? label = null, double thickness = 2.5, string? id = null, int ttlMs = 0)
+    {
+        if (_paused || !_visible) return;
+        _skiaOverlay?.AddBox(
+            (float)x,
+            (float)y,
+            (float)width,
+            (float)height,
+            ToSkColor(color),
+            string.IsNullOrWhiteSpace(label) ? null : label,
+            (float)thickness,
+            SkiaScreenOverlay.MarkCategory.Drawing,
+            ttlMs,
+            id);
+    }
+
+    /// <summary>The <c>ellipse</c> verb, optionally labelled with a pill badge.</summary>
+    public void DrawEllipse(double x, double y, double width, double height, global::Windows.UI.Color color, string? label = null, double thickness = 2.5, string? id = null, int ttlMs = 0)
+    {
+        if (_paused || !_visible) return;
+        _skiaOverlay?.AddEllipse(
+            (float)x,
+            (float)y,
+            (float)width,
+            (float)height,
+            ToSkColor(color),
+            string.IsNullOrWhiteSpace(label) ? null : label,
+            (float)thickness,
+            SkiaScreenOverlay.MarkCategory.Drawing,
+            ttlMs,
+            id);
+    }
+
+    /// <summary>The <c>text</c> verb: plain text with a dark halo.</summary>
+    public void DrawText(double x, double y, string text, global::Windows.UI.Color color, string? id = null, int ttlMs = 0)
+    {
+        if (_paused || !_visible) return;
+        if (string.IsNullOrWhiteSpace(text)) return;
+        _skiaOverlay?.AddText((float)x, (float)y, text, ToSkColor(color), SkiaScreenOverlay.MarkCategory.Drawing, ttlMs, id);
+    }
+
+    /// <summary>
+    /// The <c>card</c> verb: a glass card with an optional title and body. A
+    /// non-positive width or height lets the card size itself to the text.
+    /// </summary>
+    public void DrawCard(double x, double y, double width, double height, string title, string? body, global::Windows.UI.Color color, string? id = null, int ttlMs = 0)
+    {
+        if (_paused || !_visible) return;
+        if (string.IsNullOrWhiteSpace(title) && string.IsNullOrWhiteSpace(body)) return;
+        _skiaOverlay?.AddCard(
+            (float)x,
+            (float)y,
+            (float)width,
+            (float)height,
+            body ?? string.Empty,
+            ToSkColor(color),
+            string.IsNullOrWhiteSpace(title) ? null : title,
+            SkiaScreenOverlay.MarkCategory.Drawing,
+            ttlMs,
+            id);
+    }
+
+    /// <summary>The <c>step</c> verb: a numbered badge at a screen point.</summary>
+    public void DrawStep(int k, double x, double y, string? label, global::Windows.UI.Color color, string? id = null, int ttlMs = 0)
+    {
+        if (_paused || !_visible) return;
+        _skiaOverlay?.AddStep(
+            k,
+            (float)x,
+            (float)y,
+            string.IsNullOrWhiteSpace(label) ? null : label,
+            ToSkColor(color),
+            SkiaScreenOverlay.MarkCategory.Drawing,
+            ttlMs,
+            id);
+    }
+
+    /// <summary>
+    /// The <c>erase X Y W H</c> verb: removes the drawings that intersect the
+    /// rectangle instead of clearing the whole canvas.
+    /// </summary>
+    public void Erase(double x, double y, double width, double height)
+    {
+        if (_paused) return;
+        _skiaOverlay?.EraseRect((float)x, (float)y, (float)width, (float)height);
+        RemoveElementKeys("line_", "circle_", "arrowhead_", "target_");
+    }
+
+    /// <summary>The <c>erase @id</c> verb: removes one named drawing.</summary>
+    public void Erase(string id)
+    {
+        if (_paused || string.IsNullOrWhiteSpace(id)) return;
+        _skiaOverlay?.EraseId(id);
+    }
+
+    /// <summary>Erases drawings near a point (a small erase radius).</summary>
+    public void EraseAt(double x, double y, double radius = 14)
+    {
+        if (_paused) return;
+        var r = Math.Max(1, radius);
+        _skiaOverlay?.EraseRect((float)(x - r), (float)(y - r), (float)(r * 2), (float)(r * 2));
+    }
+
+    /// <summary>
+    /// Partial clear: ignores the pause/visibility gate so a caller can always
+    /// drop stale ink (the <c>clear</c> verb uses <see cref="ClearDrawings"/>).
+    /// </summary>
+    public void ClearDrawingsNow()
+    {
+        _skiaOverlay?.ClearCategory(SkiaScreenOverlay.MarkCategory.Erase);
+        RemoveElementKeys("line_", "circle_", "arrowhead_");
+    }
+
+    private void RemoveElementKeys(params string[] prefixes)
+    {
+        if (_canvas == null || _elements.Count == 0) return;
+        var keysToRemove = new List<string>();
+        foreach (var key in _elements.Keys)
+        {
+            foreach (var prefix in prefixes)
+            {
+                if (key.StartsWith(prefix, StringComparison.Ordinal))
+                {
+                    keysToRemove.Add(key);
+                    break;
+                }
+            }
+        }
+        foreach (var key in keysToRemove)
+        {
+            RemoveElement(key);
+        }
+    }
+
     private static SKColor ToSkColor(global::Windows.UI.Color color)
         => new(color.R, color.G, color.B, color.A);
 

@@ -1,0 +1,216 @@
+Worked lessons for the VoxClick 3D explainer. Each starts with ### keywords | question, then stage lines followed by the one sentence spoken with them.
+
+### electricity circuit ~current ~battery voltage ~bulb ~lamp ~resistor resistance ohm ~electron ~wire amps volts | How does electricity work?
+TITLE Electricity
+ADD battery battery at=0,-1.6 label=Battery
+A battery is a pump for electricity, but on its own nothing happens.
+ADD bulb lamp at=0,1.5 label=Bulb glow=0
+ADD wire out from=battery to=lamp
+ADD wire back from=lamp to=battery
+Add two wires and a bulb, and you have a path for it to travel.
+ADD flow electrons along=out,back speed=0.8 label=Electrons
+SET lamp glow=1
+Close the loop, and electrons start moving all the way around it.
+SET electrons speed=0.8
+They leave one end of the battery, squeeze through the bulb, and come back to the other.
+SET lamp pulse=yes
+The bulb's thin wire resists the flow, so it heats up until it glows.
+ADD text law text=I = V / R at=0,3.2
+SET lamp pulse=no
+How much flows depends on the push of the battery and the resistance of the path.
+SET electrons speed=1.8
+SET lamp glow=2
+Push twice as hard, and twice as much flows, so the bulb shines brighter.
+SET electrons speed=0.9
+SET lamp glow=1
+The electrons themselves drift slowly; it is the push that travels almost at the speed of light.
+
+### motor electromotor ~electric ~rotor ~drill ~fan ~spin | How does an electric motor work?
+TITLE Electric motor
+ADD magnet north pole=N at=-2.2,0
+ADD magnet south pole=S at=2.2,0
+A motor starts with two magnets facing each other.
+ADD field field from=north to=south label=Magnetic field
+Between them runs a magnetic field, from north to south.
+ADD loop coil at=0,0 label=Wire loop
+In the middle sits a loop of wire that is free to turn.
+ADD flow current along=coil speed=1 label=Current
+Now send electricity through that loop.
+ADD arrow up at=-0.85,0.2 dir=up length=1.2 color=green label=Push up
+ADD arrow down at=0.85,-0.2 dir=down length=1.2 color=red label=Push down
+A wire carrying current inside a magnetic field gets pushed: one side up, the other down.
+REMOVE up
+REMOVE down
+SET coil spin=0.25
+Those two pushes turn the loop, and a switch flips the current every half turn so it keeps going the same way.
+SET current speed=2
+SET coil spin=0.6
+More current means a stronger push, and the motor spins faster.
+
+### generator dynamo ~turbine ~induction alternator ~power ~make electricity | How does a generator make electricity?
+TITLE Generator
+ADD magnet north pole=N at=-2.2,0
+ADD magnet south pole=S at=2.2,0
+ADD field field from=north to=south label=Magnetic field
+A generator is a motor run backwards.
+ADD loop coil at=0,0 label=Wire loop
+Take a loop of wire sitting between two magnets.
+SET coil spin=0.3
+Now something turns it: steam, wind, or falling water.
+ADD flow current along=coil speed=1 label=Current
+As the wire cuts through the field, electrons get pushed along, and that is electric current.
+SET coil spin=0.8
+SET current speed=2.2
+Turn it faster, and you make more electricity.
+Almost all the power in your home starts this way.
+
+### gear gearbox ~box ~transmission cog ~teeth ~torque ~ratio | How does a gear box work?
+TITLE Gear box
+ADD gear small teeth=12 speed=1 at=-1.6,0 color=yellow label=12 teeth
+Here is a small gear, turned by an engine.
+ADD gear big teeth=24 mesh=small side=right color=cyan label=24 teeth
+Put a gear with twice as many teeth beside it; their teeth lock, so it turns too, the other way.
+SET small pulse=yes
+The small gear must go around twice before the big one finishes one turn.
+SET small pulse=no
+SET big label=24 teeth
+So the big gear turns half as fast, but with twice the force.
+ADD gear third teeth=10 mesh=big side=right color=red label=10 teeth
+Add a small gear after it, and you trade force back for speed.
+SET small speed=2
+A gear box is a choice between those pairs: force to start moving, speed once you roll.
+
+### solar ~system ~planet ~sun ~mars ~jupiter ~orbit ~saturn | Explain the solar system
+TITLE The solar system
+ADD sun sun size=2.2 label=Sun
+In the middle is the Sun, holding almost all the weight of the whole system.
+ADD planet mercury orbit=sun radius=1.6 size=0.3 speed=1.6 color=grey
+ADD planet venus orbit=sun radius=2.1 size=0.45 speed=1.2 color=yellow
+The inner planets orbit quickly on short paths close to the Sun.
+ADD planet earth orbit=sun radius=2.7 size=0.5 speed=1 color=cyan label=Earth
+ADD planet mars orbit=sun radius=3.3 size=0.4 speed=0.8 color=red label=Mars
+Earth and Mars are farther out, so they take longer for each lap.
+LOOK top
+Seen from above, every planet goes the same way around the Sun.
+ADD planet jupiter orbit=sun radius=4.0 size=0.9 speed=0.4 color=orange label=Jupiter
+Further still, the giant planets move slowly and carry most of the orbiting mass.
+LOOK all
+Gravity is the invisible link that keeps all of them in their orbits.
+
+### dna helix ~genetic ~double ~base pair ~gene ~chromosome | What is DNA?
+TITLE DNA double helix
+ADD line strand1 points=-1,-2.5;1,-1.5;-1,-0.5;1,0.5;-1,1.5;1,2.5 color=cyan
+DNA starts as two long strands winding around the same axis.
+ADD line strand2 points=1,-2.5;-1,-1.5;1,-0.5;-1,0.5;1,1.5;-1,2.5 color=magenta
+The second strand twists the opposite way, forming a double helix.
+ADD box pair1 at=0,-2 label=A-T color=yellow width=1.8 height=0.22
+ADD box pair2 at=0,0 label=G-C color=green width=1.8 height=0.22
+Flat rungs join the strands: A pairs only with T, and G only with C.
+ADD box pair3 at=0,2 label=A-T color=yellow width=1.8 height=0.22
+SET strand1 spin=0.15
+SET strand2 spin=0.15
+The whole ladder turns slowly, about ten rungs per full twist.
+ADD text genetic text=A T C G at=0,3.2
+The order of those four letters is the instructions for building a living thing.
+
+### transistor ~switch ~semiconductor ~chip ~cpu ~gate ~mosfet | How does a transistor work?
+TITLE Transistor
+ADD layers body items=grey,cyan,grey colors=grey,cyan,grey at=0,-0.6
+A transistor is a sandwich of conductors and a semiconductor in the middle.
+ADD box source at=-1.2,0.6 width=0.7 height=0.5 color=yellow label=Source
+ADD box drain at=1.2,0.6 width=0.7 height=0.5 color=yellow label=Drain
+Two contacts sit on top, with a gap between them that normally blocks current.
+ADD plate gate at=0,1.5 width=1.8 height=0.18 color=cyan label=Gate
+A third contact, the gate, sits above the gap and does not touch either side.
+ADD flow electrons from=source to=drain speed=0.2
+REMOVE electrons
+ADD flow noflow along=drain speed=0 label=Blocked
+With no voltage on the gate, almost nothing can cross the gap.
+REMOVE noflow
+ADD flow current from=source to=drain speed=1.2 label=Current
+SET gate glow=1
+Apply a small voltage to the gate, and it opens a path for a much larger current.
+SET current speed=2.4
+SET gate glow=2
+Raise the gate voltage and more current flows, which is how a chip amplifies and computes.
+
+### camera lens ~focus ~aperture ~optics ~refraction ~glass light image sharp sensor | How does a camera lens focus light?
+TITLE Camera lens
+ADD lens glass at=0,0 size=2 color=cyan label=Lens
+A lens is a curved piece of glass that bends light as it passes through.
+ADD box sensor at=0,-2 width=3 height=0.2 color=grey label=Sensor
+Behind it sits a flat sensor that records where the light lands.
+ADD rays beam through=glass focal=2.2 label=Light rays
+Light from a distant point arrives as parallel rays and bends toward one focus.
+SET glass at=0,0.4
+Move the lens away from the sensor, and the focus point moves with it.
+SET glass at=0,-0.2
+Move it closer, and nearby objects come into focus instead.
+ADD text formula text=1/f = 1/u + 1/v at=0,2.6
+That trade-off is the lens equation: focus distance sets where the sharp image forms.
+ADD box aperture at=-1.8,0 width=0.2 height=1.2 color=red label=Aperture
+A smaller opening lets in less light but keeps more of the scene sharp.
+
+### sound wave ~audio ~frequency ~pitch ~amplitude ~microphone | How does sound travel?
+TITLE Sound wave
+ADD wave air from=-2.5,0 to=2.5,0 height=0.5 length=1.6 speed=1 kind=sound label=Air pressure
+Sound is a travelling squeeze of air, not a moving block of air.
+ADD arrow push at=-2.2,1.2 dir=right length=1.2 color=green label=Push
+One push compresses the air in front of it, raising the pressure there.
+SET air height=0.9
+A bigger push makes a taller pressure wave, which your ears hear as louder sound.
+SET air length=0.6
+SET air speed=1.8
+Shorter spacing between squeezes means a higher frequency, and a higher pitch.
+ADD speaker cone at=-2.8,0 color=grey label=Speaker
+A speaker cone pushes and pulls the air to create those waves.
+ADD arrow push2 at=2.2,1.2 dir=left length=1.2 color=green
+The waves spread out until a microphone or your eardrum turns the pressure back into a signal.
+
+### battery ~cell ~voltage ~chemical ~charge ~lithium energy store power | How does a battery store energy?
+TITLE Battery
+ADD box negative at=-1.4,0 width=0.9 height=2 color=grey label=Negative
+ADD box positive at=1.4,0 width=0.9 height=2 color=red label=Positive
+A battery has two sides kept apart by a material that lets ions through but blocks electrons.
+ADD layers separator items=grey,cyan,grey colors=grey,cyan,grey at=0,0 direction=up label=Separator
+Inside, chemical reactions pile electrons up on the negative side.
+ADD bulb lamp at=0,2.2 label=Bulb glow=0
+ADD wire top from=negative to=lamp
+ADD wire bottom from=lamp to=positive
+When you connect a bulb, the electrons have a path around the outside.
+ADD flow electrons along=top,bottom speed=0.8 label=Electrons
+SET lamp glow=1
+They flow through the bulb, doing work, and return to the positive side.
+SET electrons speed=1.6
+SET lamp glow=2
+A bigger voltage is a stronger chemical push, so more electrons flow each second.
+
+### fridge ~refrigerator ~cooling ~compressor ~heat pump ~thermostat keep cold cool food | How does a fridge keep things cold?
+TITLE Refrigerator
+ADD box cabinet at=0,0 width=3 height=2.4 color=grey label=Inside
+A fridge does not make cold; it pumps heat out of the box.
+ADD coil evaporator at=-1.8,0 label=Evaporator color=cyan
+A cold liquid inside the walls absorbs heat from the food and boils into a gas.
+ADD box compressor at=-1.8,-1.8 width=0.9 height=0.6 color=red label=Compressor
+The compressor squeezes that gas, which makes it much hotter.
+ADD coil condenser at=1.8,0 label=Condenser color=orange
+At the back, the hot gas releases its heat into the room and turns back into a liquid.
+ADD flow coolant along=evaporator,condenser speed=0.9 label=Coolant
+The coolant loops around and around, carrying heat from inside to outside.
+ADD arrow heat at=1.8,1.2 dir=right length=1.2 color=red label=Heat out
+That is why the back of a fridge feels warm while the inside stays cold.
+
+### cell ~biology ~mitochondria ~nucleus ~organism ~organelle | What is a cell?
+TITLE The living cell
+ADD ring membrane at=0,0 radius=2 color=cyan label=Membrane
+A cell is a tiny bag wrapped in a membrane that decides what goes in and out.
+ADD ball nucleus at=0,0 size=0.9 color=magenta label=Nucleus
+In the middle sits the nucleus, holding the DNA instructions.
+ADD box mito at=-1.1,-0.7 width=0.6 height=0.4 color=yellow label=Mitochondria
+ADD box mito2 at=1.1,0.6 width=0.6 height=0.4 color=yellow label=Mitochondria
+Mitochondria burn fuel to make the energy the cell runs on.
+ADD flow energy from=mito to=nucleus speed=0.8 label=Energy
+Energy and materials move through the cell along busy internal paths.
+ADD layers wall items=cyan,cyan,cyan colors=cyan,cyan,cyan at=0,-2 label=Membrane
+Some cells add a stiff wall outside the membrane for extra support.
+Cells are the smallest units that can feed themselves, grow and reproduce.

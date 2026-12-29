@@ -524,6 +524,60 @@ internal static class SettingsUi
 
     public static TextBlock Caption(string text) => UiKit.Text(text, UiTextStyle.Caption, wrap: true);
 
+    /// <summary>
+    /// Collapsible "Advanced / Developer" card. Everyday controls stay visible at
+    /// the top of each page; low-level engineering knobs live inside this panel
+    /// and are revealed with a single click.
+    /// </summary>
+    public static Border ExpanderCard(string title, string? description, params UIElement[] children)
+    {
+        var content = new StackPanel { Spacing = 14 };
+        foreach (var child in children)
+        {
+            if (child != null) content.Children.Add(child);
+        }
+        content.Visibility = Visibility.Collapsed;
+
+        var chevron = AppIcons.Create(AppIconKind.ChevronDown, 14, UiKit.Brush("AppTextSecondaryBrush"));
+        chevron.VerticalAlignment = VerticalAlignment.Center;
+
+        var header = new StackPanel { Spacing = 2 };
+        header.Children.Add(UiKit.Text(title, UiTextStyle.BodyStrong));
+        if (!string.IsNullOrWhiteSpace(description))
+        {
+            header.Children.Add(UiKit.Text(description!, UiTextStyle.Caption, wrap: true));
+        }
+
+        var headerGrid = new Grid { ColumnSpacing = 8 };
+        headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        Grid.SetColumn(header, 0);
+        Grid.SetColumn(chevron, 1);
+        headerGrid.Children.Add(header);
+        headerGrid.Children.Add(chevron);
+
+        var toggle = new Microsoft.UI.Xaml.Controls.Primitives.ToggleButton
+        {
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            Content = headerGrid,
+            Padding = new Thickness(12, 10, 12, 10),
+            CornerRadius = new CornerRadius(UiTokens.RadiusMedium),
+            Background = UiKit.Brush("AppSurfaceSunkenBrush"),
+            BorderThickness = new Thickness(0),
+            IsChecked = false,
+        };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(toggle, title);
+        toggle.Checked += (_, _) => content.Visibility = Visibility.Visible;
+        toggle.Unchecked += (_, _) => content.Visibility = Visibility.Collapsed;
+
+        var stack = new StackPanel { Spacing = 14 };
+        stack.Children.Add(toggle);
+        stack.Children.Add(content);
+
+        return UiKit.Card(stack, padding: 14, radius: UiTokens.RadiusLarge, raised: false, bordered: true);
+    }
+
     internal static void AttachEscRevert(TextBox box, string initialValue)
     {
         var baseline = initialValue ?? string.Empty;
@@ -806,9 +860,8 @@ public sealed partial class ConnectionSettingsPage : Page, ISettingsPageWithSave
 
         var providerSection = SettingsUi.Card(
             "Provider & model",
-            "Choose your AI provider, API endpoint, model and credentials. Test API sends one tiny real chat request so you can see whether the model actually answers.",
+            "Choose your AI provider, model and credentials. Test API sends one tiny real chat request so you can see whether the model actually answers.",
             UiKit.Field("Provider", providerCombo),
-            UiKit.Field("API endpoint (Base URL)", baseUrlBox, "API root URL, e.g. https://openrouter.ai/api/v1 or http://localhost:20128/v1 (9Router). Empty = provider default."),
             UiKit.Field("API key", keyBox, "Saved per provider in Windows Credential Manager. OpenCode Zen free models only work inside the OpenCode app; external clients need an OpenCode Go/paid key. Local servers (9Router, Ollama…) may not need one."),
             UiKit.Field("Model", modelCombo, "Type any model id, or discover vision models from your endpoint."),
             testRow,
@@ -816,6 +869,11 @@ public sealed partial class ConnectionSettingsPage : Page, ISettingsPageWithSave
             discoverButton,
             selectOpenCodeButton,
             discoverStatus);
+
+        var advancedSection = SettingsUi.ExpanderCard(
+            "Advanced / Developer",
+            "Custom API endpoint (base URL) overrides for local routers such as 9Router, Ollama or LM Studio.",
+            UiKit.Field("API endpoint (Base URL)", baseUrlBox, "API root URL, e.g. https://openrouter.ai/api/v1 or http://localhost:20128/v1 (9Router). Empty = provider default."));
 
         var endpointSection = SettingsUi.Card(
             "Language & speed",
@@ -832,6 +890,7 @@ public sealed partial class ConnectionSettingsPage : Page, ISettingsPageWithSave
             Loc.Get("settings.pageConnection"),
             Loc.Get("settings.pageConnectionSubtitle"),
             providerSection,
+            advancedSection,
             endpointSection,
             speechSection);
 
@@ -1107,12 +1166,17 @@ public sealed partial class PhoneSettingsPage : Page
             }
         };
 
+        var phoneAdvanced = SettingsUi.ExpanderCard(
+            "Advanced / Developer",
+            "Brain WebSocket and pairing endpoints. Change these only if you run the brain on another host or port.",
+            SettingsUi.Row("Brain WebSocket URL", "", hubUrl, AppIconKind.Globe),
+            SettingsUi.Row("Pair URL", "", pairUrl, AppIconKind.Globe));
+
         var phoneSection = SettingsUi.Page(
             Loc.Get("settings.pagePhone"),
             Loc.Get("settings.pagePhoneSubtitle"),
-            SettingsUi.Row("Brain WebSocket URL", "", hubUrl, AppIconKind.Globe),
-            SettingsUi.Row("Pair URL", "", pairUrl, AppIconKind.Globe),
             SettingsUi.Row("Confirm sensitive actions", null, sensitiveSwitch, AppIconKind.Check),
+            phoneAdvanced,
             SettingsUi.Divider(),
             SettingsUi.Card(
                 "Pair",
@@ -1716,6 +1780,16 @@ public sealed partial class PreferencesSettingsPage : Page
             UiKit.Field("Custom instructions", instructionsBox));
 
         var notchState = NotchTaskStore.Load();
+        var preview = new SettingsPreviewCard(
+            "Live preview — notch theme, shape, material, opacity and mascot outfit update instantly.");
+        preview.SetTheme(notchState.NotchTheme);
+        preview.SetShape(notchState.NotchShape);
+        preview.SetMaterial(notchState.NotchMaterial);
+        preview.SetOpacityPercent(notchState.OpacityPercent);
+        preview.SetOutfit(notchState.Outfit);
+        preview.SetVoiceStyle(preferencesState?.VoiceStyle ?? "");
+        preview.SetBlackout(preferencesState?.Blackout ?? false);
+
         var notchShapeOptions = new[] { "Notch", "Island" };
         var notchShapeCombo = SettingsUi.Combo(notchShapeOptions);
         notchShapeCombo.SelectedItem = notchShapeOptions.Contains(notchState.NotchShape) ? notchState.NotchShape : notchShapeOptions[0];
@@ -1727,6 +1801,7 @@ public sealed partial class PreferencesSettingsPage : Page
                 latest.NotchShape = shape;
                 NotchTaskStore.Save(latest);
                 VectorNotchWindow.SetLook(latest.NotchShape, latest.NotchMaterial);
+                preview.SetShape(latest.NotchShape);
             }
         };
 
@@ -1741,6 +1816,7 @@ public sealed partial class PreferencesSettingsPage : Page
                 latest.NotchMaterial = material;
                 NotchTaskStore.Save(latest);
                 VectorNotchWindow.SetLook(latest.NotchShape, latest.NotchMaterial);
+                preview.SetMaterial(latest.NotchMaterial);
             }
         };
 
@@ -1755,7 +1831,42 @@ public sealed partial class PreferencesSettingsPage : Page
                 latest.NotchTheme = theme;
                 NotchTaskStore.Save(latest);
                 VectorNotchWindow.SetTheme(theme);
+                preview.SetTheme(theme);
             }
+        };
+
+        var outfitOptions = new[] { "None", "Headphones", "Shades", "Glasses", "Bow" };
+        var outfitCombo = SettingsUi.Combo(outfitOptions);
+        outfitCombo.SelectedItem = outfitOptions.Contains(notchState.Outfit) ? notchState.Outfit : outfitOptions[0];
+        outfitCombo.SelectionChanged += (_, _) =>
+        {
+            if (outfitCombo.SelectedItem is string outfit)
+            {
+                var latest = NotchTaskStore.Load();
+                latest.Outfit = outfit;
+                NotchTaskStore.Save(latest);
+                VectorNotchWindow.SetOutfit(outfit);
+                preview.SetOutfit(outfit);
+            }
+        };
+
+        var opacitySlider = new Slider
+        {
+            Minimum = 30,
+            Maximum = 100,
+            StepFrequency = 1,
+            Width = 220,
+            Value = notchState.OpacityPercent,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        opacitySlider.ValueChanged += (_, e) =>
+        {
+            var percent = Math.Clamp((int)Math.Round(e.NewValue), 30, 100);
+            var latest = NotchTaskStore.Load();
+            latest.OpacityPercent = percent;
+            NotchTaskStore.Save(latest);
+            VectorNotchWindow.SetOpacityPercent(percent);
+            preview.SetOpacityPercent(percent);
         };
 
         var snapNotchButton = SettingsUi.SmallButton(
@@ -1765,7 +1876,7 @@ public sealed partial class PreferencesSettingsPage : Page
 
         var notchSection = SettingsUi.Card(
             "Notch",
-            "Theme, shape, material, and screen placement for the desktop notch.",
+            "Theme, shape, material, mascot outfit, opacity and screen placement for the desktop notch.",
             UiKit.Field(
                 "Notch theme",
                 notchThemeCombo,
@@ -1778,6 +1889,11 @@ public sealed partial class PreferencesSettingsPage : Page
                 "Notch material",
                 notchMaterialCombo,
                 "Solid uses pure OLED black; Glass uses a frosted translucent finish."),
+            UiKit.Field(
+                "Mascot outfit",
+                outfitCombo,
+                "Cosmetic outfit drawn on the notch mascot. Shades also changes the eyes."),
+            UiKit.Field("Notch opacity (%)", opacitySlider, "30% is very transparent; 100% is fully opaque."),
             SettingsUi.Divider(),
             SettingsUi.Row(
                 "Snap to top-center",
@@ -1788,6 +1904,7 @@ public sealed partial class PreferencesSettingsPage : Page
         Content = SettingsUi.Page(
             Loc.Get("settings.pagePreferences"),
             Loc.Get("settings.pagePreferencesSubtitle"),
+            preview.Root,
             startupSection,
             voiceSection,
             plansSection,
@@ -1855,6 +1972,7 @@ public sealed partial class MemoryPrivacySettingsPage : Page
     private readonly TextBlock _statusText = UiKit.Text("", UiTextStyle.Caption, wrap: true);
     private readonly TextBox _factSearchBox = UiKit.TextInput("Filter remembered facts...");
     private readonly List<(string Id, string Text, string Source)> _facts = new();
+    private PrivacyBlackoutDashboard _dashboard = null!;
     private string _dataDir = "";
 
     public MemoryPrivacySettingsPage(AppState state)
@@ -1868,6 +1986,12 @@ public sealed partial class MemoryPrivacySettingsPage : Page
     {
         SettingsUi.AttachEscRevert(_factSearchBox, _factSearchBox.Text);
         _factSearchBox.TextChanged += (_, _) => RenderFacts();
+
+        _dashboard = new PrivacyBlackoutDashboard(
+            _state,
+            () => XamlRoot,
+            refreshSiblings: RefreshAsync,
+            autoLoadReport: false);
 
         var destinationsCard = SettingsUi.Card(
             Loc.Get("privacy.whatLeaves"),
@@ -1949,6 +2073,7 @@ public sealed partial class MemoryPrivacySettingsPage : Page
         Content = SettingsUi.Page(
             Loc.Get("settings.pageMemoryPrivacy"),
             Loc.Get("settings.pageMemoryPrivacySubtitle"),
+            _dashboard.Root,
             _statusText,
             destinationsCard,
             factsCard,
@@ -1959,6 +2084,7 @@ public sealed partial class MemoryPrivacySettingsPage : Page
     private async Task RefreshAsync()
     {
         _statusText.Text = "";
+        _dashboard?.SyncFromState();
         _destinationsPanel.Children.Clear();
         _facts.Clear();
         _factsList.Children.Clear();
@@ -1976,6 +2102,7 @@ public sealed partial class MemoryPrivacySettingsPage : Page
         {
             using var doc = System.Text.Json.JsonDocument.Parse(res.Stdout);
             var root = doc.RootElement;
+            _dashboard?.ApplyReport(root);
 
             if (root.TryGetProperty("destinations", out var dest))
             {
@@ -3471,10 +3598,40 @@ public sealed partial class GeneralSettingsPage : Page
             SettingsUi.Divider(),
             CreateToggleSetting("Model sees drawings", "DrawingsVisible", null));
 
+        var animCombo = new ComboBox { MinWidth = 260 };
+        var animMap = new (string Id, string Label)[]
+        {
+            ("auto", "Auto (Fast stage + Three.js hybrid)"),
+            ("fast", "Fast Stage only (instant <1s)"),
+            ("threejs", "Interactive Three.js 3D"),
+            ("manim", "Manim Video Generator (may take 15–60s)"),
+        };
+        foreach (var (_, label) in animMap) animCombo.Items.Add(label);
+        var curAnim = _state.AnimationMode;
+        var animIdx = Array.FindIndex(animMap, x => string.Equals(x.Id, curAnim, StringComparison.OrdinalIgnoreCase));
+        animCombo.SelectedIndex = animIdx >= 0 ? animIdx : 0;
+        var animNote = SettingsUi.Caption(
+            curAnim == "manim"
+                ? "Manim Video Generator renders high-detail math/algorithm MP4 animations — may take a little time (~15–60s)."
+                : "Auto picks the instant pre-loaded stage or interactive Three.js automatically.");
+        animCombo.SelectionChanged += (_, _) =>
+        {
+            if (animCombo.SelectedIndex >= 0 && animCombo.SelectedIndex < animMap.Length)
+            {
+                var picked = animMap[animCombo.SelectedIndex].Id;
+                _state.AnimationMode = picked;
+                animNote.Text = picked == "manim"
+                    ? "Manim Video Generator renders high-detail math/algorithm MP4 animations — may take a little time (~15–60s)."
+                    : "Auto picks the instant pre-loaded stage or interactive Three.js automatically.";
+            }
+        };
+
         var releaseNotes = SettingsUi.Caption("");
         var newBuildSection = SettingsUi.Card(
             "New in this build",
             "Live 3D lessons that build and animate as they speak, readAhead priming, safer actions, redaction, camera and document tools.",
+            UiKit.Field("3D & Animation Engine", animCombo),
+            animNote,
             SettingsUi.SmallButton("Try live 3D lesson", () =>
             {
                 // Go through the long-lived brain: its loopback stage server must
@@ -3614,13 +3771,17 @@ public sealed partial class ModelsSettingsPage : Page, ISettingsPageWithSave
         };
         testRow.Children.Add(testApiButton);
         testRow.Children.Add(_apiStatusBanner);
+        var providerField = UiKit.Field("Provider", CreateProviderCombo());
+        var baseUrlField = UiKit.Field("API endpoint (Base URL)", CreateBaseUrlBox(), "API root URL, e.g. http://localhost:20128/v1 for 9Router or http://localhost:11434/v1 for Ollama. Empty = provider default.");
+        var modelField = UiKit.Field("Model", CreateModelCombo());
+        var customField = UiKit.Field("Custom", CreateCustomModelBox());
+
         var providerSection = SettingsUi.Card(
             "Model Provider",
-            "Choose the provider, API endpoint, model and optional custom model id.",
-            UiKit.Field("Provider", CreateProviderCombo()),
-            UiKit.Field("API endpoint (Base URL)", CreateBaseUrlBox(), "API root URL, e.g. http://localhost:20128/v1 for 9Router or http://localhost:11434/v1 for Ollama. Empty = provider default."),
-            UiKit.Field("Model", CreateModelCombo()),
-            UiKit.Field("Custom", CreateCustomModelBox()),
+            "Choose the provider, model and optional custom model id.",
+            providerField,
+            modelField,
+            customField,
             testRow,
             _keyStatusText);
 
@@ -3752,9 +3913,10 @@ public sealed partial class ModelsSettingsPage : Page, ISettingsPageWithSave
         });
         SettingsUi.AttachEscRevert(fastModelBox, fastModelBox.Text);
 
-        var fallbackSection = SettingsUi.Card(
-            "Provider Fallback & Offline Degrade",
-            "Cloud fallback providers may receive the screen on transient errors. Offline fallback (local only) runs in Lite mode with no screen/app control. Fast model (optional) handles short simple actions on a cheaper tier; risky or multi-step requests stay on the primary model.",
+        var advancedSection = SettingsUi.ExpanderCard(
+            "Advanced / Developer",
+            "Custom API endpoint (base URL), cloud fallback providers, offline degrade and fast model routing. Cloud fallback providers may receive the screen on transient errors; offline fallback runs local-only in Lite mode; the fast model handles short simple actions on a cheaper tier.",
+            baseUrlField,
             UiKit.Field(Loc.Get("models.fallbackProviders"), fallbackBox),
             UiKit.Field(Loc.Get("models.offlineProvider"), offlineBox),
             UiKit.Field("Fast model for simple actions (optional)", fastModelBox));
@@ -3764,7 +3926,7 @@ public sealed partial class ModelsSettingsPage : Page, ISettingsPageWithSave
             Loc.Get("settings.pageModelsSubtitle"),
             BuildHardwareFitBadge(),
             providerSection,
-            fallbackSection,
+            advancedSection,
             keysSection,
             chatGptSection,
             claudeSection,
@@ -4344,6 +4506,18 @@ public sealed partial class VoiceSettingsPage : Page
     {
         var voiceState = App.Current.GetService<AppState>();
 
+        var preview = new SettingsPreviewCard(
+            "Live voice preview — voice style, outfit and notch look update instantly.",
+            "Uses the same local speech engine as spoken replies and Live mode.");
+        preview.SetVoiceStyle(voiceState?.VoiceStyle ?? "");
+        var previewNotch = NotchTaskStore.Load();
+        preview.SetOutfit(previewNotch.Outfit);
+        preview.SetTheme(previewNotch.NotchTheme);
+        preview.SetShape(previewNotch.NotchShape);
+        preview.SetMaterial(previewNotch.NotchMaterial);
+        preview.SetOpacityPercent(previewNotch.OpacityPercent);
+        preview.SetBlackout(voiceState?.Blackout ?? false);
+
         var engineCombo = SettingsUi.Combo(BrainLaunch.SpeechEngines.Keys.ToArray());
         engineCombo.SelectedItem = BrainLaunch.SpeechEngineLabel(voiceState?.VoiceEngine);
         engineCombo.SelectionChanged += (_, _) =>
@@ -4456,6 +4630,7 @@ public sealed partial class VoiceSettingsPage : Page
                 {
                     state.VoiceStyle = styleMap[voiceStyleCombo.SelectedIndex].Id;
                 }
+                preview.SetVoiceStyle(styleMap[voiceStyleCombo.SelectedIndex].Id);
             }
         };
 
@@ -4471,11 +4646,15 @@ public sealed partial class VoiceSettingsPage : Page
             UiKit.Field("Speech engine", ttsEngineCombo),
             UiKit.Field("Voice", voiceCombo),
             CreateNumberSetting("Speech Rate", "VoiceRate", 0.25, 2.0, 0.05),
+            playTestButton);
+
+        var azureAdvanced = SettingsUi.ExpanderCard(
+            "Advanced / Developer",
+            "Optional Azure Speech credentials and cloud endpoint settings.",
             UiKit.Field("Azure Speech key", azureKeyBox),
             UiKit.Field("Azure region", azureRegionBox),
             saveAzureButton,
-            azureStatus,
-            playTestButton);
+            azureStatus);
 
         var powerUpsSection = BuildNotchPowerUpsSection();
 
@@ -4490,8 +4669,10 @@ public sealed partial class VoiceSettingsPage : Page
         Content = SettingsUi.Page(
             Loc.Get("settings.pageVoice"),
             Loc.Get("settings.pageVoiceSubtitle"),
+            preview.Root,
             sttSection,
             spokenSection,
+            azureAdvanced,
             powerUpsSection,
             modelsSection);
 
@@ -5106,6 +5287,7 @@ public sealed partial class PrivacySettingsPage : Page
 {
     private readonly AppState? _state;
     private TextBlock _memorySummary = null!;
+    private PrivacyBlackoutDashboard _dashboard = null!;
 
     public PrivacySettingsPage()
     {
@@ -5115,6 +5297,9 @@ public sealed partial class PrivacySettingsPage : Page
 
     private void InitializeComponent()
     {
+        _dashboard = new PrivacyBlackoutDashboard(_state, () => XamlRoot);
+        Loaded += (_, _) => _dashboard.SyncFromState();
+
         var captureSection = SettingsUi.Card(
             "Capture Mode",
             "Decide whether VoxClick can see the whole desktop or only one app in Private mode.",
@@ -5140,7 +5325,7 @@ public sealed partial class PrivacySettingsPage : Page
         var sharingSection = SettingsUi.Card(
             "Data Sharing",
             null,
-            CreateToggleSetting("Blackout privacy mode (local-only, block network tools)", "Blackout", "Forces local model & speech, disables CloudSpeech, and blocks outbound network tools."),
+            CreateToggleSetting("Blackout privacy mode (local-only, block network tools)", "Blackout", "Forces local model & speech, disables CloudSpeech, and blocks outbound network tools.", on => _dashboard.SyncFromState(on)),
             CreateToggleSetting("Send per-app notes to model", "Companion.MemoryEnabled"),
             SettingsUi.Caption("Notes you add for specific apps are sent only while that app is in front."));
 
@@ -5154,6 +5339,7 @@ public sealed partial class PrivacySettingsPage : Page
         Content = SettingsUi.Page(
             Loc.Get("settings.pagePrivacy"),
             Loc.Get("settings.pagePrivacySubtitle"),
+            _dashboard.Root,
             captureSection,
             sharingSection,
             BuildSentAuditSection(),
@@ -5600,7 +5786,7 @@ public sealed partial class PrivacySettingsPage : Page
             SettingsUi.Row("Microphone Probe", "350 ms input level check.", probeRow, AppIconKind.Waveform));
     }
 
-    private UIElement CreateToggleSetting(string label, string propertyName, string? description = null)
+    private UIElement CreateToggleSetting(string label, string propertyName, string? description = null, Action<bool>? onChanged = null)
     {
         var toggle = new ToggleSwitch
         {
@@ -5614,6 +5800,10 @@ public sealed partial class PrivacySettingsPage : Page
             Path = new PropertyPath(propertyName),
             Mode = Microsoft.UI.Xaml.Data.BindingMode.TwoWay
         });
+        if (onChanged != null)
+        {
+            toggle.Toggled += (_, _) => onChanged(toggle.IsOn);
+        }
         return SettingsUi.Row(label, description, toggle);
     }
 }
@@ -5919,10 +6109,25 @@ public sealed partial class AdvancedSettingsPage : Page
             Path = new PropertyPath(nameof(AppState.LiveProvider)),
             Mode = Microsoft.UI.Xaml.Data.BindingMode.TwoWay
         });
+        var envOverride = Environment.GetEnvironmentVariable("VOXCLICK_REALTIME_VISION");
+        var rvNote = string.IsNullOrWhiteSpace(envOverride)
+            ? "Uses a persistent Gemini Live WebSocket for Path A screen turns (falls back automatically on disconnect)."
+            : $"Overridden by VOXCLICK_REALTIME_VISION={envOverride}.";
+        var rvToggle = new ToggleSwitch
+        {
+            Header = "Persistent Live Vision fast-path",
+            IsOn = App.Current.GetService<AppState>()?.FeatureRealtimeVision ?? false,
+        };
+        rvToggle.Toggled += (_, _) =>
+        {
+            if (App.Current.GetService<AppState>() is { } st) st.FeatureRealtimeVision = rvToggle.IsOn;
+        };
         var liveSection = SettingsUi.Card(
             "Live Model",
             "Provider for Live mode (always-on voice + screen).",
-            UiKit.Field("Live Provider", liveCombo));
+            UiKit.Field("Live Provider", liveCombo),
+            rvToggle,
+            UiKit.Text(rvNote, UiTextStyle.Caption, wrap: true));
 
         var resetButton = UiKit.SecondaryButton("Clear All Settings", null, AppIconKind.Alert);
         resetButton.HorizontalAlignment = HorizontalAlignment.Left;

@@ -155,6 +155,7 @@ public sealed class AppState : INotifyPropertyChanged
     private bool _voiceProfile = false;
     private string _voiceStyle = "";
     private bool _blackout = false;
+    private bool _featureRealtimeVision = false;
     private string _userName = "";
     private string _userAddressAs = "";
     private string _userRole = "";
@@ -1182,6 +1183,18 @@ public sealed class AppState : INotifyPropertyChanged
                 VectorNotchWindow.SetBlackout(value);
                 OnPropertyChanged(nameof(UseAzureVoice));
                 BrainSettingsChanged();
+            }
+        }
+    }
+
+    public bool FeatureRealtimeVision
+    {
+        get => _featureRealtimeVision;
+        set
+        {
+            if (SetProperty(ref _featureRealtimeVision, value))
+            {
+                _settingsManager.Set("featureRealtimeVision", value);
             }
         }
     }
@@ -2304,6 +2317,24 @@ public sealed class AppState : INotifyPropertyChanged
             (string Base64, byte[] Raw, int Width, int Height) captured = default;
             try
             {
+                // Opt-in persistent Gemini Live vision fast path; any failure
+                // returns null and the normal model flow runs untouched.
+                var liveVisionReply = await TryPersistentLiveVisionAsync(goal, token).ConfigureAwait(false);
+                if (!string.IsNullOrWhiteSpace(liveVisionReply))
+                {
+                    Answer = liveVisionReply;
+                    runReplies.Add(liveVisionReply);
+                    await OnUiAsync(() =>
+                    {
+                        _overlay?.ShowAnswer(liveVisionReply!, spoken: false);
+                        statusPill?.ShowAnswer(liveVisionReply!);
+                        return true;
+                    });
+                    agentState.Complete();
+                    SyncAgentTask();
+                    return true;
+                }
+
                 var bounds = SelectedRegion
                     ?? Microsoft.UI.Windowing.DisplayArea.Primary?.OuterBounds
                     ?? new global::Windows.Graphics.RectInt32(0, 0, 1920, 1080);
@@ -4550,6 +4581,19 @@ public sealed class AppState : INotifyPropertyChanged
                 return;
 
             case "open":
+                if (string.Equals(decision.Target, "workspace", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(trimmed, "open workspace", StringComparison.OrdinalIgnoreCase))
+                {
+                    OpenWorkspace();
+                    RecordLocalCommand(trimmed, "open workspace", true);
+                    return;
+                }
+                if (IsLocalDocumentPath(decision.Target))
+                {
+                    OpenDocumentViewer(decision.Target);
+                    RecordLocalCommand(trimmed, $"open document {Path.GetFileName(decision.Target)}", true);
+                    return;
+                }
                 TrackLocal(trimmed, $"open {decision.Target}", () => TryOpenAppAsync(decision.Target, trimmed, default, decision.Destination));
                 return;
         }
@@ -7526,10 +7570,132 @@ public sealed class AppState : INotifyPropertyChanged
     /// <summary>Open a model-driven live 3D lesson ("explain how X works").</summary>
     public void ShowLesson(string question) => _engine.SendExplain3DShow(question);
 
+    /// <summary>
+    /// Persistent live vision (Path A) when the feature is opted in. Sends the
+    /// current screen frame and the prompt over one Gemini Live WebSocket and
+    /// returns the streamed reply; returns null on any failure so the caller
+    /// falls back to the normal GeminiClient flow.
+    /// </summary>
+    private async Task<string?> TryPersistentLiveVisionAsync(string prompt, CancellationToken token)
+    {
+        if (string.IsNullOrWhiteSpace(prompt)) return null;
+        try
+        {
+            if (!RealtimeVisionCapability.IsEnabled(_settingsManager)) return null;
+            var apiKey = CurrentGeminiKey();
+            if (string.IsNullOrWhiteSpace(apiKey)) return null;
+
+            RealtimeVisionSession? session = await RealtimeVisionCapability.TryConnectAsync(
+                apiKey,
+                RealtimeVisionSession.DefaultModel,
+                systemInstruction: null,
+                enabled: true,
+                settings: _settingsManager,
+                token: token);
+            if (session == null) return null;
+            try
+            {
+                var text = new System.Text.StringBuilder();
+                session.TextDeltaReceived += delta =>
+                {
+                    if (!string.IsNullOrEmpty(delta))
+                    {
+                        lock (text) text.Append(delta);
+                    }
+                };
+                session.ActionLineReceived += line =>
+                {
+                    if (!string.IsNullOrWhiteSpace(line))
+                    {
+                        lock (text)
+                        {
+                            if (text.Length > 0 && text[^1] != '\n') text.Append('\n');
+                            text.Append(line);
+                        }
+                    }
+                };
+
+                var bounds = SelectedRegion
+                    ?? Microsoft.UI.Windowing.DisplayArea.Primary?.OuterBounds
+                    ?? new global::Windows.Graphics.RectInt32(0, 0, 1920, 1080);
+                var frame = await Task.Run(() => CaptureJpeg(bounds, useCache: false), token).ConfigureAwait(false);
+                if (string.IsNullOrWhiteSpace(frame.Base64)) return null;
+
+                if (!await session.SendEncodedFrameIfChangedAsync(frame.Base64, 0, force: true, token).ConfigureAwait(false)) return null;
+                if (!await session.SendPromptAsync(prompt, turnComplete: true, token).ConfigureAwait(false)) return null;
+                await session.WaitForTurnCompleteAsync(12000, token).ConfigureAwait(false);
+
+                if (RealtimeVisionCapability.ShouldFallBack(session)) return null;
+                string reply;
+                lock (text) reply = text.ToString().Trim();
+                return string.IsNullOrWhiteSpace(reply) ? null : reply;
+            }
+            finally
+            {
+                await session.DisposeAsync().ConfigureAwait(false);
+            }
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Shows the unified three-pane workspace (chat + sidebar + document/lesson pane).</summary>
+    public void OpenWorkspace()
+    {
+        try
+        {
+            var win = UI.WorkspaceWindow.EnsureShown();
+            win.PromptSubmitted -= OnWorkspacePromptSubmitted;
+            win.PromptSubmitted += OnWorkspacePromptSubmitted;
+            win.Activate();
+        }
+        catch
+        {
+            // Workspace is optional polish; never break the main flow.
+        }
+    }
+
+    private void OnWorkspacePromptSubmitted(string prompt)
+    {
+        if (string.IsNullOrWhiteSpace(prompt)) return;
+        _dispatcher.TryEnqueue(() => Ask(prompt));
+    }
+
+    private static void ForwardToWorkspace(string role, string text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return;
+        try
+        {
+            UI.WorkspaceWindow.Instance?.AppendMessage(role, text);
+        }
+        catch
+        {
+            // The workspace stream is optional; never disturb the main flow.
+        }
+    }
+
+    private static bool IsLocalDocumentPath(string? target)
+    {
+        if (string.IsNullOrWhiteSpace(target)) return false;
+        var path = target.Trim().Trim('"');
+        if (!File.Exists(path)) return false;
+        var ext = Path.GetExtension(path).ToLowerInvariant();
+        return ext is ".pdf" or ".docx" or ".doc" or ".xlsx" or ".xlsm" or ".csv" or ".tsv" or ".pptx" or ".md" or ".txt" or ".json" or ".rtf" or ".odt";
+    }
+
     /// <summary>Opens a local CSV/XLSX/Markdown/DOCX/PDF file in the in-app DocumentViewerWindow.</summary>
     public async void OpenDocumentViewer(string filePath)
     {
         if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath)) return;
+
+        if (UI.WorkspaceWindow.Instance is { } workspace)
+        {
+            workspace.OpenDocument(filePath);
+            return;
+        }
+
         try
         {
             var res = await BrainCli.RunAsync("document", filePath, "--structured", "--json");
@@ -8130,6 +8296,7 @@ public sealed class AppState : INotifyPropertyChanged
         _engine.Say += text =>
         {
             Answer = text;
+            ForwardToWorkspace("VoxClick", text);
             _overlay?.ShowAnswer(text, spoken: true);
             if (_brainAwaitingReply && !string.IsNullOrWhiteSpace(text))
             {
@@ -8142,6 +8309,19 @@ public sealed class AppState : INotifyPropertyChanged
             Speak(text);
         };
         _engine.Confirm += QueueConfirm;
+        _engine.ResultCard += data =>
+        {
+            try
+            {
+                UI.WorkspaceWindow.Instance?.AddResultCard(data);
+            }
+            catch { }
+            try
+            {
+                _dispatcher.TryEnqueue(() => UI.ResultCardWindow.ShowOrUpdate(data));
+            }
+            catch { }
+        };
         _engine.Explain3DOpen += data =>
         {
             var url = data.GetProperty("url").GetString();
@@ -8777,6 +8957,7 @@ public sealed class AppState : INotifyPropertyChanged
             case "circle":
                 _overlay.DrawCircle(JsonNumber(parameters, "x"), JsonNumber(parameters, "y"), JsonNumber(parameters, "r", 12), color);
                 break;
+            case "box":
             case "rect":
                 _overlay.ShowTarget(
                     JsonNumber(parameters, "x"),
@@ -8785,6 +8966,53 @@ public sealed class AppState : INotifyPropertyChanged
                     JsonNumber(parameters, "h"),
                     JsonString(parameters, "label") ?? "");
                 break;
+            case "ellipse":
+                _overlay.DrawEllipse(
+                    JsonNumber(parameters, "x"),
+                    JsonNumber(parameters, "y"),
+                    JsonNumber(parameters, "w"),
+                    JsonNumber(parameters, "h"),
+                    color,
+                    JsonString(parameters, "label"));
+                break;
+            case "stroke":
+            {
+                var pts = ReadPointList(parameters, "pts");
+                if (pts.Count >= 2) _overlay.DrawStroke(pts, color, 3, JsonString(parameters, "id"));
+                break;
+            }
+            case "pen":
+            case "marker":
+            {
+                var pts = ReadInkPath(parameters);
+                if (pts.Count >= 2)
+                {
+                    if (shape == "marker") _overlay.DrawMarker(pts, color);
+                    else _overlay.DrawPen(pts, color);
+                }
+                break;
+            }
+            case "text":
+            case "label":
+            {
+                var txt = JsonString(parameters, "text") ?? JsonString(parameters, "label");
+                if (!string.IsNullOrWhiteSpace(txt))
+                    _overlay.DrawText(JsonNumber(parameters, "x"), JsonNumber(parameters, "y"), txt!, color, JsonString(parameters, "id"));
+                break;
+            }
+            case "card":
+            {
+                var body = JsonString(parameters, "text") ?? JsonString(parameters, "label") ?? "";
+                _overlay.DrawCard(JsonNumber(parameters, "x"), JsonNumber(parameters, "y"), JsonNumber(parameters, "w", 280), JsonNumber(parameters, "h", 120), JsonString(parameters, "label") ?? "", body, color, JsonString(parameters, "id"));
+                break;
+            }
+            case "erase":
+            {
+                var id = JsonString(parameters, "id");
+                if (!string.IsNullOrWhiteSpace(id)) _overlay.Erase(id!);
+                else _overlay.Erase(JsonNumber(parameters, "x"), JsonNumber(parameters, "y"), JsonNumber(parameters, "w"), JsonNumber(parameters, "h"));
+                break;
+            }
             case "arrow":
                 _overlay.DrawArrow(
                     JsonNumber(parameters, "x1"),
@@ -8805,6 +9033,42 @@ public sealed class AppState : INotifyPropertyChanged
                 Debug.WriteLine($"[engine] ink shape not drawn: {shape}");
                 break;
         }
+    }
+
+    private static List<SkiaSharp.SKPoint> ReadPointList(JsonElement parameters, string name)
+    {
+        var pts = new List<SkiaSharp.SKPoint>();
+        if (parameters.ValueKind == JsonValueKind.Object && parameters.TryGetProperty(name, out var arr) && arr.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var pt in arr.EnumerateArray())
+            {
+                if (pt.ValueKind == JsonValueKind.Array && pt.GetArrayLength() >= 2)
+                    pts.Add(new SkiaSharp.SKPoint((float)pt[0].GetDouble(), (float)pt[1].GetDouble()));
+            }
+        }
+        return pts;
+    }
+
+    private static List<SkiaSharp.SKPoint> ReadInkPath(JsonElement parameters)
+    {
+        var pts = new List<SkiaSharp.SKPoint>();
+        if (parameters.ValueKind != JsonValueKind.Object) return pts;
+        double x = JsonNumber(parameters, "x");
+        double y = JsonNumber(parameters, "y");
+        pts.Add(new SkiaSharp.SKPoint((float)x, (float)y));
+        if (parameters.TryGetProperty("moves", out var moves) && moves.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var mv in moves.EnumerateArray())
+            {
+                if (mv.ValueKind == JsonValueKind.Array && mv.GetArrayLength() >= 2)
+                {
+                    x += mv[0].GetDouble();
+                    y += mv[1].GetDouble();
+                    pts.Add(new SkiaSharp.SKPoint((float)x, (float)y));
+                }
+            }
+        }
+        return pts;
     }
 
     private void ApplyLive(string kind, JsonElement data)
@@ -9117,6 +9381,7 @@ public sealed class AppState : INotifyPropertyChanged
         _animationMode = _settingsManager.Get("animationMode", "auto");
         Environment.SetEnvironmentVariable("VOXCLICK_ANIMATION_MODE", _animationMode);
         _blackout = _settingsManager.GetBool("blackout", false);
+        _featureRealtimeVision = _settingsManager.GetBool("featureRealtimeVision", false);
         if (_blackout)
         {
             Environment.SetEnvironmentVariable("VOXCLICK_BLACKOUT", "1");

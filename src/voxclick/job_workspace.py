@@ -104,6 +104,7 @@ class JobWorkspace:
         self.output_dir = self.root / "output"
         self.tmp_dir = self.root / "tmp"
         self.report_path = self.root / "report.md"
+        self.memory_path = self.root / ".clicky" / "memory.md"
         self.events_path = self.root / "events.jsonl"
         self.steps_path = self.root / "steps.jsonl"
         self.work_index_path = self.jobs_dir / "WORK.md"
@@ -164,6 +165,13 @@ class JobWorkspace:
         self.root.mkdir(parents=True, exist_ok=True)
         self.output_dir.mkdir(parents=True, exist_ok=True)
         self.tmp_dir.mkdir(parents=True, exist_ok=True)
+        self.memory_path.parent.mkdir(parents=True, exist_ok=True)
+
+        if not self.memory_path.exists():
+            _atomic_write_text(
+                self.memory_path,
+                f"# Job memory\n\n- Objective: {self.objective or self.root.name}\n",
+            )
 
         if not self.report_path.exists():
             lines = [f"# {self.objective or self.root.name}", ""]
@@ -219,6 +227,17 @@ class JobWorkspace:
     def read_events(self) -> list[dict[str, Any]]:
         return _read_jsonl(self.events_path)
 
+    def append_memory(self, line: str) -> None:
+        """Append one durable note to `.clicky/memory.md` (survives compaction)."""
+        text = str(line or "").strip()
+        if not text:
+            return
+        self.memory_path.parent.mkdir(parents=True, exist_ok=True)
+        if not self.memory_path.exists():
+            _atomic_write_text(self.memory_path, "# Job memory\n")
+        with self.memory_path.open("a", encoding="utf-8") as fh:
+            fh.write(text + "\n")
+
     def read_steps(self) -> list[dict[str, Any]]:
         return _read_jsonl(self.steps_path)
 
@@ -243,9 +262,24 @@ class JobWorkspace:
         if report is not None:
             _atomic_write_text(self.report_path, str(report))
         else:
-            lines = [f"# {self.objective or self.root.name}", ""]
-            lines.append(f"- **Job ID**: `{self.job_id}`")
-            lines.append(f"- **Status**: `{self.status}`")
+            existing = ""
+            try:
+                if self.report_path.is_file():
+                    existing = self.report_path.read_text(encoding="utf-8")
+            except OSError:
+                existing = ""
+            lines: list[str] = []
+            if existing.strip():
+                # Keep the running report (every turn logged by result_protocol)
+                # and append the finalization footer instead of overwriting it.
+                lines.append(existing.rstrip())
+                lines.append("")
+                lines.append(f"## Finalized · {self.status}")
+                lines.append("")
+            else:
+                lines = [f"# {self.objective or self.root.name}", ""]
+                lines.append(f"- **Job ID**: `{self.job_id}`")
+                lines.append(f"- **Status**: `{self.status}`")
             if self.acceptance:
                 lines.append(f"- **Acceptance**: {self.acceptance}")
             if evidence:

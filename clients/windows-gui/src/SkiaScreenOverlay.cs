@@ -22,6 +22,11 @@ internal sealed class SkiaScreenOverlay : IDisposable
         Drawing,
         Target,
         Guide,
+        /// <summary>
+        /// Clearing this category clears <see cref="Drawing"/> marks too: an
+        /// erase verb is a drawing clear, not a category of visible marks.
+        /// </summary>
+        Erase,
     }
 
     public enum MarkKind
@@ -32,6 +37,10 @@ internal sealed class SkiaScreenOverlay : IDisposable
         Box,
         Arrow,
         Label,
+        Ellipse,
+        Text,
+        Card,
+        Step,
     }
 
     private sealed class OverlayMark
@@ -41,11 +50,13 @@ internal sealed class SkiaScreenOverlay : IDisposable
         public required SKColor Color { get; init; }
         public float Thickness { get; init; } = 2.5f;
         public long CreatedTimestamp { get; init; }
+        /// <summary>Optional absolute expiry (seconds on the Stopwatch clock); 0 = stays until cleared.</summary>
+        public double ExpiresAtSeconds { get; init; }
 
         // Stroke points (Pen / Marker)
         public SKPoint[]? Points { get; init; }
 
-        // Geometry (Ring / Box / Arrow / Label)
+        // Geometry (Ring / Box / Arrow / Label / Ellipse / Text / Card / Step)
         public float X { get; init; }
         public float Y { get; init; }
         public float X2 { get; init; }
@@ -54,6 +65,12 @@ internal sealed class SkiaScreenOverlay : IDisposable
         public float Height { get; init; }
         public float Radius { get; init; }
         public string? Text { get; init; }
+        /// <summary>Card body text (the card title stays in <see cref="Text"/>).</summary>
+        public string? Body { get; init; }
+        /// <summary>Optional step badge number (1-99).</summary>
+        public int Number { get; init; }
+        /// <summary>Optional drawing id: a later mark with the same id replaces this one.</summary>
+        public string? Id { get; init; }
     }
 
     /// <summary>
@@ -172,6 +189,9 @@ internal sealed class SkiaScreenOverlay : IDisposable
     private const int TimerId = 1;
     private const uint TimerIntervalMs = 16;
     private const float SpringDurationSec = 0.28f;
+    private const float RevealDurationSec = 0.45f;
+    private const float FadeOutSec = 0.5f;
+    private static readonly SpringCurve PopCurve = new(NotchSprings.Control);
     private const long StaleGraceMs = 120;
 
     private const byte AcSrcOver = 0x00;
@@ -241,12 +261,16 @@ internal sealed class SkiaScreenOverlay : IDisposable
     }
 
     public void AddPenStroke(IReadOnlyList<SKPoint> points, SKColor color, float thickness = 3f, MarkCategory category = MarkCategory.Drawing)
-        => AddStroke(MarkKind.Pen, points, color, thickness, category);
+        => AddStrokeCore(MarkKind.Pen, points, color, thickness, category, id: null, ttlMs: 0);
 
     public void AddMarkerStroke(IReadOnlyList<SKPoint> points, SKColor color, float thickness = 18f, MarkCategory category = MarkCategory.Drawing)
-        => AddStroke(MarkKind.Marker, points, color, thickness, category);
+        => AddStrokeCore(MarkKind.Marker, points, color, thickness, category, id: null, ttlMs: 0);
 
-    public void AddRing(float x, float y, float radius, SKColor color, float thickness = 2.5f, MarkCategory category = MarkCategory.Drawing)
+    /// <summary>The <c>stroke</c> verb: a pen stroke that may carry a drawing id and a TTL.</summary>
+    public void AddStroke(IReadOnlyList<SKPoint> points, SKColor color, float thickness = 3f, MarkCategory category = MarkCategory.Drawing, string? id = null, float ttlMs = 0)
+        => AddStrokeCore(MarkKind.Pen, points, color, thickness, category, id, ttlMs);
+
+    public void AddRing(float x, float y, float radius, SKColor color, float thickness = 2.5f, MarkCategory category = MarkCategory.Drawing, float ttlMs = 0)
     {
         if (radius <= 0) return;
         AddMark(new OverlayMark
@@ -259,10 +283,14 @@ internal sealed class SkiaScreenOverlay : IDisposable
             Color = color,
             Thickness = thickness,
             CreatedTimestamp = Stopwatch.GetTimestamp(),
+            ExpiresAtSeconds = ExpiryFor(ttlMs),
         });
     }
 
-    public void AddBox(float x, float y, float width, float height, SKColor color, string? label = null, float thickness = 2f, MarkCategory category = MarkCategory.Target)
+    private static double ExpiryFor(float ttlMs)
+        => ttlMs <= 0 ? 0.0 : Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency + ttlMs / 1000.0;
+
+    public void AddBox(float x, float y, float width, float height, SKColor color, string? label = null, float thickness = 2f, MarkCategory category = MarkCategory.Target, float ttlMs = 0, string? id = null)
     {
         if (width <= 0 || height <= 0) return;
         AddMark(new OverlayMark
@@ -276,7 +304,9 @@ internal sealed class SkiaScreenOverlay : IDisposable
             Color = color,
             Text = label,
             Thickness = thickness,
+            Id = id,
             CreatedTimestamp = Stopwatch.GetTimestamp(),
+            ExpiresAtSeconds = ExpiryFor(ttlMs),
         });
     }
 
@@ -296,7 +326,7 @@ internal sealed class SkiaScreenOverlay : IDisposable
         });
     }
 
-    public void AddLabel(float x, float y, string text, SKColor color, MarkCategory category = MarkCategory.Target)
+    public void AddLabel(float x, float y, string text, SKColor color, MarkCategory category = MarkCategory.Target, float ttlMs = 0)
     {
         if (string.IsNullOrWhiteSpace(text)) return;
         AddMark(new OverlayMark
@@ -308,6 +338,85 @@ internal sealed class SkiaScreenOverlay : IDisposable
             Text = text,
             Color = color,
             CreatedTimestamp = Stopwatch.GetTimestamp(),
+            ExpiresAtSeconds = ExpiryFor(ttlMs),
+        });
+    }
+
+    public void AddEllipse(float x, float y, float width, float height, SKColor color, string? label = null, float thickness = 2.5f, MarkCategory category = MarkCategory.Drawing, float ttlMs = 0, string? id = null)
+    {
+        if (width <= 0 || height <= 0) return;
+        AddMark(new OverlayMark
+        {
+            Category = category,
+            Kind = MarkKind.Ellipse,
+            X = x,
+            Y = y,
+            Width = width,
+            Height = height,
+            Color = color,
+            Text = label,
+            Thickness = thickness,
+            Id = id,
+            CreatedTimestamp = Stopwatch.GetTimestamp(),
+            ExpiresAtSeconds = ExpiryFor(ttlMs),
+        });
+    }
+
+    public void AddText(float x, float y, string text, SKColor color, MarkCategory category = MarkCategory.Drawing, float ttlMs = 0, string? id = null)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return;
+        AddMark(new OverlayMark
+        {
+            Category = category,
+            Kind = MarkKind.Text,
+            X = x,
+            Y = y,
+            Text = text,
+            Color = color,
+            Id = id,
+            CreatedTimestamp = Stopwatch.GetTimestamp(),
+            ExpiresAtSeconds = ExpiryFor(ttlMs),
+        });
+    }
+
+    /// <summary>
+    /// Adds a glass card. A non-positive width or height lets the card size
+    /// itself to its title and body.
+    /// </summary>
+    public void AddCard(float x, float y, float width, float height, string text, SKColor color, string? title = null, MarkCategory category = MarkCategory.Drawing, float ttlMs = 0, string? id = null)
+    {
+        if (string.IsNullOrWhiteSpace(text) && string.IsNullOrWhiteSpace(title)) return;
+        AddMark(new OverlayMark
+        {
+            Category = category,
+            Kind = MarkKind.Card,
+            X = x,
+            Y = y,
+            Width = width,
+            Height = height,
+            Color = color,
+            Text = title,
+            Body = text,
+            Id = id,
+            CreatedTimestamp = Stopwatch.GetTimestamp(),
+            ExpiresAtSeconds = ExpiryFor(ttlMs),
+        });
+    }
+
+    public void AddStep(int number, float x, float y, string? label, SKColor color, MarkCategory category = MarkCategory.Drawing, float ttlMs = 0, string? id = null)
+    {
+        AddMark(new OverlayMark
+        {
+            Category = category,
+            Kind = MarkKind.Step,
+            Number = Math.Clamp(number, 1, 99),
+            X = x,
+            Y = y,
+            Text = label,
+            Color = color,
+            Id = id,
+            CreatedTimestamp = Stopwatch.GetTimestamp(),
+            ExpiresAtSeconds = ExpiryFor(ttlMs),
         });
     }
 
@@ -315,9 +424,60 @@ internal sealed class SkiaScreenOverlay : IDisposable
     {
         lock (_lock)
         {
-            _marks.RemoveAll(m => m.Category == category);
+            if (category == MarkCategory.Erase)
+            {
+                _marks.RemoveAll(m => m.Category is MarkCategory.Drawing or MarkCategory.Erase);
+            }
+            else
+            {
+                _marks.RemoveAll(m => m.Category == category);
+            }
         }
         RequestRender();
+    }
+
+    /// <summary>
+    /// Removes marks whose bounds intersect the rectangle (the <c>erase X Y W H</c>
+    /// verb). Returns how many marks were removed.
+    /// </summary>
+    public int EraseRect(float x, float y, float width, float height, MarkCategory? category = null)
+    {
+        if (width <= 0 || height <= 0) return 0;
+        int removed;
+        lock (_lock)
+        {
+            removed = _marks.RemoveAll(m =>
+                (category == null || m.Category == category.Value) &&
+                BoundsIntersect(m, x, y, width, height));
+        }
+        if (removed > 0) RequestRender();
+        return removed;
+    }
+
+    /// <summary>Removes the mark that carries <paramref name="id"/> (the <c>erase @id</c> verb).</summary>
+    public int EraseId(string? id, MarkCategory? category = null)
+    {
+        if (string.IsNullOrWhiteSpace(id)) return 0;
+        int removed;
+        lock (_lock)
+        {
+            removed = _marks.RemoveAll(m =>
+                (category == null || m.Category == category.Value) &&
+                string.Equals(m.Id, id, StringComparison.OrdinalIgnoreCase));
+        }
+        if (removed > 0) RequestRender();
+        return removed;
+    }
+
+    public int MarkCount
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _marks.Count;
+            }
+        }
     }
 
     public void ClearAll()
@@ -348,7 +508,7 @@ internal sealed class SkiaScreenOverlay : IDisposable
         }
     }
 
-    private void AddStroke(MarkKind kind, IReadOnlyList<SKPoint> points, SKColor color, float thickness, MarkCategory category)
+    private void AddStrokeCore(MarkKind kind, IReadOnlyList<SKPoint> points, SKColor color, float thickness, MarkCategory category, string? id, float ttlMs)
     {
         if (points == null || points.Count == 0) return;
         var copy = new SKPoint[points.Count];
@@ -364,7 +524,9 @@ internal sealed class SkiaScreenOverlay : IDisposable
             Points = copy,
             Color = color,
             Thickness = thickness,
+            Id = id,
             CreatedTimestamp = Stopwatch.GetTimestamp(),
+            ExpiresAtSeconds = ExpiryFor(ttlMs),
         });
     }
 
@@ -374,6 +536,17 @@ internal sealed class SkiaScreenOverlay : IDisposable
 
         lock (_lock)
         {
+            // A drawing with an id replaces the earlier one of the same id.
+            if (!string.IsNullOrEmpty(mark.Id))
+            {
+                for (int i = _marks.Count - 1; i >= 0; i--)
+                {
+                    if (string.Equals(_marks[i].Id, mark.Id, StringComparison.OrdinalIgnoreCase))
+                    {
+                        _marks.RemoveAt(i);
+                    }
+                }
+            }
             _marks.Add(mark);
             _lastMarkTickMs = Environment.TickCount64;
         }
@@ -528,17 +701,23 @@ internal sealed class SkiaScreenOverlay : IDisposable
     {
         if (_skSurface == null || _hwnd == IntPtr.Zero) return false;
 
+        long now = Stopwatch.GetTimestamp();
+        double freq = Stopwatch.Frequency;
+        double nowSeconds = now / freq;
+
         List<OverlayMark> snapshot;
         lock (_lock)
         {
+            if (_marks.Exists(m => m.ExpiresAtSeconds > 0 && nowSeconds >= m.ExpiresAtSeconds))
+            {
+                _marks.RemoveAll(m => m.ExpiresAtSeconds > 0 && nowSeconds >= m.ExpiresAtSeconds);
+            }
             snapshot = new List<OverlayMark>(_marks);
         }
 
         var canvas = _skSurface.Canvas;
         canvas.Clear(SKColors.Transparent);
 
-        long now = Stopwatch.GetTimestamp();
-        double freq = Stopwatch.Frequency;
         bool anyAnimating = false;
 
         canvas.Save();
@@ -547,21 +726,34 @@ internal sealed class SkiaScreenOverlay : IDisposable
         foreach (var mark in snapshot)
         {
             float elapsed = (float)((now - mark.CreatedTimestamp) / freq);
-            if (elapsed < SpringDurationSec)
+            bool isStroke = mark.Kind == MarkKind.Pen || mark.Kind == MarkKind.Marker;
+            float reveal = isStroke ? StrokeReveal(elapsed) : 1f;
+            if (elapsed < (isStroke ? RevealDurationSec : SpringDurationSec))
             {
                 anyAnimating = true;
             }
 
+            float fade = 1f;
+            if (mark.ExpiresAtSeconds > 0)
+            {
+                var remaining = mark.ExpiresAtSeconds - nowSeconds;
+                if (remaining < FadeOutSec)
+                {
+                    fade = (float)Math.Clamp(remaining / FadeOutSec, 0.0, 1.0);
+                    anyAnimating = true;
+                }
+            }
+
             float spring = ComputeSpringPopIn(elapsed, SpringDurationSec);
-            float alpha = Math.Clamp(elapsed / 0.10f, 0f, 1f);
+            float alpha = Math.Clamp(elapsed / 0.10f, 0f, 1f) * fade;
 
             switch (mark.Kind)
             {
                 case MarkKind.Pen:
-                    DrawStrokeMark(canvas, mark, spring, alpha, isMarker: false);
+                    DrawStrokeMark(canvas, mark, spring, alpha, isMarker: false, reveal);
                     break;
                 case MarkKind.Marker:
-                    DrawStrokeMark(canvas, mark, spring, alpha, isMarker: true);
+                    DrawStrokeMark(canvas, mark, spring, alpha, isMarker: true, reveal);
                     break;
                 case MarkKind.Ring:
                     DrawRingMark(canvas, mark, spring, alpha);
@@ -574,6 +766,18 @@ internal sealed class SkiaScreenOverlay : IDisposable
                     break;
                 case MarkKind.Label:
                     DrawLabelMark(canvas, mark, spring, alpha);
+                    break;
+                case MarkKind.Ellipse:
+                    DrawEllipseMark(canvas, mark, spring, alpha);
+                    break;
+                case MarkKind.Text:
+                    DrawTextMark(canvas, mark, spring, alpha);
+                    break;
+                case MarkKind.Card:
+                    DrawCardMark(canvas, mark, spring, alpha);
+                    break;
+                case MarkKind.Step:
+                    DrawStepMark(canvas, mark, spring, alpha);
                     break;
             }
         }
@@ -611,8 +815,38 @@ internal sealed class SkiaScreenOverlay : IDisposable
     {
         if (elapsedSec <= 0f) return 0f;
         if (elapsedSec >= durationSec) return 1f;
-        float t = elapsedSec / durationSec;
-        return 1f - MathF.Exp(-7.5f * t) * MathF.Cos(11.5f * t);
+        var settle = PopCurve.Spring.SettleTime;
+        return (float)PopCurve.Evaluate(elapsedSec / durationSec * settle);
+    }
+
+    /// <summary>Ease-out reveal progress for a pen stroke written over time.</summary>
+    internal static float StrokeReveal(float elapsedSec)
+    {
+        if (elapsedSec <= 0f) return 0f;
+        if (elapsedSec >= RevealDurationSec) return 1f;
+        var t = elapsedSec / RevealDurationSec;
+        var inv = 1f - t;
+        return 1f - inv * inv * inv;
+    }
+
+    private static SKPath BuildPartialPath(SKPath path, float reveal)
+    {
+        var partial = new SKPath();
+        try
+        {
+            using var measure = new SKPathMeasure(path, false);
+            var length = measure.Length;
+            if (length > 0)
+            {
+                measure.GetSegment(0f, length * Math.Clamp(reveal, 0f, 1f), partial, true);
+            }
+        }
+        catch
+        {
+            partial.Dispose();
+            return new SKPath(path);
+        }
+        return partial;
     }
 
     private static SKColor ScaleAlpha(SKColor c, float factor)
@@ -621,12 +855,14 @@ internal sealed class SkiaScreenOverlay : IDisposable
         return new SKColor(c.Red, c.Green, c.Blue, a);
     }
 
-    private static void DrawStrokeMark(SKCanvas canvas, OverlayMark mark, float spring, float alpha, bool isMarker)
+    private static void DrawStrokeMark(SKCanvas canvas, OverlayMark mark, float spring, float alpha, bool isMarker, float reveal = 1f)
     {
         var pts = mark.Points;
         if (pts == null || pts.Length == 0) return;
 
-        using var path = BuildCatmullRomPath(pts);
+        using var fullPath = BuildCatmullRomPath(pts);
+        using var partialPath = reveal < 0.999f ? BuildPartialPath(fullPath, reveal) : null;
+        var path = partialPath ?? fullPath;
 
         // Compute centroid for subtle spring pop-in scale
         float minX = pts[0].X, maxX = pts[0].X;
@@ -870,6 +1106,345 @@ internal sealed class SkiaScreenOverlay : IDisposable
             Color = ScaleAlpha(mark.Color, alpha),
         };
         canvas.DrawPath(headPath, headFill);
+    }
+
+    private static void DrawEllipseMark(SKCanvas canvas, OverlayMark mark, float spring, float alpha)
+    {
+        float cx = mark.X + mark.Width * 0.5f;
+        float cy = mark.Y + mark.Height * 0.5f;
+
+        canvas.Save();
+        canvas.Translate(cx, cy);
+        canvas.Scale(spring, spring);
+        canvas.Translate(-cx, -cy);
+
+        var rect = new SKRect(mark.X, mark.Y, mark.X + mark.Width, mark.Y + mark.Height);
+
+        using var fill = new SKPaint
+        {
+            IsAntialias = true,
+            Style = SKPaintStyle.Fill,
+            Color = ScaleAlpha(mark.Color, alpha * 0.10f),
+        };
+        canvas.DrawOval(rect, fill);
+
+        using var outerHalo = new SKPaint
+        {
+            IsAntialias = true,
+            Style = SKPaintStyle.Stroke,
+            StrokeWidth = mark.Thickness + 3f,
+            Color = new SKColor(0, 0, 0, (byte)(80 * alpha)),
+        };
+        canvas.DrawOval(rect, outerHalo);
+
+        using var border = new SKPaint
+        {
+            IsAntialias = true,
+            Style = SKPaintStyle.Stroke,
+            StrokeWidth = mark.Thickness,
+            Color = ScaleAlpha(mark.Color, alpha),
+        };
+        canvas.DrawOval(rect, border);
+
+        if (!string.IsNullOrWhiteSpace(mark.Text))
+        {
+            float labelY = mark.Y >= 34f ? mark.Y - 30f : mark.Y + mark.Height + 8f;
+            DrawPillBadge(canvas, mark.X, labelY, mark.Text!, mark.Color, alpha);
+        }
+
+        canvas.Restore();
+    }
+
+    private static void DrawTextMark(SKCanvas canvas, OverlayMark mark, float spring, float alpha)
+    {
+        if (string.IsNullOrWhiteSpace(mark.Text)) return;
+
+        canvas.Save();
+        canvas.Translate(mark.X, mark.Y);
+        canvas.Scale(spring, spring);
+        canvas.Translate(-mark.X, -mark.Y);
+
+        DrawHaloText(canvas, mark.X, mark.Y, mark.Text!, mark.Color, alpha, 18f);
+        canvas.Restore();
+    }
+
+    /// <summary>Plain text with a dark halo so it stays readable over any screen.</summary>
+    private static void DrawHaloText(SKCanvas canvas, float x, float y, string text, SKColor color, float alpha, float size)
+    {
+        using var font = new SKFont(LabelTypeface, size);
+        var metrics = font.Metrics;
+        float baseline = y - metrics.Ascent;
+
+        using var halo = new SKPaint
+        {
+            IsAntialias = true,
+            Color = new SKColor(0, 0, 0, (byte)(190 * alpha)),
+        };
+        const float offset = 1.5f;
+        canvas.DrawText(text, x - offset, baseline, SKTextAlign.Left, font, halo);
+        canvas.DrawText(text, x + offset, baseline, SKTextAlign.Left, font, halo);
+        canvas.DrawText(text, x, baseline - offset, SKTextAlign.Left, font, halo);
+        canvas.DrawText(text, x, baseline + offset, SKTextAlign.Left, font, halo);
+
+        using var ink = new SKPaint
+        {
+            IsAntialias = true,
+            Color = ScaleAlpha(color, alpha),
+        };
+        canvas.DrawText(text, x, baseline, SKTextAlign.Left, font, ink);
+    }
+
+    private static void DrawCardMark(SKCanvas canvas, OverlayMark mark, float spring, float alpha)
+    {
+        var title = mark.Text;
+        var body = mark.Body;
+        if (string.IsNullOrWhiteSpace(title) && string.IsNullOrWhiteSpace(body)) return;
+
+        const float pad = 14f;
+        const float maxWrapWidth = 320f;
+        const float radius = 12f;
+
+        using var titleFont = new SKFont(LabelTypeface, 15f);
+        using var bodyFont = new SKFont(LabelTypeface, 13f);
+
+        float wrapWidth = mark.Width > 0 ? MathF.Max(80f, mark.Width - pad * 2f) : maxWrapWidth;
+        var titleLines = string.IsNullOrWhiteSpace(title)
+            ? new List<string>()
+            : WrapLines(titleFont, title!.Trim(), wrapWidth);
+        var bodyLines = string.IsNullOrWhiteSpace(body)
+            ? new List<string>()
+            : WrapLines(bodyFont, body!.Trim(), wrapWidth);
+
+        float titleLineH = MathF.Ceiling(titleFont.Metrics.Descent - titleFont.Metrics.Ascent + 4f);
+        float bodyLineH = MathF.Ceiling(bodyFont.Metrics.Descent - bodyFont.Metrics.Ascent + 3f);
+
+        float textWidth = 0f;
+        foreach (var line in titleLines)
+        {
+            textWidth = MathF.Max(textWidth, titleFont.MeasureText(line));
+        }
+        foreach (var line in bodyLines)
+        {
+            textWidth = MathF.Max(textWidth, bodyFont.MeasureText(line));
+        }
+
+        float w = mark.Width > 0 ? mark.Width : MathF.Max(150f, textWidth + pad * 2f);
+        float contentH = titleLines.Count * titleLineH +
+                         (titleLines.Count > 0 && bodyLines.Count > 0 ? 6f : 0f) +
+                         bodyLines.Count * bodyLineH;
+        float h = mark.Height > 0 ? mark.Height : MathF.Max(52f, contentH + pad * 2f);
+
+        float cx = mark.X + w * 0.5f;
+        float cy = mark.Y + h * 0.5f;
+
+        canvas.Save();
+        canvas.Translate(cx, cy);
+        canvas.Scale(spring, spring);
+        canvas.Translate(-cx, -cy);
+        canvas.ClipRect(new SKRect(mark.X - 2f, mark.Y - 2f, mark.X + w + 2f, mark.Y + h + 2f));
+
+        var rect = new SKRect(mark.X, mark.Y, mark.X + w, mark.Y + h);
+        var rr = new SKRoundRect(rect, radius, radius);
+
+        using var glass = new SKPaint
+        {
+            IsAntialias = true,
+            Style = SKPaintStyle.Fill,
+            Color = new SKColor(18, 18, 22, (byte)(226 * alpha)),
+        };
+        canvas.DrawRoundRect(rr, glass);
+
+        using var shadow = new SKPaint
+        {
+            IsAntialias = true,
+            Style = SKPaintStyle.Stroke,
+            StrokeWidth = 4f,
+            Color = new SKColor(0, 0, 0, (byte)(70 * alpha)),
+        };
+        canvas.DrawRoundRect(rr, shadow);
+
+        using var border = new SKPaint
+        {
+            IsAntialias = true,
+            Style = SKPaintStyle.Stroke,
+            StrokeWidth = 1.25f,
+            Color = ScaleAlpha(mark.Color, alpha * 0.9f),
+        };
+        canvas.DrawRoundRect(rr, border);
+
+        float textX = mark.X + pad;
+        float textY = mark.Y + pad;
+
+        using var titlePaint = new SKPaint
+        {
+            IsAntialias = true,
+            Color = ScaleAlpha(mark.Color, alpha),
+        };
+        using var bodyPaint = new SKPaint
+        {
+            IsAntialias = true,
+            Color = new SKColor(232, 232, 238, (byte)(255 * alpha)),
+        };
+
+        foreach (var line in titleLines)
+        {
+            canvas.DrawText(line, textX, textY - titleFont.Metrics.Ascent, SKTextAlign.Left, titleFont, titlePaint);
+            textY += titleLineH;
+        }
+        if (titleLines.Count > 0 && bodyLines.Count > 0)
+        {
+            textY += 6f;
+        }
+        foreach (var line in bodyLines)
+        {
+            canvas.DrawText(line, textX, textY - bodyFont.Metrics.Ascent, SKTextAlign.Left, bodyFont, bodyPaint);
+            textY += bodyLineH;
+        }
+
+        canvas.Restore();
+    }
+
+    /// <summary>Greedy word wrap that keeps explicit newlines and blank lines.</summary>
+    private static List<string> WrapLines(SKFont font, string text, float maxWidth)
+    {
+        var lines = new List<string>();
+        if (maxWidth <= 0) maxWidth = 320f;
+
+        foreach (var raw in text.Replace("\r\n", "\n").Split('\n'))
+        {
+            if (raw.Trim().Length == 0)
+            {
+                lines.Add(string.Empty);
+                continue;
+            }
+
+            string current = string.Empty;
+            foreach (var word in raw.Split(' '))
+            {
+                if (word.Length == 0) continue;
+                string candidate = current.Length == 0 ? word : current + " " + word;
+                if (current.Length == 0 || font.MeasureText(candidate) <= maxWidth)
+                {
+                    current = candidate;
+                }
+                else
+                {
+                    lines.Add(current);
+                    current = word;
+                }
+            }
+            lines.Add(current);
+        }
+
+        return lines;
+    }
+
+    private static void DrawStepMark(SKCanvas canvas, OverlayMark mark, float spring, float alpha)
+    {
+        float scale = MathF.Max(0.05f, spring);
+        float r = 14f * scale;
+        float cx = mark.X;
+        float cy = mark.Y;
+
+        using var halo = new SKPaint
+        {
+            IsAntialias = true,
+            Style = SKPaintStyle.Fill,
+            Color = new SKColor(0, 0, 0, (byte)(110 * alpha)),
+        };
+        canvas.DrawCircle(cx, cy + 1.5f, r + 2.5f, halo);
+
+        using var badge = new SKPaint
+        {
+            IsAntialias = true,
+            Style = SKPaintStyle.Fill,
+            Color = ScaleAlpha(mark.Color, alpha),
+        };
+        canvas.DrawCircle(cx, cy, r, badge);
+
+        using var ring = new SKPaint
+        {
+            IsAntialias = true,
+            Style = SKPaintStyle.Stroke,
+            StrokeWidth = 2f,
+            Color = new SKColor(12, 12, 16, (byte)(210 * alpha)),
+        };
+        canvas.DrawCircle(cx, cy, r, ring);
+
+        var label = Math.Clamp(mark.Number, 1, 99).ToString();
+        using var font = new SKFont(LabelTypeface, 14f * scale);
+        var metrics = font.Metrics;
+        float textW = font.MeasureText(label);
+        float baseline = cy - (metrics.Ascent + metrics.Descent) * 0.5f;
+        using var ink = new SKPaint
+        {
+            IsAntialias = true,
+            Color = new SKColor(12, 12, 16, (byte)(255 * alpha)),
+        };
+        canvas.DrawText(label, cx - textW * 0.5f, baseline, SKTextAlign.Left, font, ink);
+
+        if (!string.IsNullOrWhiteSpace(mark.Text))
+        {
+            DrawPillBadge(canvas, cx + 14f + 8f, cy - 12f, mark.Text!, mark.Color, alpha);
+        }
+    }
+
+    private static SKRect BoundsOf(OverlayMark mark)
+    {
+        switch (mark.Kind)
+        {
+            case MarkKind.Pen:
+            case MarkKind.Marker:
+            {
+                var pts = mark.Points;
+                if (pts == null || pts.Length == 0) return SKRect.Empty;
+                float minX = pts[0].X, maxX = pts[0].X;
+                float minY = pts[0].Y, maxY = pts[0].Y;
+                for (int i = 1; i < pts.Length; i++)
+                {
+                    if (pts[i].X < minX) minX = pts[i].X;
+                    if (pts[i].X > maxX) maxX = pts[i].X;
+                    if (pts[i].Y < minY) minY = pts[i].Y;
+                    if (pts[i].Y > maxY) maxY = pts[i].Y;
+                }
+                float pad = MathF.Max(2f, mark.Thickness);
+                return new SKRect(minX - pad, minY - pad, maxX + pad, maxY + pad);
+            }
+            case MarkKind.Ring:
+            {
+                float r = MathF.Max(1f, mark.Radius) + MathF.Max(0f, mark.Thickness);
+                return new SKRect(mark.X - r, mark.Y - r, mark.X + r, mark.Y + r);
+            }
+            case MarkKind.Arrow:
+                return new SKRect(
+                    MathF.Min(mark.X, mark.X2),
+                    MathF.Min(mark.Y, mark.Y2),
+                    MathF.Max(mark.X, mark.X2),
+                    MathF.Max(mark.Y, mark.Y2));
+            case MarkKind.Box:
+            case MarkKind.Ellipse:
+            case MarkKind.Card:
+                return new SKRect(
+                    mark.X,
+                    mark.Y,
+                    mark.X + MathF.Max(mark.Width, 1f),
+                    mark.Y + MathF.Max(mark.Height, 1f));
+            case MarkKind.Step:
+                return new SKRect(mark.X - 16f, mark.Y - 16f, mark.X + 16f, mark.Y + 16f);
+            default:
+                return new SKRect(mark.X, mark.Y, mark.X + 160f, mark.Y + 28f);
+        }
+    }
+
+    private static bool BoundsIntersect(OverlayMark mark, float x, float y, float width, float height)
+    {
+        if (width <= 0 || height <= 0) return false;
+        var bounds = BoundsOf(mark);
+        if (bounds.Width <= 0f && bounds.Height <= 0f) return false;
+        return bounds.Left <= x + width &&
+               bounds.Right >= x &&
+               bounds.Top <= y + height &&
+               bounds.Bottom >= y;
     }
 
     private static void DrawLabelMark(SKCanvas canvas, OverlayMark mark, float spring, float alpha)

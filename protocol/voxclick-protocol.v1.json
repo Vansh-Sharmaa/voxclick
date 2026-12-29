@@ -171,7 +171,8 @@
             "ax.query",
             "readahead.primed",
             "explain3d.open",
-            "explain3d.beat"
+            "explain3d.beat",
+            "result.card"
           ]
         },
         "id": {
@@ -774,7 +775,7 @@
           "then": {
             "properties": {
               "data": {
-                "$ref": "#/$defs/Empty"
+                "$ref": "#/$defs/ReadaheadPrime"
               }
             }
           }
@@ -877,6 +878,23 @@
             },
             "$ref": "#/$defs/BrainEnvelope"
           }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "result.card"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/ResultCard"
+              }
+            },
+            "$ref": "#/$defs/BrainEnvelope"
+          }
         }
       ]
     },
@@ -893,8 +911,7 @@
     "Empty": {
       "x-events": [
         "input.audio.end",
-        "live.stop",
-        "readahead.prime"
+        "live.stop"
       ],
       "x-direction": "client-to-brain",
       "type": "object",
@@ -3104,6 +3121,32 @@
         }
       ]
     },
+    "ReadaheadPrime": {
+      "x-direction": "client-to-brain",
+      "x-events": [
+        "readahead.prime"
+      ],
+      "description": "Prefix-locked model priming while the user is still speaking: optional canonical screen JPEG and hypothesized intent hint so the prime shares the real turn's cached prompt prefix.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "frame": {
+          "type": "string",
+          "maxLength": 3000000
+        },
+        "hint": {
+          "type": "string",
+          "maxLength": 200
+        }
+      },
+      "examples": [
+        {},
+        {
+          "frame": "/9j/4AAQSkZJRg==",
+          "hint": "open notepad"
+        }
+      ]
+    },
     "WebcamFrame": {
       "x-direction": "client-to-brain",
       "x-events": [
@@ -3326,6 +3369,110 @@
           "say": "A motor starts with two magnets facing each other.",
           "title": "Electric motor",
           "speed": 1.0
+        }
+      ]
+    },
+    "ResultCard": {
+      "x-direction": "brain-to-client",
+      "x-events": [
+        "result.card"
+      ],
+      "description": "Structured result card parsed from the agent's <ANSWER>/<ARTIFACTS>/<NEXT_ACTIONS>/<LEARNED>/<WAIT_FOR> blocks.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "outcome"
+      ],
+      "properties": {
+        "title": {
+          "type": "string"
+        },
+        "outcome": {
+          "type": "string"
+        },
+        "numbers": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "list": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "done": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "draft": {
+          "type": "object"
+        },
+        "ask": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "note": {
+          "type": "string"
+        },
+        "next": {
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "quiet": {
+          "type": "boolean"
+        },
+        "artifacts": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "next_actions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "wait_for": {
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "waiting": {
+          "type": "boolean"
+        },
+        "report": {
+          "type": "string"
+        }
+      },
+      "examples": [
+        {
+          "title": "SpaceX competitors",
+          "outcome": "The Falcon 9 is the cheapest per kg to LEO.",
+          "numbers": [
+            {
+              "value": "$2,700",
+              "label": "per kg"
+            }
+          ],
+          "list": [
+            {
+              "text": "Falcon 9",
+              "detail": "$2,700/kg"
+            }
+          ],
+          "next_actions": [
+            "Compare Starship pricing"
+          ]
         }
       ]
     }

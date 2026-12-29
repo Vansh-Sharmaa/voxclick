@@ -133,6 +133,23 @@ public class SpeedHelpersTests
         summary.Should().Contain("total");
     }
 
+    [Fact]
+    public void LatencyTrace_Accumulates_Cost_Metrics_Without_Affecting_Stages()
+    {
+        var trace = LatencyTrace.Begin("test-metrics");
+        trace.Mark("capture");
+        LatencyTrace.AddCurrentMetric("capture_ms", 12.4);
+        LatencyTrace.AddCurrentMetric("capture_ms", 7.6);
+        LatencyTrace.AddCurrentMetric("upload_bytes", 1024);
+        trace.Stages.Count.Should().Be(1);
+        trace.Metric("capture_ms").Should().BeApproximately(20.0, 0.01);
+        trace.Metric("upload_bytes").Should().Be(1024);
+        trace.Metric("missing").Should().Be(0);
+        var metrics = trace.MetricsSummary();
+        metrics.Should().Contain("capture_ms=20.0");
+        metrics.Should().Contain("upload_bytes=1024");
+    }
+
     [Theory]
     [InlineData("gemini-3.1-flash-lite", "gemini-3.1-flash-lite")]
     [InlineData("gemini-2.5-flash-lite", "gemini-2.5-flash-lite")]

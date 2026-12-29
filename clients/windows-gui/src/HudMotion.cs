@@ -62,16 +62,46 @@ public static class HudMotion
         return 1.0 + c3 * inv * inv * inv + c1 * inv * inv;
     }
 
-    /// <summary>Silky Dynamic Island critically-damped curve for butter-smooth notch morphing.</summary>
-    public static double EaseOutNotch(double t)
+    /// <summary>Spring used when the notch opens.</summary>
+    public static readonly SwiftSpring NotchOpenSpring = NotchSprings.Open;
+
+    /// <summary>Spring used when the notch closes.</summary>
+    public static readonly SwiftSpring NotchCloseSpring = NotchSprings.Close;
+
+    /// <summary>Spring used for the status pill entering and resizing.</summary>
+    public static readonly SwiftSpring PillSpring = NotchSprings.Content;
+
+    /// <summary>
+    /// Normalised spring response for a caller that already has a 0..1
+    /// timeline: evaluates the spring across its settle time. Underdamped
+    /// springs briefly overshoot 1, so callers that need a hard bound use
+    /// <see cref="Clamp01"/>.
+    /// </summary>
+    public static double SpringProgress(double t, SwiftSpring spring)
     {
         t = Clamp01(t);
         if (t <= 0.0) return 0.0;
         if (t >= 1.0) return 1.0;
-        // Smooth quintic ease-out (zero jitter, buttery deceleration).
-        var inv = 1.0 - t;
-        return 1.0 - inv * inv * inv * inv * inv;
+        var curve = new SpringCurve(spring);
+        return curve.Evaluate(t * Math.Max(0.05, spring.SettleTime));
     }
+
+    /// <summary>
+    /// Spring response for a millisecond timeline. This is the frame-driven
+    /// counterpart of <see cref="SpringProgress"/>; the motion is identical at
+    /// any frame rate because the spring is evaluated, not stepped.
+    /// </summary>
+    public static double SpringProgress(long elapsedMs, int durationMs, SwiftSpring spring)
+    {
+        return SpringProgress(Progress(elapsedMs, durationMs), spring);
+    }
+
+    /// <summary>
+    /// Dynamic-Island style notch curve. Backed by a real damped spring
+    /// (<see cref="NotchSprings.Open"/>) so the motion has physical momentum
+    /// and soft overshoot instead of a fixed quintic ease.
+    /// </summary>
+    public static double EaseOutNotch(double t) => SpringProgress(t, NotchOpenSpring);
 
     public static double Lerp(double from, double to, double t) => from + (to - from) * Clamp01(t);
 

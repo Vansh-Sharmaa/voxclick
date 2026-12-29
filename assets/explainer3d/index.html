@@ -1,0 +1,399 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>VoxClick — 3D Explainer Stage</title>
+<style>
+  :root {
+    --bg: #0a0a0b;
+    --panel: #141416;
+    --hair: #2a2a2e;
+    --ink: #ededed;
+    --muted: #707076;
+    --accent: #fd4157;
+    --blue: #3882f6;
+    --font: "Cascadia Mono", "Segoe UI", Consolas, monospace;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; background: var(--bg); color: var(--ink); font-family: var(--font); overflow: hidden; }
+  #stage { position: fixed; inset: 0; width: 100%; height: 100%; display: block; cursor: grab; }
+  #stage:active { cursor: grabbing; }
+  .bar {
+    position: fixed; left: 0; right: 0; height: 52px; display: flex; align-items: center;
+    gap: 14px; padding: 0 22px; background: rgba(10,10,11,.86);
+    border-bottom: 1px solid var(--hair); z-index: 3; font-size: 11px;
+    letter-spacing: .14em; text-transform: uppercase;
+  }
+  .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
+  .bar .brand { color: var(--ink); font-weight: 700; }
+  .bar .sep { color: var(--hair); }
+  .bar .model { color: var(--blue); }
+  .bar .hint { margin-left: auto; color: var(--muted); letter-spacing: .08em; }
+  #sidebar {
+    position: fixed; left: 18px; top: 72px; width: 204px; z-index: 3;
+    background: rgba(20,20,22,.92); border: 1px solid var(--hair); border-radius: 12px;
+    padding: 12px; max-height: calc(100vh - 180px); overflow: auto;
+  }
+  .side-label { color: var(--muted); font-size: 10px; letter-spacing: .16em; margin: 4px 6px 10px; }
+  .chip {
+    display: block; width: 100%; text-align: left; cursor: pointer;
+    padding: 9px 10px; margin-bottom: 4px; border: 1px solid transparent;
+    border-radius: 8px; background: transparent; color: var(--muted);
+    font-family: var(--font); font-size: 12px; letter-spacing: .02em;
+  }
+  .chip:hover { color: var(--ink); background: #1b1b1e; }
+  .chip.active { color: var(--ink); background: #1f1f24; border-color: var(--hair); }
+  .chip .idx { color: var(--accent); margin-right: 8px; font-size: 10px; }
+  #bottom {
+    position: fixed; left: 18px; right: 18px; bottom: 18px; z-index: 3;
+    background: rgba(20,20,22,.94); border: 1px solid var(--hair); border-radius: 12px;
+    padding: 14px 18px; display: flex; align-items: center; gap: 16px;
+  }
+  #caption { flex: 1; min-width: 0; }
+  #title { font-size: 14px; font-weight: 700; letter-spacing: .02em; margin-bottom: 4px; }
+  #note { font-size: 12px; color: var(--muted); line-height: 1.5; }
+  .controls { display: flex; gap: 8px; align-items: center; }
+  button.ctrl {
+    cursor: pointer; border: 1px solid var(--hair); border-radius: 8px;
+    background: #1b1b1e; color: var(--ink); padding: 9px 12px;
+    font-family: var(--font); font-size: 11px; letter-spacing: .08em; text-transform: uppercase;
+  }
+  button.ctrl:hover { border-color: var(--blue); }
+  button.ctrl.on { border-color: var(--accent); color: var(--accent); }
+  #status { color: var(--muted); font-size: 10px; letter-spacing: .1em; }
+</style>
+</head>
+<body data-stage-ready="0">
+<canvas id="stage"></canvas>
+<div class="bar">
+  <span class="dot"></span>
+  <span class="brand">VOXCLICK</span>
+  <span class="sep">/</span>
+  <span>3D EXPLAINER STAGE</span>
+  <span class="sep">/</span>
+  <span class="model" id="barModel">CUBE</span>
+  <span class="hint">DRAG TO ORBIT · SCROLL TO ZOOM</span>
+</div>
+<div id="sidebar">
+  <div class="side-label">STARTER MODELS · CC0 PROCEDURAL</div>
+  <div id="chips"></div>
+</div>
+<div id="bottom">
+  <div id="caption">
+    <div id="title">Rotating cube</div>
+    <div id="note">Six square faces, twelve edges, eight vertices — the simplest solid for explaining 3D coordinates, rotation and normals.</div>
+  </div>
+  <div class="controls">
+    <button class="ctrl on" id="btnPlay">Pause</button>
+    <button class="ctrl" id="btnWire">Wireframe</button>
+    <button class="ctrl" id="btnReset">Reset</button>
+  </div>
+  <span id="status">READY</span>
+</div>
+<script>
+(() => {
+  "use strict";
+  const MODELS = [
+    { id:"cube",   name:"Cube",       title:"Rotating cube",       note:"Six square faces, twelve edges, eight vertices — the simplest solid for explaining 3D coordinates, rotation and normals." },
+    { id:"sphere", name:"Sphere",     title:"Latitude / longitude sphere", note:"A surface of constant radius. Meridians and parallels show how longitude and latitude map a 2D grid onto a curved 3D body." },
+    { id:"torus",  name:"Torus",      title:"Torus (donut)",       note:"A circle swept around an axis. Two radii define it: the distance to the tube centre and the tube radius itself." },
+    { id:"pyramid",name:"Pyramid",    title:"Square pyramid",      note:"Four triangular faces meet at an apex above a square base — a classic solid for explaining slope, volume and perspective." },
+    { id:"helix",  name:"DNA helix",  title:"DNA double helix",    note:"Two sugar-phosphate strands wind around a shared axis, joined by base-pair rungs. One full turn spans about ten base pairs." },
+    { id:"orrery", name:"Orrery",     title:"Solar system orrery", note:"Planets orbit a central star at different radii and speeds: inner orbits are shorter and faster, outer orbits slower and wider." },
+    { id:"globe",  name:"Globe",      title:"Tilted Earth globe",  note:"Earth rotates around an axis tilted about 23.4 degrees. That tilt, not distance from the Sun, drives the seasons." },
+    { id:"gears",  name:"Gears",      title:"Interlocking gears",  note:"Meshed gears reverse direction at each contact. Tooth count sets the gear ratio: fewer teeth on the driver means more turns on the driven gear." },
+    { id:"wave",   name:"Wave field", title:"3D wave surface",     note:"A height field z = sin(x)·cos(y) shows how two perpendicular waves combine into interference peaks and troughs." },
+    { id:"chart",  name:"3D bars",    title:"3D bar chart",        note:"Three axes: category, series and value. Perspective helps compare two dimensions at once, though a flat chart is easier to read precisely." }
+  ];
+  const byId = Object.fromEntries(MODELS.map(m => [m.id, m]));
+  const params = new URLSearchParams(location.search);
+  let current = byId[params.get("model")] ? params.get("model") : "cube";
+  let titleOverride = params.get("title") || "";
+  let noteOverride = params.get("note") || "";
+
+  const canvas = document.getElementById("stage");
+  const ctx = canvas.getContext("2d");
+  const statusEl = document.getElementById("status");
+  const chipsEl = document.getElementById("chips");
+  const barModel = document.getElementById("barModel");
+  const titleEl = document.getElementById("title");
+  const noteEl = document.getElementById("note");
+  const btnPlay = document.getElementById("btnPlay");
+  const btnWire = document.getElementById("btnWire");
+  const btnReset = document.getElementById("btnReset");
+
+  let playing = true, wire = false, angleX = -0.38, angleY = 0.5, zoom = 1.0;
+  let drag = false, lastX = 0, lastY = 0, t = 0, faceCount = 0;
+
+  function renderChips() {
+    chipsEl.innerHTML = "";
+    MODELS.forEach((m, i) => {
+      const b = document.createElement("button");
+      b.className = "chip" + (m.id === current ? " active" : "");
+      b.innerHTML = `<span class="idx">${String(i + 1).padStart(2,"0")}</span>${m.name}`;
+      b.onclick = () => show(m.id);
+      chipsEl.appendChild(b);
+    });
+  }
+
+  function show(id, title, note) {
+    if (!byId[id]) id = "cube";
+    current = id;
+    titleOverride = title || "";
+    noteOverride = note || "";
+    const m = byId[id];
+    barModel.textContent = m.name.toUpperCase();
+    titleEl.textContent = titleOverride || m.title;
+    noteEl.textContent = noteOverride || m.note;
+    renderChips();
+    statusEl.textContent = "MODEL " + id.toUpperCase();
+  }
+
+  // ---- vector helpers -------------------------------------------------
+  const sub = (a,b) => [a[0]-b[0], a[1]-b[1], a[2]-b[2]];
+  const cross = (a,b) => [a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]];
+  const dot = (a,b) => a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
+  const norm = a => { const l = Math.hypot(...a) || 1; return [a[0]/l,a[1]/l,a[2]/l]; };
+  const rotY = (p,a) => [p[0]*Math.cos(a)+p[2]*Math.sin(a), p[1], -p[0]*Math.sin(a)+p[2]*Math.cos(a)];
+  const rotX = (p,a) => [p[0], p[1]*Math.cos(a)-p[2]*Math.sin(a), p[1]*Math.sin(a)+p[2]*Math.cos(a)];
+  const rotZ = (p,a) => [p[0]*Math.cos(a)-p[1]*Math.sin(a), p[0]*Math.sin(a)+p[1]*Math.cos(a), p[2]];
+
+  function pushQuad(faces, a,b,c,d, color) { faces.push({ pts:[a,b,c,d], color }); }
+  function pushMesh(faces, grid, closedU, closedV, palette) {
+    const U = grid.length, V = grid[0].length;
+    for (let i=0;i<U-(closedU?0:1);i++) {
+      const i2 = (i+1)%U;
+      for (let j=0;j<V-(closedV?0:1);j++) {
+        const j2 = (j+1)%V;
+        const c = palette[(i+j) % palette.length];
+        pushQuad(faces, grid[i][j], grid[i2][j], grid[i2][j2], grid[i][j2], c);
+      }
+    }
+  }
+
+  function build(id, t) {
+    const faces = [], edges = [], dots = [];
+    if (id === "cube") {
+      const v = [[-1,-1,-1],[1,-1,-1],[1,1,-1],[-1,1,-1],[-1,-1,1],[1,-1,1],[1,1,1],[-1,1,1]];
+      const q = [[0,3,2,1],[4,5,6,7],[0,1,5,4],[2,3,7,6],[0,4,7,3],[1,2,6,5]];
+      const cols = ["#3882f6","#2563eb","#fd4157","#3b82f6","#60a5fa","#1d4ed8"];
+      q.forEach((f,i) => pushQuad(faces, v[f[0]],v[f[1]],v[f[2]],v[f[3]], cols[i]));
+    } else if (id === "sphere" || id === "globe") {
+      const U = 20, V = 12, R = 1.45, tilt = id === "globe" ? 0.41 : 0;
+      const grid = [];
+      for (let i=0;i<U;i++) {
+        const u = i/U*Math.PI*2, row = [];
+        for (let j=0;j<=V;j++) {
+          const v = j/V*Math.PI;
+          let p = [R*Math.sin(v)*Math.cos(u), R*Math.cos(v), R*Math.sin(v)*Math.sin(u)];
+          p = rotZ(p, tilt);
+          row.push(p);
+        }
+        grid.push(row);
+      }
+      const pal = id === "globe"
+        ? ["#3882f6","#3882f6","#1d4ed8","#1e40af","#2dd4bf","#3882f6","#fd4157","#3882f6"]
+        : ["#3b82f6","#2563eb","#60a5fa","#1d4ed8"];
+      pushMesh(faces, grid, true, false, pal);
+      // ice caps + polar axis
+      if (id === "globe") {
+        edges.push([rotZ([0,-1.9,0],tilt), rotZ([0,1.9,0],tilt)]);
+        dots.push({p:rotZ([0,1.9,0],tilt), r:5, c:"#fd4157"});
+      }
+    } else if (id === "torus") {
+      const U = 24, V = 12, R = 1.15, r = 0.44, grid = [];
+      for (let i=0;i<U;i++) {
+        const u = i/U*Math.PI*2, row = [];
+        for (let j=0;j<V;j++) {
+          const v = j/V*Math.PI*2;
+          row.push([(R+r*Math.cos(v))*Math.cos(u), r*Math.sin(v), (R+r*Math.cos(v))*Math.sin(u)]);
+        }
+        grid.push(row);
+      }
+      pushMesh(faces, grid, true, true, ["#fd4157","#e11d48","#3882f6","#2563eb"]);
+    } else if (id === "pyramid") {
+      const b = [[-1.15,-0.7,-1.15],[1.15,-0.7,-1.15],[1.15,-0.7,1.15],[-1.15,-0.7,1.15]];
+      const apex = [0,1.35,0];
+      const cols = ["#3882f6","#2563eb","#fd4157","#1d4ed8"];
+      for (let i=0;i<4;i++) faces.push({pts:[b[i],b[(i+1)%4],apex], color:cols[i]});
+      faces.push({pts:[b[0],b[3],b[2],b[1]], color:"#3b82f6"});
+      edges.push([apex,[0,-0.7,0]]);
+    } else if (id === "helix") {
+      const N = 22, H = 3.2, R = 0.75, a = [], b = [];
+      for (let i=0;i<N;i++) {
+        const u = i/(N-1)*Math.PI*4 + t*0.7;
+        const y = -H/2 + i/(N-1)*H;
+        a.push([R*Math.cos(u), y, R*Math.sin(u)]);
+        b.push([R*Math.cos(u+Math.PI), y, R*Math.sin(u+Math.PI)]);
+        if (i%2===0) edges.push([a[i], b[i]]);
+      }
+      for (let i=0;i<N-1;i++) {
+        edges.push([a[i], a[i+1]], [b[i], b[i+1]]);
+        dots.push({p:a[i], r:4, c:"#3882f6"}, {p:b[i], r:4, c:"#fd4157"});
+      }
+    } else if (id === "orrery") {
+      dots.push({p:[0,0,0], r:22, c:"#fd4157"});
+      const planets = [[0.75,1.1,5,"#60a5fa"],[1.15,0.72,4,"#3882f6"],[1.58,0.48,5,"#2dd4bf"],[2.05,0.3,4,"#a78bfa"]];
+      planets.forEach(([r,s,rad,c], k) => {
+        const ang = t*s + k*1.7;
+        const p = [r*Math.cos(ang), 0, r*Math.sin(ang)];
+        dots.push({p, r:rad, c});
+        const ring = [];
+        for (let i=0;i<40;i++) { const q=i/40*Math.PI*2; ring.push([r*Math.cos(q),0,r*Math.sin(q)]); }
+        for (let i=0;i<40;i++) edges.push([ring[i], ring[(i+1)%40]]);
+      });
+    } else if (id === "gears") {
+      function gear(cx, cy, teeth, R, c, spin) {
+        const pts = [];
+        for (let i=0;i<teeth*2;i++) {
+          const ang = i/(teeth*2)*Math.PI*2 + spin;
+          const rad = i%2 ? R*0.84 : R;
+          pts.push([cx+rad*Math.cos(ang), cy+rad*Math.sin(ang), 0]);
+        }
+        for (let i=0;i<pts.length;i++) faces.push({pts:[ [cx,cy,0], pts[i], pts[(i+1)%pts.length] ], color:c});
+        const hub = [];
+        for (let i=0;i<18;i++) { const q=i/18*Math.PI*2; hub.push([cx+R*0.28*Math.cos(q), cy+R*0.28*Math.sin(q), 0]); }
+        for (let i=0;i<18;i++) edges.push([hub[i], hub[(i+1)%18]]);
+      }
+      gear(-0.95, 0, 12, 1.0, "#3882f6", t*0.65);
+      gear( 0.85, 0, 9,  0.78, "#fd4157", -t*0.65*12/9 + Math.PI/9);
+    } else if (id === "wave") {
+      const N = 18, S = 2.4, grid = [];
+      for (let i=0;i<=N;i++) {
+        const x = -S + 2*S*i/N, row = [];
+        for (let j=0;j<=N;j++) {
+          const z = -S + 2*S*j/N;
+          const y = 0.65*Math.sin(x*1.7 + t*1.1)*Math.cos(z*1.7 - t*0.7);
+          row.push([x,y,z]);
+        }
+        grid.push(row);
+      }
+      pushMesh(faces, grid, false, false, ["#3882f6","#2563eb","#60a5fa","#1e40af"]);
+    } else if (id === "chart") {
+      const vals = [1.2, 1.9, 0.8, 1.55, 2.1, 1.05];
+      vals.forEach((h, i) => {
+        const col = i%2 ? "#fd4157" : "#3882f6";
+        const x = -1.65 + (i%3)*1.15, z = -0.62 + Math.floor(i/3)*1.24;
+        const w = 0.38;
+        const b = [[x-w,0,z-w],[x+w,0,z-w],[x+w,0,z+w],[x-w,0,z+w]];
+        const u = b.map(p => [p[0],h,p[2]]);
+        pushQuad(faces,u[0],u[1],u[2],u[3],col);
+        pushQuad(faces,b[0],u[0],u[3],b[3],col);
+        pushQuad(faces,b[1],u[1],u[2],b[2],col);
+        pushQuad(faces,b[3],u[3],u[2],b[2],col);
+      });
+    }
+    return { faces, edges, dots };
+  }
+
+  function project(p, W, H, scale) {
+    let q = rotY(rotX(p, angleX), angleY);
+    const dist = 5.4;
+    const z = q[2] + dist;
+    const k = (Math.min(W - 240, H - 150) * 0.92 * zoom * scale) / Math.max(1.1, z);
+    return [W/2 + q[0]*k, H/2 - 14 + q[1]*k, z];
+  }
+
+  function shade(hex, f) {
+    const n = parseInt(hex.slice(1), 16);
+    const r = Math.min(255, Math.round(((n>>16)&255)*f));
+    const g = Math.min(255, Math.round(((n>>8)&255)*f));
+    const b = Math.min(255, Math.round((n&255)*f));
+    return `rgb(${r},${g},${b})`;
+  }
+
+  function draw() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const W = window.innerWidth, H = window.innerHeight;
+    if (canvas.width !== Math.round(W*dpr) || canvas.height !== Math.round(H*dpr)) {
+      canvas.width = Math.round(W*dpr); canvas.height = Math.round(H*dpr);
+    }
+    ctx.setTransform(dpr,0,0,dpr,0,0);
+    ctx.fillStyle = "#0a0a0b";
+    ctx.fillRect(0,0,W,H);
+
+    // Flat matte stage: no gradients or glow, matching the VoxClick terminal HUD.
+    ctx.strokeStyle = "#18181c"; ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(240, H - 96); ctx.lineTo(W - 24, H - 96);
+    ctx.stroke();
+
+    const model = build(current, t);
+    const light = norm([0.45, 0.72, 0.85]);
+    const items = [];
+    for (const f of model.faces) {
+      const pts = f.pts.map(p => project(p, W, H, 1));
+      const a = sub(pts[1], pts[0]), b = sub(pts[2], pts[0]);
+      const n = norm(cross(a,b));
+      const lum = 0.38 + 0.62*Math.abs(dot(n, light));
+      items.push({ kind: 0, pts, z: pts.reduce((s,p)=>s+p[2],0)/pts.length, color: wire ? "transparent" : shade(f.color, lum), stroke: wire ? f.color : "#0f0f12" });
+    }
+    items.sort((a,b) => b.z - a.z);
+    for (const it of items) {
+      ctx.beginPath();
+      it.pts.forEach((p,i) => i ? ctx.lineTo(p[0],p[1]) : ctx.moveTo(p[0],p[1]));
+      ctx.closePath();
+      if (it.kind === 0 && !wire) { ctx.fillStyle = it.color; ctx.fill(); }
+      ctx.strokeStyle = it.stroke; ctx.lineWidth = wire ? 1.25 : 0.7; ctx.stroke();
+    }
+    // edges and dots for vector models (helix, orrery, gears)
+    ctx.strokeStyle = "#ededed"; ctx.lineWidth = 1.6;
+    for (const [p,q] of model.edges) {
+      const a = project(p,W,H,1), b = project(q,W,H,1);
+      ctx.beginPath(); ctx.moveTo(a[0],a[1]); ctx.lineTo(b[0],b[1]); ctx.stroke();
+    }
+    for (const d of model.dots) {
+      const p = project(d.p,W,H,1);
+      ctx.fillStyle = d.c;
+      ctx.beginPath(); ctx.arc(p[0],p[1], d.r * Math.min(1.6, 5.4/p[2]), 0, Math.PI*2); ctx.fill();
+    }
+    faceCount = model.faces.length + model.edges.length;
+    statusEl.textContent = `${current.toUpperCase()} · ${faceCount} FACES`;
+    document.body.dataset.stageReady = "1";
+    document.body.dataset.faceCount = String(faceCount);
+  }
+
+  function loop() {
+    if (playing) t += 0.016;
+    draw();
+    requestAnimationFrame(loop);
+  }
+
+  canvas.addEventListener("pointerdown", e => { drag = true; lastX = e.clientX; lastY = e.clientY; canvas.setPointerCapture(e.pointerId); });
+  canvas.addEventListener("pointerup", () => { drag = false; });
+  canvas.addEventListener("pointermove", e => {
+    if (!drag) return;
+    angleY += (e.clientX - lastX) * 0.008;
+    angleX += (e.clientY - lastY) * 0.008;
+    angleX = Math.max(-1.4, Math.min(1.4, angleX));
+    lastX = e.clientX; lastY = e.clientY;
+  });
+  canvas.addEventListener("wheel", e => {
+    e.preventDefault();
+    zoom = Math.max(0.5, Math.min(2.2, zoom * (e.deltaY < 0 ? 1.08 : 0.92)));
+  }, { passive:false });
+  btnPlay.onclick = () => { playing = !playing; btnPlay.textContent = playing ? "Pause" : "Play"; btnPlay.classList.toggle("on", playing); };
+  btnWire.onclick = () => { wire = !wire; btnWire.classList.toggle("on", wire); };
+  btnReset.onclick = () => { angleX = -0.38; angleY = 0.5; zoom = 1.0; };
+  window.addEventListener("keydown", e => {
+    const idx = MODELS.findIndex(m => m.id === current);
+    if (e.key >= "1" && e.key <= String(MODELS.length)) show(MODELS[Number(e.key)-1].id);
+    else if (e.key.toLowerCase() === "w") btnWire.click();
+    else if (e.key === " ") { e.preventDefault(); btnPlay.click(); }
+    else if (e.key === "r") btnReset.click();
+    else if (e.key === "ArrowRight") show(MODELS[(idx+1)%MODELS.length].id);
+    else if (e.key === "ArrowLeft") show(MODELS[(idx-1+MODELS.length)%MODELS.length].id);
+  });
+
+  window.voxclick3d = {
+    list: () => MODELS.map(m => m.id),
+    show: (id, title, note) => show(id, title, note),
+    status: () => ({ model: current, title: titleOverride || byId[current].title, faces: faceCount, ready: document.body.dataset.stageReady === "1" })
+  };
+  show(current, titleOverride, noteOverride);
+  loop();
+})();
+</script>
+</body>
+</html>

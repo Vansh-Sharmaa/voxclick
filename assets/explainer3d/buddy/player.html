@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>VoxClick — Buddy 3D Stage</title>
+<link rel="stylesheet" href="stage.css">
+<style>
+  #hud-bar {
+    position: fixed; left: 18px; right: 18px; bottom: 18px; z-index: 20;
+    background: rgba(14, 14, 18, 0.92); border: 1px solid rgba(255,255,255,0.14);
+    border-radius: 12px; padding: 12px 16px; display: flex; align-items: center; gap: 14px;
+    color: #ededed; font-family: "Segoe UI", system-ui, sans-serif;
+  }
+  #hud-cap { flex: 1; min-width: 0; }
+  #hud-beat { font-size: 10px; letter-spacing: .14em; color: #fd4157; text-transform: uppercase; margin-bottom: 4px; font-weight: 700; }
+  #hud-say { font-size: 14px; line-height: 1.45; color: #f4f4f5; }
+  .hud-btns { display: flex; gap: 6px; flex-wrap: wrap; }
+  .hud-btn {
+    cursor: pointer; border: 1px solid rgba(255,255,255,0.18); border-radius: 8px;
+    background: #1c1c22; color: #ededed; padding: 7px 11px; font-size: 11px; font-weight: 600;
+  }
+  .hud-btn:hover { border-color: #3882f6; color: #fff; }
+</style>
+</head>
+<body>
+<div id="stage"></div>
+<div id="labels"></div>
+<div id="credit"></div>
+<div id="hud-bar">
+  <div id="hud-cap">
+    <div id="hud-beat">BUDDY 3D STAGE</div>
+    <div id="hud-say">Loading 3D stage… Drag to orbit · Scroll to zoom · Click any part</div>
+  </div>
+  <div class="hud-btns">
+    <button class="hud-btn" id="bOpen" title="Cutaway inside">Cutaway</button>
+    <button class="hud-btn" id="bGlass" title="X-ray glass">Glass</button>
+    <button class="hud-btn" id="bApart" title="Explode parts">Apart</button>
+    <button class="hud-btn" id="bTogether" title="Put together">Together</button>
+    <button class="hud-btn" id="bDark" title="Toggle dark/light">Theme</button>
+  </div>
+</div>
+<script type="module" src="stage.js"></script>
+<script type="module" src="player.js"></script>
+</body>
+</html>

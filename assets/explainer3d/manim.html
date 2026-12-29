@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>VoxClick — Manim Animation</title>
+<style>
+  :root {
+    --bg:#0a0a0b; --panel:#141416; --hair:#2a2a2e; --ink:#ededed;
+    --muted:#7b7b82; --accent:#fd4157; --blue:#3882f6; --green:#4ade80;
+    --font:"Cascadia Mono","Segoe UI",Consolas,monospace;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{height:100%;background:var(--bg);color:var(--ink);font-family:var(--font);overflow:hidden;display:flex;flex-direction:column}
+  .bar{height:50px;display:flex;align-items:center;gap:12px;padding:0 20px;background:rgba(10,10,11,.94);
+    border-bottom:1px solid var(--hair);font-size:11px;letter-spacing:.14em;text-transform:uppercase;flex-shrink:0}
+  .dot{width:6px;height:6px;border-radius:50%;background:var(--blue)}
+  .brand{font-weight:700}.sep{color:var(--hair)}.title{color:var(--blue);max-width:45%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .status{margin-left:auto;color:var(--muted);font-size:10px}
+  .status.live{color:var(--green)}
+  .stage{flex:1;display:flex;align-items:center;justify-content:center;padding:24px;min-height:0}
+  video{max-width:100%;max-height:100%;border-radius:12px;border:1px solid var(--hair);background:#000;display:none}
+  .loading{text-align:center;max-width:460px;line-height:1.6;color:var(--muted);font-size:13px}
+  .loading strong{color:var(--ink);display:block;margin-bottom:6px;font-size:15px}
+  #bottom{margin:0 18px 18px;background:rgba(20,20,22,.94);border:1px solid var(--hair);border-radius:12px;
+    padding:14px 18px;display:flex;align-items:center;gap:16px;flex-shrink:0}
+  #caption{flex:1;min-width:0}
+  #label{font-size:10px;letter-spacing:.16em;color:var(--accent);text-transform:uppercase;margin-bottom:4px}
+  #say{font-size:14px;line-height:1.5;color:var(--ink)}
+  button.ctrl{cursor:pointer;border:1px solid var(--hair);border-radius:8px;background:#1b1b1e;
+    color:var(--ink);padding:8px 10px;font-family:var(--font);font-size:10px;letter-spacing:.08em;text-transform:uppercase}
+  button.ctrl:hover{border-color:var(--blue)}
+</style>
+</head>
+<body>
+<div class="bar">
+  <span class="dot"></span><span class="brand">VOXCLICK</span><span class="sep">/</span>
+  <span>MANIM ANIMATION</span><span class="sep">/</span><span class="title" id="title">Loading…</span>
+  <span class="status" id="status">RENDERING</span>
+</div>
+<div class="stage">
+  <div class="loading" id="loading">
+    <strong>Rendering Manim Video…</strong>
+    This may take a little time (~15–60 seconds) while Manim compiles the animation.
+  </div>
+  <video id="vid" controls autoplay playsinline></video>
+</div>
+<div id="bottom">
+  <div id="caption">
+    <div id="label">MANIM VIDEO</div>
+    <div id="say">Generating scene and rendering frames…</div>
+  </div>
+  <button class="ctrl" id="bFallback">Fast Stage</button>
+</div>
+<script>
+(() => {
+  "use strict";
+  const qs = new URLSearchParams(location.search);
+  const TOKEN = qs.get('token') || '';
+  const fallbackUrl = '/lesson.html?token=' + encodeURIComponent(TOKEN);
+  const titleEl = document.getElementById('title');
+  const statusEl = document.getElementById('status');
+  const sayEl = document.getElementById('say');
+  const loadingEl = document.getElementById('loading');
+  const vid = document.getElementById('vid');
+
+  document.getElementById('bFallback').onclick = () => location.replace(fallbackUrl);
+
+  let videoLoaded = false;
+  async function poll() {
+    try {
+      const resp = await fetch('/api/state?token=' + encodeURIComponent(TOKEN), { cache: 'no-store' });
+      if (!resp.ok) return;
+      const st = await resp.json();
+      if (st.title) titleEl.textContent = st.title;
+      if (st.manim_say) sayEl.textContent = st.manim_say;
+      if (st.manim_status === 'fallback') {
+        location.replace(fallbackUrl);
+        return;
+      }
+      if (st.manim_ready && !videoLoaded) {
+        videoLoaded = true;
+        loadingEl.style.display = 'none';
+        vid.style.display = 'block';
+        vid.src = '/api/manim_video?token=' + encodeURIComponent(TOKEN) + '&r=' + st.revision;
+        statusEl.textContent = 'READY';
+        statusEl.className = 'status live';
+      }
+    } catch (_) {}
+  }
+  poll();
+  setInterval(poll, 800);
+})();
+</script>
+</body>
+</html>

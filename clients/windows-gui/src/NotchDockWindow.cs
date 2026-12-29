@@ -620,7 +620,7 @@ public sealed class NotchDockWindow : Window
         {
             if (!_closed && _appState != null)
             {
-                (Application.Current as App)?.GetOrCreateWindow("commandBox", () => new CommandBoxWindow(_appState));
+                _appState.OpenWorkspace();
             }
         }), LaunchAreaSnip);
 

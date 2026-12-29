@@ -498,7 +498,7 @@ class WireSink(Executor):
             # The brain refuses these first; this holds even if a caller skips it.
             return ExecResult(cmd, error="guide_mode: Guide never acts")
         if cmd.verb == "say":
-            await s.emit("say", text=cmd.args["text"])
+            await s.emit_say_with_result(cmd.args["text"])
         if cmd.verb in ("answer", "el_answer"):
             # The answer card is drawn by the GUI's overlay. The line itself is
             # still acknowledged by the client as a no-op, so the brain gets a

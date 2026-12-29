@@ -477,6 +477,9 @@ class Brain:
         # None = no tables here, coordinates only.
         self.elements = elements
         self.table = None  # the table shown to the model this turn
+        # Last exact planner system prompt, reused by readAhead priming so the
+        # primed request shares the provider's cached prefix with the real turn.
+        self.last_system_prompt: str = ""
         # Where the pointer and keyboard focus will be once the lines assessed
         # so far have run (safety gate targets, `_plan`), and where the
         # held mouse button went down.
@@ -1753,6 +1756,7 @@ class Brain:
             reminders=self.cfg.schedules is not None,
             lite_mode=self.cfg.lite_mode,
         )
+        self.last_system_prompt = prompt
         messages = [Message("system", prompt), Message("user", context)]
         self.print(
             f"turn {turn}: frame #{frame.seq} age {1000 * (request_t - obs_t):.0f} ms, "

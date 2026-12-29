@@ -391,6 +391,13 @@ pub struct DrawEvent {
     pub by: Option<DrawBy>,
 }
 
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ReadaheadPrime {
+    pub frame: Option<String>,
+    pub hint: Option<String>,
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct WebcamFrame {
@@ -436,7 +443,7 @@ pub enum ClientEvent {
     AnswerInsert(AnswerInsert),
     DrawEvent(DrawEvent),
     ApprovalSet(ApprovalSet),
-    ReadaheadPrime,
+    ReadaheadPrime(ReadaheadPrime),
     WebcamFrame(WebcamFrame),
     Explain3DShow(Explain3DShow),
     Explain3DControl(Explain3DControl),
@@ -480,7 +487,7 @@ impl ClientEvent {
             ev::ANSWER_INSERT => ClientEvent::AnswerInsert(d(kind, data)?),
             ev::DRAW_EVENT => ClientEvent::DrawEvent(d(kind, data)?),
             ev::APPROVAL_SET => ClientEvent::ApprovalSet(d(kind, data)?),
-            ev::READAHEAD_PRIME => d::<Empty>(kind, data).map(|_| ClientEvent::ReadaheadPrime)?,
+            ev::READAHEAD_PRIME => ClientEvent::ReadaheadPrime(d(kind, data)?),
             ev::WEBCAM_FRAME => ClientEvent::WebcamFrame(d(kind, data)?),
             ev::EXPLAIN3D_SHOW => ClientEvent::Explain3DShow(d(kind, data)?),
             ev::EXPLAIN3D_CONTROL => ClientEvent::Explain3DControl(d(kind, data)?),
@@ -513,7 +520,7 @@ impl ClientEvent {
             ClientEvent::AnswerInsert(_) => ev::ANSWER_INSERT,
             ClientEvent::DrawEvent(_) => ev::DRAW_EVENT,
             ClientEvent::ApprovalSet(_) => ev::APPROVAL_SET,
-            ClientEvent::ReadaheadPrime => ev::READAHEAD_PRIME,
+            ClientEvent::ReadaheadPrime(_) => ev::READAHEAD_PRIME,
             ClientEvent::WebcamFrame(_) => ev::WEBCAM_FRAME,
             ClientEvent::Explain3DShow(_) => ev::EXPLAIN3D_SHOW,
             ClientEvent::Explain3DControl(_) => ev::EXPLAIN3D_CONTROL,

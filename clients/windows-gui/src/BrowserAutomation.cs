@@ -354,13 +354,18 @@ public sealed class BrowserAutomation : IDisposable
     public const int DomOperationTimeoutMs = 2400;
     public const int DomConnectTimeoutMs = 6500;
 
+    public const string BridgeUrlEnvVar = "VOXCLICK_BROWSER_BRIDGE_URL";
+    public const string BridgeTokenEnvVar = "VOXCLICK_BROWSER_BRIDGE_TOKEN";
+
     private readonly IBrowserBackend _backend;
+    private readonly BrowserBridgeClient? _bridge;
     private readonly int _operationTimeoutMs;
     private readonly bool _enabled;
 
     public BrowserAutomation(IBrowserBackend? backend = null, int operationTimeoutMs = DefaultOperationTimeoutMs, bool? enabled = null)
     {
-        _backend = backend ?? new CdpBrowserBackend();
+        _bridge = backend is null ? TryCreateBridgeClient() : null;
+        _backend = backend ?? CreateDefaultBackend(_bridge);
         _operationTimeoutMs = Math.Clamp(operationTimeoutMs, 100, 15000);
         _enabled = enabled ?? SpeedFlags.FromEnvironment().BrowserAutomation;
     }
@@ -369,6 +374,73 @@ public sealed class BrowserAutomation : IDisposable
 
     public bool IsEnabled => _enabled;
     public bool IsConnected => _backend.IsConnected;
+
+    /// <summary>True when the Chrome extension bridge can be used as a CDP fallback.</summary>
+    public bool HasBridgeFallback => _bridge != null;
+
+    private static BrowserBridgeClient? TryCreateBridgeClient()
+    {
+        try
+        {
+            var baseUrl = Environment.GetEnvironmentVariable(BridgeUrlEnvVar);
+            var token = Environment.GetEnvironmentVariable(BridgeTokenEnvVar);
+            return new BrowserBridgeClient(baseUrl, token);
+        }
+        catch (Exception ex)
+        {
+            try { StartupLog.Note("browser", "bridge client unavailable: " + ex.GetType().Name); } catch { }
+            return null;
+        }
+    }
+
+    private static IBrowserBackend CreateDefaultBackend(BrowserBridgeClient? bridge)
+    {
+        var cdp = new CdpBrowserBackend();
+        if (bridge is null) return cdp;
+        return new FallbackBrowserBackend(cdp, new BrowserBridgeBackend(bridge));
+    }
+
+    /// <summary>
+    /// Chrome extension bridge status check (the fallback path when CDP remote
+    /// debugging is not available).
+    /// </summary>
+    public Task<BrowserResult> BridgeStatusAsync(CancellationToken token = default) =>
+        RunBridgeAsync((client, ct) => client.GetStatusAsync(ct), token, "bridgeStatus");
+
+    /// <summary>Lists the tabs the Chrome extension bridge can drive.</summary>
+    public Task<BrowserResult> BridgeListTabsAsync(CancellationToken token = default) =>
+        RunBridgeAsync((client, ct) => client.ListTabsAsync(ct), token, "bridgeTabs");
+
+    /// <summary>Reads the current page text through the Chrome extension bridge.</summary>
+    public Task<BrowserResult> BridgeReadPageAsync(int? tabId = null, int? maxLength = null, CancellationToken token = default) =>
+        RunBridgeAsync((client, ct) => client.ReadPageAsync(tabId, maxLength, ct), token, "bridgeReadPage");
+
+    /// <summary>Clicks a CSS selector through the Chrome extension bridge.</summary>
+    public Task<BrowserResult> BridgeClickSelectorAsync(string? selector, int? tabId = null, CancellationToken token = default) =>
+        RunBridgeAsync((client, ct) => client.ClickSelectorAsync(selector ?? string.Empty, tabId, ct), token, "bridgeClick");
+
+    /// <summary>Types into a CSS selector through the Chrome extension bridge.</summary>
+    public Task<BrowserResult> BridgeTypeSelectorAsync(string? selector, string? text, bool clear = true, bool submit = false, int? tabId = null, CancellationToken token = default) =>
+        RunBridgeAsync((client, ct) => client.TypeSelectorAsync(selector ?? string.Empty, text ?? string.Empty, clear, submit, tabId, ct), token, "bridgeType");
+
+    /// <summary>Scrolls the page through the Chrome extension bridge.</summary>
+    public Task<BrowserResult> BridgeScrollAsync(string? direction = "down", int amount = 500, string? selector = null, int? tabId = null, CancellationToken token = default) =>
+        RunBridgeAsync((client, ct) => client.ScrollAsync(direction ?? "down", amount, selector, tabId, ct), token, "bridgeScroll");
+
+    private async Task<BrowserResult> RunBridgeAsync(
+        Func<BrowserBridgeClient, CancellationToken, Task<BrowserBridgeResponse>> call,
+        CancellationToken token,
+        string name)
+    {
+        if (!_enabled) return BrowserResult.Fail("browser automation disabled", BrowserFailureKind.Disabled);
+        var client = _bridge;
+        if (client is null) return BrowserResult.Fail("browser bridge unavailable", BrowserFailureKind.Unavailable);
+        return await RunAsync(async ct =>
+        {
+            var reply = await call(client, ct).ConfigureAwait(false);
+            return BrowserBridgeBackend.ToResult(reply, name);
+        }, token, name, Math.Max(_operationTimeoutMs, DomOperationTimeoutMs)).ConfigureAwait(false);
+    }
 
     public async Task<bool> WarmAsync(CancellationToken token = default)
     {
@@ -541,6 +613,363 @@ public sealed class BrowserAutomation : IDisposable
     public void Dispose()
     {
         try { _backend.DisposeAsync().AsTask().Wait(250); } catch { }
+        // The bridge client is owned by the fallback backend when one was built;
+        // disposing it twice is harmless.
+        try { _bridge?.Dispose(); } catch { }
+    }
+}
+
+/// <summary>
+/// Browser backend backed by the VoxClick Chrome Native Messaging bridge.
+/// Used when Chrome's CDP remote debugging endpoint is unavailable. It
+/// covers the bridge verbs: status, list_tabs, read_page, click_selector,
+/// type_selector and scroll.
+/// </summary>
+public sealed class BrowserBridgeBackend : IBrowserBackend
+{
+    private readonly BrowserBridgeClient _client;
+    private volatile bool _connected;
+    private volatile bool _disposed;
+
+    public BrowserBridgeBackend(BrowserBridgeClient client)
+    {
+        _client = client ?? throw new ArgumentNullException(nameof(client));
+    }
+
+    public bool IsConnected => !_disposed && _connected;
+
+    public async Task<bool> ConnectAsync(CancellationToken token)
+    {
+        if (_disposed) return false;
+        try
+        {
+            var reply = await _client.GetStatusAsync(token).ConfigureAwait(false);
+            _connected = reply.Ok;
+            return _connected;
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch
+        {
+            _connected = false;
+            return false;
+        }
+    }
+
+    public Task<bool> ConnectForDomAsync(CancellationToken token) => ConnectAsync(token);
+
+    public Task<BrowserResult> NavigateAsync(string url, CancellationToken token) =>
+        Task.FromResult(BrowserResult.Fail("browser bridge does not support navigation", BrowserFailureKind.Unavailable));
+
+    public async Task<BrowserResult> ClickAsync(string target, CancellationToken token)
+    {
+        if (string.IsNullOrWhiteSpace(target))
+            return BrowserResult.Fail("selector required", BrowserFailureKind.Failed);
+        try
+        {
+            var reply = await _client.ClickSelectorAsync(target.Trim(), tabId: null, token).ConfigureAwait(false);
+            return Record(reply, "clicked");
+        }
+        catch (ArgumentException ex)
+        {
+            return BrowserResult.Fail(ex.Message, BrowserFailureKind.Failed);
+        }
+    }
+
+    public async Task<BrowserResult> TypeAsync(string text, CancellationToken token)
+    {
+        if (string.IsNullOrEmpty(text)) return BrowserResult.Ok("typed");
+        try
+        {
+            // The bridge types into a selector; ":focus" targets whatever the
+            // caller just clicked/focused without needing a selector here.
+            var reply = await _client.TypeSelectorAsync(":focus", text, clear: false, submit: false, tabId: null, token)
+                .ConfigureAwait(false);
+            return Record(reply, "typed");
+        }
+        catch (ArgumentException ex)
+        {
+            return BrowserResult.Fail(ex.Message, BrowserFailureKind.Failed);
+        }
+    }
+
+    public Task<BrowserResult> PressAsync(string key, CancellationToken token) =>
+        Task.FromResult(BrowserResult.Fail("browser bridge does not support key presses", BrowserFailureKind.Unavailable));
+
+    public async Task<BrowserResult> ReadPageAsync(CancellationToken token)
+    {
+        var reply = await _client.ReadPageAsync(tabId: null, maxLength: null, token).ConfigureAwait(false);
+        return Record(reply, "readPage");
+    }
+
+    public Task<BrowserResult> ScreenshotAsync(CancellationToken token) =>
+        Task.FromResult(BrowserResult.Fail("browser bridge does not support screenshots", BrowserFailureKind.Unavailable));
+
+    public async Task<BrowserResult> SnapshotAsync(int maxElements, int maxChars, CancellationToken token)
+    {
+        var page = await ReadPageAsync(token).ConfigureAwait(false);
+        if (!page.Success || string.IsNullOrWhiteSpace(page.Value)) return page;
+        try
+        {
+            using var doc = JsonDocument.Parse(page.Value);
+            if (doc.RootElement.ValueKind == JsonValueKind.Object)
+            {
+                var root = doc.RootElement;
+                var title = root.TryGetProperty("title", out var titleProp) && titleProp.ValueKind == JsonValueKind.String
+                    ? titleProp.GetString() ?? string.Empty
+                    : string.Empty;
+                var url = root.TryGetProperty("url", out var urlProp) && urlProp.ValueKind == JsonValueKind.String
+                    ? urlProp.GetString() ?? string.Empty
+                    : string.Empty;
+                var text = root.TryGetProperty("text", out var textProp) && textProp.ValueKind == JsonValueKind.String
+                    ? textProp.GetString() ?? string.Empty
+                    : string.Empty;
+                var hasElements = false;
+                JsonElement elements = default;
+                if (root.TryGetProperty("elements", out var elementsProp) && elementsProp.ValueKind == JsonValueKind.Array)
+                {
+                    elements = elementsProp;
+                    hasElements = true;
+                }
+                else if (root.TryGetProperty("interactive", out var interactiveProp) && interactiveProp.ValueKind == JsonValueKind.Array)
+                {
+                    elements = interactiveProp;
+                    hasElements = true;
+                }
+                var snapshot = hasElements
+                    ? JsonSerializer.Serialize(new { title, url, elements, text })
+                    : JsonSerializer.Serialize(new { title, url, text });
+                return BrowserResult.Ok("snapshot", snapshot);
+            }
+        }
+        catch (JsonException)
+        {
+            // Fall through to the raw bridge payload.
+        }
+        return BrowserResult.Ok("snapshot", page.Value);
+    }
+
+    public async Task<BrowserResult> FillAsync(string target, string text, CancellationToken token)
+    {
+        if (string.IsNullOrWhiteSpace(target))
+            return BrowserResult.Fail("selector required", BrowserFailureKind.Failed);
+        try
+        {
+            var reply = await _client.TypeSelectorAsync(target.Trim(), text ?? string.Empty, clear: true, submit: false, tabId: null, token)
+                .ConfigureAwait(false);
+            return Record(reply, "filled");
+        }
+        catch (ArgumentException ex)
+        {
+            return BrowserResult.Fail(ex.Message, BrowserFailureKind.Failed);
+        }
+    }
+
+    public async Task<BrowserResult> ScrollAsync(string direction, CancellationToken token)
+    {
+        var reply = await _client.ScrollAsync(direction ?? "down", 500, selector: null, tabId: null, token)
+            .ConfigureAwait(false);
+        return Record(reply, "scrolled");
+    }
+
+    private BrowserResult Record(BrowserBridgeResponse reply, string operation)
+    {
+        if (reply.StatusCode == 0 || reply.StatusCode is 401 or 403 or 503)
+        {
+            _connected = false;
+        }
+        else if (reply.Ok)
+        {
+            _connected = true;
+        }
+        return ToResult(reply, operation);
+    }
+
+    /// <summary>Converts a bridge envelope into a <see cref="BrowserResult"/>.</summary>
+    public static BrowserResult ToResult(BrowserBridgeResponse reply, string operation)
+    {
+        if (reply is null) return BrowserResult.Fail(operation + " failed", BrowserFailureKind.Failed);
+        if (reply.Ok)
+        {
+            return BrowserResult.Ok(operation, ExtractValue(reply.Result));
+        }
+
+        var error = string.IsNullOrWhiteSpace(reply.Error) ? operation + " failed" : reply.Error!;
+        if (string.Equals(error, "cancelled", StringComparison.OrdinalIgnoreCase) ||
+            error.Contains("timeout", StringComparison.OrdinalIgnoreCase))
+        {
+            return BrowserResult.Fail(error, BrowserFailureKind.Timeout);
+        }
+
+        var kind = reply.StatusCode switch
+        {
+            401 or 403 => BrowserFailureKind.Failed,
+            408 or 504 => BrowserFailureKind.Timeout,
+            404 or 503 => BrowserFailureKind.Unavailable,
+            0 => BrowserFailureKind.Unavailable,
+            _ => BrowserFailureKind.Failed,
+        };
+        return BrowserResult.Fail(error, kind);
+    }
+
+    private static string ExtractValue(JsonElement? result)
+    {
+        if (!result.HasValue) return string.Empty;
+        var value = result.Value;
+        return value.ValueKind switch
+        {
+            JsonValueKind.Undefined or JsonValueKind.Null => string.Empty,
+            JsonValueKind.String => value.GetString() ?? string.Empty,
+            _ => value.GetRawText(),
+        };
+    }
+
+    public ValueTask DisposeAsync()
+    {
+        _disposed = true;
+        _connected = false;
+        // The client is owned by BrowserAutomation; do not dispose it here.
+        return ValueTask.CompletedTask;
+    }
+}
+
+/// <summary>
+/// Runs operations against the primary (CDP) backend and falls back to the
+/// Chrome extension bridge when CDP remote debugging is unavailable.
+/// </summary>
+public sealed class FallbackBrowserBackend : IBrowserBackend
+{
+    private readonly IBrowserBackend _primary;
+    private readonly IBrowserBackend _fallback;
+    private volatile bool _preferFallback;
+
+    public FallbackBrowserBackend(IBrowserBackend primary, IBrowserBackend fallback)
+    {
+        _primary = primary ?? throw new ArgumentNullException(nameof(primary));
+        _fallback = fallback ?? throw new ArgumentNullException(nameof(fallback));
+    }
+
+    public bool IsConnected => _primary.IsConnected || _fallback.IsConnected;
+
+    public async Task<bool> ConnectAsync(CancellationToken token)
+        => await PickAsync(token, dom: false).ConfigureAwait(false) != null;
+
+    public async Task<bool> ConnectForDomAsync(CancellationToken token)
+        => await PickAsync(token, dom: true).ConfigureAwait(false) != null;
+
+    public Task<BrowserResult> NavigateAsync(string url, CancellationToken token)
+        => RunWithFallbackAsync((backend, ct) => backend.NavigateAsync(url, ct), token, dom: false);
+
+    public Task<BrowserResult> ClickAsync(string target, CancellationToken token)
+        => RunWithFallbackAsync((backend, ct) => backend.ClickAsync(target, ct), token, dom: false);
+
+    public Task<BrowserResult> TypeAsync(string text, CancellationToken token)
+        => RunWithFallbackAsync((backend, ct) => backend.TypeAsync(text, ct), token, dom: false);
+
+    public Task<BrowserResult> PressAsync(string key, CancellationToken token)
+        => RunWithFallbackAsync((backend, ct) => backend.PressAsync(key, ct), token, dom: false);
+
+    public Task<BrowserResult> ReadPageAsync(CancellationToken token)
+        => RunWithFallbackAsync((backend, ct) => backend.ReadPageAsync(ct), token, dom: false);
+
+    public Task<BrowserResult> ScreenshotAsync(CancellationToken token)
+        => RunWithFallbackAsync((backend, ct) => backend.ScreenshotAsync(ct), token, dom: false);
+
+    public Task<BrowserResult> SnapshotAsync(int maxElements, int maxChars, CancellationToken token)
+        => RunWithFallbackAsync((backend, ct) => backend.SnapshotAsync(maxElements, maxChars, ct), token, dom: true);
+
+    public Task<BrowserResult> FillAsync(string target, string text, CancellationToken token)
+        => RunWithFallbackAsync((backend, ct) => backend.FillAsync(target, text, ct), token, dom: true);
+
+    public Task<BrowserResult> ScrollAsync(string direction, CancellationToken token)
+        => RunWithFallbackAsync((backend, ct) => backend.ScrollAsync(direction, ct), token, dom: true);
+
+    private async Task<IBrowserBackend?> PickAsync(CancellationToken token, bool dom)
+    {
+        if (!_preferFallback && await TryConnectAsync(_primary, token, dom).ConfigureAwait(false))
+            return _primary;
+
+        if (await TryConnectAsync(_fallback, token, dom).ConfigureAwait(false))
+        {
+            _preferFallback = true;
+            return _fallback;
+        }
+
+        if (_preferFallback && await TryConnectAsync(_primary, token, dom).ConfigureAwait(false))
+        {
+            _preferFallback = false;
+            return _primary;
+        }
+
+        return null;
+    }
+
+    private async Task<BrowserResult> RunWithFallbackAsync(
+        Func<IBrowserBackend, CancellationToken, Task<BrowserResult>> operation,
+        CancellationToken token,
+        bool dom)
+    {
+        var backend = await PickAsync(token, dom).ConfigureAwait(false);
+        if (backend == null)
+            return BrowserResult.Fail("browser unavailable", BrowserFailureKind.Unavailable);
+
+        var result = await InvokeAsync(operation, backend, token).ConfigureAwait(false);
+        if (ReferenceEquals(backend, _fallback) || !AllowsFallback(result)) return result;
+
+        if (!await TryConnectAsync(_fallback, token, dom).ConfigureAwait(false)) return result;
+        _preferFallback = true;
+        var fallbackResult = await InvokeAsync(operation, _fallback, token).ConfigureAwait(false);
+        return fallbackResult.Success ? fallbackResult : result;
+    }
+
+    private static async Task<BrowserResult> InvokeAsync(
+        Func<IBrowserBackend, CancellationToken, Task<BrowserResult>> operation,
+        IBrowserBackend backend,
+        CancellationToken token)
+    {
+        try
+        {
+            return await operation(backend, token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            return BrowserResult.Fail(ex.Message, BrowserFailureKind.Failed);
+        }
+    }
+
+    private static async Task<bool> TryConnectAsync(IBrowserBackend backend, CancellationToken token, bool dom)
+    {
+        try
+        {
+            return dom
+                ? await backend.ConnectForDomAsync(token).ConfigureAwait(false)
+                : await backend.ConnectAsync(token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static bool AllowsFallback(BrowserResult result) =>
+        !result.Success &&
+        (result.FailureKind == BrowserFailureKind.Unavailable ||
+         result.FailureKind == BrowserFailureKind.Disabled);
+
+    public async ValueTask DisposeAsync()
+    {
+        try { await _primary.DisposeAsync().ConfigureAwait(false); } catch { }
+        try { await _fallback.DisposeAsync().ConfigureAwait(false); } catch { }
     }
 }
 

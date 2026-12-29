@@ -1,11 +1,14 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Drawing.Text;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Text.Json;
+using System.Threading.Tasks;
 using SkiaSharp;
 
 namespace VoxClick.Windows;
@@ -47,6 +50,7 @@ internal static class VectorNotchWindow
     private const int HtClient = 1;
     private const int IdcHand = 32649;
     private const int IdcSizeAll = 32644;
+    private const int IdcSizeNS = 32645;
     private const int MonitorDefaultToNearest = 2;
 
     private static IntPtr _hwnd;
@@ -63,6 +67,9 @@ internal static class VectorNotchWindow
     private static double _contentFade = 1.0;
     private static double _segThumb;
     private static double _pageFrac;
+    private static double _curRadius = 14;
+    private static readonly SpringRect ShellSpring = new(104, 34, 14, NotchSpringPresets.Open);
+    private static readonly SpringValue2 TabThumbSpring = new(0, NotchSpringPresets.Tab);
 
     // State
     private static bool _visible;
@@ -74,7 +81,7 @@ internal static class VectorNotchWindow
     private static double _lastRenderGazeY;
     private static bool _forceRender = true;
     private static long _lastTickMs;
-    private static int _page; // 0 = VoxClick Actions, 1 = Now Playing / Timer, 2 = Recent
+    private static int _page = 0; // v2 tabs: 0 = Home, 1 = Chat, 2 = Jobs, 3 = Settings
     private static bool _voiceActive;
     private static bool _blackout;
     private static bool _fullscreenHidden;
@@ -181,6 +188,69 @@ internal static class VectorNotchWindow
     private sealed record HitZone(RectangleF Bounds, Action OnClick, int Index);
     private static readonly List<HitZone> _hitZones = new();
 
+    // Notch v2 layout, interaction, async stores and micro SFX.
+    private const double HomeOpenHeight = 266;
+    private const double ChatDefaultHeight = 300;
+    private const double ChatMinHeight = 240;
+    private const double ChatMaxHeight = 460;
+    private const double JobsOpenHeight = 296;
+    private const double SettingsOpenHeight = 280;
+    private const int ChatGripHitIndex = 92;
+    private static double _chatHeight = ChatDefaultHeight;
+    private static int _rolodexIndex;
+    private static string _lastReply = "";
+    private static string _lastReplyTitle = "VoxClick";
+    private static string _localVoiceStyle = "";
+    private static string _localCaptureMode = "default";
+    private static bool _localVoiceReplies;
+    private static readonly string[] VoiceStyleIds = { "", "conversation", "operator", "calm", "witty", "nixi" };
+    private static readonly string[] VoiceStyleLabels = { "Default", "Conversation", "Operator", "Calm", "Witty", "Nixi" };
+    private static readonly string[] OutfitOptions = { "None", "Headphones", "Shades", "Glasses", "Bow" };
+    private static readonly int[] OpacityOptions = { 98, 90, 80, 70, 60, 100 };
+    private static bool _resizeDragging;
+    private static int _resizeStartScreenY;
+    private static double _resizeStartHeight;
+    private static RectangleF _chatGripRect = RectangleF.Empty;
+    private static readonly object V2Gate = new();
+    private static bool _v2Loaded;
+    private static bool _v2Loading;
+    private static readonly object JobsGate = new();
+    private static readonly List<JobWorkspaceEntry> _jobs = new();
+    private static bool _jobsLoading;
+    private static long _jobsFetchedAtMs;
+    private static string _jobsError = "";
+    private static readonly object HomeGate = new();
+    private static string _homeSummaryTasks = "";
+    private static long _homeSummaryAtMs;
+    private static bool _homeSummaryLoading;
+    private static AudioCueBank? _cueBank;
+
+    private sealed class JobWorkspaceEntry
+    {
+        public string FolderName = "";
+        public string Title = "";
+        public string Status = "active";
+        public string ReportPath = "";
+        public string FolderPath = "";
+        public DateTimeOffset UpdatedAt = DateTimeOffset.UtcNow;
+    }
+
+    private sealed class NotchV2StoreData
+    {
+        public double ChatHeight { get; set; } = ChatDefaultHeight;
+        public string VoiceStyle { get; set; } = "";
+        public string CaptureMode { get; set; } = "default";
+        public bool VoiceOn { get; set; }
+    }
+
+    private static readonly JsonSerializerOptions V2JsonOpts = new()
+    {
+        WriteIndented = true,
+        PropertyNameCaseInsensitive = true,
+    };
+
+    private static AudioCueBank CueBank => _cueBank ??= AudioCueBank.LoadDefault();
+
     public static bool IsVoiceActive => _voiceActive;
 
     public static void Initialize(Action onOpenWorkspace, Action? onAskArea = null)
@@ -210,6 +280,13 @@ internal static class VectorNotchWindow
         _body = "";
         _page = 0;
         _pageFrac = 0;
+        TabThumbSpring.Snap(0);
+        _curRadius = 14;
+        _rolodexIndex = 0;
+        _resizeDragging = false;
+        _chatGripRect = RectangleF.Empty;
+        _lastReply = "";
+        _lastReplyTitle = "VoxClick";
         _segThumb = ModeIndex(_coreMode);
         _heartUntilTick = 0;
         _pressedIndex = -1;
@@ -220,6 +297,10 @@ internal static class VectorNotchWindow
         _tgtH = 36;
         _curW = 96;
         _curH = 28;
+        ShellSpring.Snap(96, 28, 14);
+        ShellSpring.MoveTo(_tgtW, _tgtH, 18);
+        BeginLoadV2State();
+        BeginHomeSummaryLoad();
         _helloUntilTick = Environment.TickCount64 + 2200;
         _nextBlinkTick = Environment.TickCount64 + 2000;
         _lastTickMs = Environment.TickCount64;
@@ -448,6 +529,11 @@ internal static class VectorNotchWindow
         _hudState = state;
         _label = string.IsNullOrWhiteSpace(label) ? HudPresentation.Spec(state).Label : label.Trim();
         _body = (body ?? "").Trim();
+        if (_body.Length > 0 || state == HudState.Answer || state == HudState.Error || state == HudState.Done)
+        {
+            _lastReplyTitle = _label;
+            _lastReply = _body.Length > 0 ? _body : _label;
+        }
         if (!string.IsNullOrWhiteSpace(modeLabel)) _coreMode = modeLabel.Trim();
         _segThumb = ModeIndex(_coreMode);
         _lingerUntilTick = 0;
@@ -693,30 +779,435 @@ internal static class VectorNotchWindow
         return Math.Max(1, total);
     }
 
+    private static double GetChatHeight()
+    {
+        lock (V2Gate) return Math.Clamp(_chatHeight, ChatMinHeight, ChatMaxHeight);
+    }
+
+    private static void SetChatHeight(double height)
+    {
+        lock (V2Gate) _chatHeight = Math.Clamp(height, ChatMinHeight, ChatMaxHeight);
+    }
+
     private static double ComputeOpenHeightForPage(int page)
     {
         return page switch
         {
-            1 => (HasTrack && _musicLyrics.Count > 0 && _lyricsViewExpanded) ? 264 : 178,
-            2 => _history.Count >= 3 ? 200 : 186,
-            3 => NotchTaskStore.Load().Tasks.FindAll(t => !t.Done).Count >= 3 ? 200 : 186,
-            4 => ShelfStore.Load().Count > 0 ? 200 : 178,
-            _ => 178,
+            0 => HomeOpenHeight,
+            1 => GetChatHeight(),
+            2 => JobsOpenHeight,
+            3 => SettingsOpenHeight,
+            _ => 266,
         };
     }
 
     private static void SetPage(int page)
     {
-        _page = Math.Clamp(page, 0, 5);
+        _page = Math.Clamp(page, 0, 3);
+        TabThumbSpring.MoveTo(_page);
         if (_open && !_teleprompterActive)
         {
             _tgtH = ComputeOpenHeightForPage(_page);
         }
-        if (_page == 4)
-        {
-            TryShowOneTimeHint("shelf_drop", "Tip: Drag & drop any file onto the notch");
-        }
+        if (_page == 0) BeginHomeSummaryLoad();
+        else if (_page == 1) BeginLoadV2State();
+        else if (_page == 2) BeginLoadJobs();
         _forceRender = true;
+    }
+
+    // ── Notch v2 async stores & helpers ────────────────────────────────────
+    private static string V2StorePath => Path.Combine(AppPaths.DataDirectory, "notch-v2.json");
+
+    private static void PlayCue(string name)
+    {
+        try { CueBank.TryPlaySfx(name); } catch { }
+    }
+
+    private static void BeginLoadV2State()
+    {
+        if (_v2Loaded || _v2Loading) return;
+        _v2Loading = true;
+        Task.Run(() =>
+        {
+            NotchV2StoreData? saved = null;
+            try
+            {
+                var path = V2StorePath;
+                if (File.Exists(path))
+                {
+                    saved = JsonSerializer.Deserialize<NotchV2StoreData>(File.ReadAllText(path), V2JsonOpts);
+                }
+            }
+            catch { }
+            lock (V2Gate)
+            {
+                if (saved != null)
+                {
+                    _chatHeight = saved.ChatHeight > 0
+                        ? Math.Clamp(saved.ChatHeight, ChatMinHeight, ChatMaxHeight)
+                        : ChatDefaultHeight;
+                    _localVoiceStyle = saved.VoiceStyle ?? "";
+                    _localCaptureMode = string.Equals(saved.CaptureMode, "app", StringComparison.OrdinalIgnoreCase) ? "app" : "default";
+                    _localVoiceReplies = saved.VoiceOn;
+                }
+                _v2Loaded = true;
+                _v2Loading = false;
+            }
+            _forceRender = true;
+        });
+    }
+
+    private static void SaveV2StateAsync()
+    {
+        NotchV2StoreData snapshot;
+        lock (V2Gate)
+        {
+            snapshot = new NotchV2StoreData
+            {
+                ChatHeight = _chatHeight,
+                VoiceStyle = _localVoiceStyle,
+                CaptureMode = _localCaptureMode,
+                VoiceOn = _localVoiceReplies,
+            };
+        }
+        Task.Run(() =>
+        {
+            try
+            {
+                var path = V2StorePath;
+                var dir = Path.GetDirectoryName(path);
+                if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+                var tmp = path + ".tmp";
+                File.WriteAllText(tmp, JsonSerializer.Serialize(snapshot, V2JsonOpts));
+                File.Move(tmp, path, overwrite: true);
+            }
+            catch { }
+        });
+    }
+
+    private static void BeginHomeSummaryLoad()
+    {
+        if (_homeSummaryLoading) return;
+        _homeSummaryLoading = true;
+        Task.Run(() =>
+        {
+            var summary = "All caught up";
+            try
+            {
+                var data = NotchTaskStore.Load();
+                var pending = 0;
+                for (var i = 0; i < data.Tasks.Count; i++) if (!data.Tasks[i].Done) pending++;
+                summary = pending == 0
+                    ? "All caught up"
+                    : $"{pending} active task{(pending == 1 ? "" : "s")}";
+                if (data.StreakCount > 0) summary += $" · {data.StreakCount}d streak";
+            }
+            catch { }
+            lock (HomeGate)
+            {
+                _homeSummaryTasks = summary;
+                _homeSummaryAtMs = Environment.TickCount64;
+                _homeSummaryLoading = false;
+            }
+            _forceRender = true;
+        });
+    }
+
+    private static void BeginLoadJobs()
+    {
+        lock (JobsGate)
+        {
+            if (_jobsLoading) return;
+            _jobsLoading = true;
+        }
+        var jobsDir = Path.Combine(AppPaths.DataDirectory, "jobs");
+        Task.Run(() =>
+        {
+            var loaded = new List<JobWorkspaceEntry>();
+            string error = "";
+            try
+            {
+                loaded = LoadJobsFromDisk(jobsDir);
+            }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+            }
+            lock (JobsGate)
+            {
+                _jobs.Clear();
+                if (loaded.Count > 8) loaded.RemoveRange(8, loaded.Count - 8);
+                _jobs.AddRange(loaded);
+                _jobsError = error;
+                _jobsLoading = false;
+                _jobsFetchedAtMs = Environment.TickCount64;
+            }
+            _forceRender = true;
+        });
+    }
+
+    private static List<JobWorkspaceEntry> LoadJobsFromDisk(string jobsDir)
+    {
+        var results = new List<JobWorkspaceEntry>();
+        if (!Directory.Exists(jobsDir)) return results;
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var workIndex = Path.Combine(jobsDir, "WORK.md");
+        if (File.Exists(workIndex))
+        {
+            try
+            {
+                foreach (var raw in File.ReadLines(workIndex))
+                {
+                    var line = raw.Trim();
+                    if (!line.StartsWith("- [", StringComparison.Ordinal)) continue;
+                    var close = line.IndexOf(']');
+                    if (close < 0) continue;
+                    var status = line.Substring(2, close - 2).Trim();
+                    var title = "";
+                    var titleStart = line.IndexOf("**", close, StringComparison.Ordinal);
+                    if (titleStart >= 0)
+                    {
+                        var titleEnd = line.IndexOf("**", titleStart + 2, StringComparison.Ordinal);
+                        if (titleEnd > titleStart) title = line.Substring(titleStart + 2, titleEnd - titleStart - 2).Trim();
+                    }
+                    var folder = "";
+                    var linkStart = line.IndexOf("](", close, StringComparison.Ordinal);
+                    if (linkStart >= 0)
+                    {
+                        var linkEnd = line.IndexOf(')', linkStart + 2);
+                        if (linkEnd > linkStart)
+                        {
+                            var rel = line.Substring(linkStart + 2, linkEnd - linkStart - 2);
+                            var slash = rel.IndexOf('/');
+                            folder = slash > 0 ? rel.Substring(0, slash) : rel.TrimEnd('/');
+                        }
+                    }
+                    if (folder.Length == 0) continue;
+                    if (seen.Contains(folder)) continue;
+                    var folderPath = Path.Combine(jobsDir, folder);
+                    if (!Directory.Exists(folderPath)) continue;
+                    var reportPath = Path.Combine(folderPath, "report.md");
+                    var entry = BuildJobEntry(folder, folderPath, reportPath, title, status);
+                    results.Add(entry);
+                    seen.Add(folder);
+                }
+            }
+            catch { }
+        }
+
+        try
+        {
+            var dirs = new List<DirectoryInfo>(new DirectoryInfo(jobsDir).GetDirectories());
+            dirs.Sort((a, b) => b.LastWriteTimeUtc.CompareTo(a.LastWriteTimeUtc));
+            for (var i = 0; i < dirs.Count && results.Count < 8; i++)
+            {
+                var dir = dirs[i];
+                if (seen.Contains(dir.Name)) continue;
+                var reportPath = Path.Combine(dir.FullName, "report.md");
+                results.Add(BuildJobEntry(dir.Name, dir.FullName, reportPath, "", "active"));
+                seen.Add(dir.Name);
+            }
+        }
+        catch { }
+
+        results.Sort((a, b) => b.UpdatedAt.CompareTo(a.UpdatedAt));
+        return results;
+    }
+
+    private static JobWorkspaceEntry BuildJobEntry(string folderName, string folderPath, string reportPath, string fallbackTitle, string fallbackStatus)
+    {
+        var entry = new JobWorkspaceEntry
+        {
+            FolderName = folderName,
+            FolderPath = folderPath,
+            ReportPath = reportPath,
+            Title = string.IsNullOrWhiteSpace(fallbackTitle) ? folderName : fallbackTitle,
+            Status = string.IsNullOrWhiteSpace(fallbackStatus) ? "active" : fallbackStatus.ToLowerInvariant(),
+            UpdatedAt = DateTimeOffset.UtcNow,
+        };
+        try
+        {
+            if (Directory.Exists(folderPath))
+            {
+                entry.UpdatedAt = new DateTimeOffset(Directory.GetLastWriteTimeUtc(folderPath), TimeSpan.Zero);
+            }
+            if (File.Exists(reportPath))
+            {
+                entry.UpdatedAt = new DateTimeOffset(File.GetLastWriteTimeUtc(reportPath), TimeSpan.Zero);
+                var lines = 0;
+                foreach (var raw in File.ReadLines(reportPath))
+                {
+                    if (++lines > 60) break;
+                    var line = raw.Trim();
+                    if (line.StartsWith("# ", StringComparison.Ordinal) && entry.Title.Length == 0 || line.StartsWith("# ", StringComparison.Ordinal) && entry.Title == folderName)
+                    {
+                        var heading = line.Substring(2).Trim();
+                        if (heading.Length > 0) entry.Title = heading;
+                    }
+                    else if (line.StartsWith("- **Status**:", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var status = line.Substring("- **Status**:".Length).Trim().Trim('`', ' ', '*');
+                        if (status.Length > 0) entry.Status = status.ToLowerInvariant();
+                    }
+                }
+            }
+        }
+        catch { }
+        if (string.Equals(entry.Status, "finalized", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(entry.Status, "final", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(entry.Status, "completed", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(entry.Status, "done", StringComparison.OrdinalIgnoreCase))
+        {
+            entry.Status = "done";
+        }
+        else if (string.Equals(entry.Status, "failed", StringComparison.OrdinalIgnoreCase)
+                 || string.Equals(entry.Status, "error", StringComparison.OrdinalIgnoreCase))
+        {
+            entry.Status = "error";
+        }
+        else if (string.Equals(entry.Status, "active", StringComparison.OrdinalIgnoreCase)
+                 || string.Equals(entry.Status, "running", StringComparison.OrdinalIgnoreCase)
+                 || string.Equals(entry.Status, "paused", StringComparison.OrdinalIgnoreCase))
+        {
+            entry.Status = entry.Status.ToLowerInvariant();
+        }
+        return entry;
+    }
+
+    private static AppState? CurrentAppState()
+    {
+        try { return (Microsoft.UI.Xaml.Application.Current as App)?.GetService<AppState>(); }
+        catch { return null; }
+    }
+
+    private static void OpenComposer()
+    {
+        PlayCue("whoosh");
+        _openedByHover = false;
+        if (_open) ToggleOpen();
+        _onOpenWorkspace?.Invoke();
+    }
+
+    private static void CycleCoreMode()
+    {
+        _coreMode = _coreMode switch
+        {
+            "Command" => "Dictate",
+            "Dictate" => "Write",
+            _ => "Command",
+        };
+        _segThumb = ModeIndex(_coreMode);
+        try
+        {
+            var d = NotchTaskStore.Load();
+            d.CoreMode = _coreMode;
+            NotchTaskStore.Save(d);
+        }
+        catch { }
+        _forceRender = true;
+    }
+
+    private static void CycleVoiceStyle()
+    {
+        var state = CurrentAppState();
+        var cur = (state?.VoiceStyle ?? _localVoiceStyle ?? "").Trim().ToLowerInvariant();
+        var i = Array.IndexOf(VoiceStyleIds, cur);
+        var next = VoiceStyleIds[(i + 1 + VoiceStyleIds.Length) % VoiceStyleIds.Length];
+        if (state != null) state.VoiceStyle = next;
+        else { _localVoiceStyle = next; SaveV2StateAsync(); }
+        _forceRender = true;
+    }
+
+    private static void ToggleVoiceReplies()
+    {
+        var state = CurrentAppState();
+        if (state != null) state.VoiceOn = !state.VoiceOn;
+        else { _localVoiceReplies = !_localVoiceReplies; SaveV2StateAsync(); }
+        _forceRender = true;
+    }
+
+    private static void ToggleBlackout()
+    {
+        var state = CurrentAppState();
+        var next = !(state?.Blackout ?? _blackout);
+        if (state != null) state.Blackout = next;
+        SetBlackout(next);
+        _forceRender = true;
+    }
+
+    private static void ToggleCaptureMode()
+    {
+        var state = CurrentAppState();
+        var cur = state?.CaptureMode ?? _localCaptureMode;
+        var next = string.Equals(cur, "app", StringComparison.OrdinalIgnoreCase) ? "default" : "app";
+        if (state != null) state.CaptureMode = next;
+        else { _localCaptureMode = next; SaveV2StateAsync(); }
+        _forceRender = true;
+    }
+
+    private static void CycleTheme()
+    {
+        var next = IsNixi ? "Terminal" : "Nixi";
+        SetTheme(next);
+        Task.Run(() =>
+        {
+            try
+            {
+                var d = NotchTaskStore.Load();
+                d.NotchTheme = next;
+                NotchTaskStore.Save(d);
+            }
+            catch { }
+        });
+    }
+
+    private static void CycleOutfit()
+    {
+        var cur = string.IsNullOrWhiteSpace(_outfit) ? "None" : _outfit;
+        var i = Array.IndexOf(OutfitOptions, cur);
+        var next = OutfitOptions[(i + 1 + OutfitOptions.Length) % OutfitOptions.Length];
+        SetOutfit(next);
+        Task.Run(() =>
+        {
+            try
+            {
+                var d = NotchTaskStore.Load();
+                d.Outfit = next;
+                NotchTaskStore.Save(d);
+            }
+            catch { }
+        });
+    }
+
+    private static void CycleOpacity()
+    {
+        var cur = (int)Math.Round(Math.Clamp(_userOpacity, 0.3, 1.0) * 100.0);
+        var i = Array.IndexOf(OpacityOptions, cur);
+        var next = i >= 0 ? OpacityOptions[(i + 1) % OpacityOptions.Length] : 98;
+        SetOpacityPercent(next);
+        Task.Run(() =>
+        {
+            try
+            {
+                var d = NotchTaskStore.Load();
+                d.OpacityPercent = next;
+                NotchTaskStore.Save(d);
+            }
+            catch { }
+        });
+    }
+
+    private static void OpenAllSettings()
+    {
+        try
+        {
+            var app = Microsoft.UI.Xaml.Application.Current as App;
+            var state = CurrentAppState();
+            if (app == null || state == null) return;
+            app.ParkWindow("commandBox");
+            app.GetOrCreateWindow("settings", () => new VoxClick.Windows.UI.SettingsWindow(state));
+        }
+        catch { }
     }
 
     private static void UpdateRestingTarget()
@@ -923,6 +1414,12 @@ internal static class VectorNotchWindow
             }
         }
 
+        if (_open && !_voiceActive)
+        {
+            if (_page == 0 && _homeSummaryAtMs > 0 && now - _homeSummaryAtMs > 5000) BeginHomeSummaryLoad();
+            if (_page == 2 && _jobsFetchedAtMs > 0 && now - _jobsFetchedAtMs > 5000) BeginLoadJobs();
+        }
+
         var animEnabled = AreOsAnimationsEnabled(now);
         if (!animEnabled)
         {
@@ -930,6 +1427,9 @@ internal static class VectorNotchWindow
             _curH = _tgtH;
             _velW = 0;
             _velH = 0;
+            _curRadius = _open ? 24.0 : 14.0;
+            ShellSpring.Snap(_tgtW, _tgtH, _curRadius);
+            TabThumbSpring.Snap(_page);
             _rippleProgress = 1.0;
             _contentFade = 1.0;
             _segThumb = ModeIndex(_coreMode);
@@ -939,19 +1439,20 @@ internal static class VectorNotchWindow
         }
         else
         {
-            // 2nd-order spring matching Dynamic Island / Boring.Notch:
-            // open response ~0.42s at ~0.8 damping, close critically damped.
-            const double stiffness = 290.0;
+            // Notch v2: SpringRect drives width, height and corner radius.
             var closing = _tgtW < _curW || _tgtH < _curH;
-            var damping = closing ? 34.0 : 26.5;
-            var accW = (_tgtW - _curW) * stiffness - _velW * damping;
-            var accH = (_tgtH - _curH) * stiffness - _velH * damping;
-            _velW += accW * dt;
-            _velH += accH * dt;
-            _curW = Math.Max(64.0, _curW + _velW * dt);
-            _curH = Math.Max(22.0, _curH + _velH * dt);
-            if (Math.Abs(_tgtW - _curW) < 0.15 && Math.Abs(_velW) < 0.5) { _curW = _tgtW; _velW = 0; }
-            if (Math.Abs(_tgtH - _curH) < 0.15 && Math.Abs(_velH) < 0.5) { _curH = _tgtH; _velH = 0; }
+            ShellSpring.SetSpring(closing ? NotchSpringPresets.Close : NotchSpringPresets.Open);
+            ShellSpring.MoveTo(_tgtW, _tgtH, _open ? 24.0 : 14.0);
+            ShellSpring.Step(dt);
+            if (ShellSpring.Width.Position < 64.0) { ShellSpring.Width.Position = 64.0; ShellSpring.Width.Velocity = 0; }
+            if (ShellSpring.Height.Position < 22.0) { ShellSpring.Height.Position = 22.0; ShellSpring.Height.Velocity = 0; }
+            _curW = ShellSpring.CurrentWidth;
+            _curH = ShellSpring.CurrentHeight;
+            _velW = ShellSpring.Width.Velocity;
+            _velH = ShellSpring.Height.Velocity;
+            _curRadius = ShellSpring.CurrentCornerRadius;
+            if (Math.Abs(_tgtW - _curW) < 0.15 && Math.Abs(_velW) < 0.5) { ShellSpring.Width.Snap(_tgtW); _curW = _tgtW; _velW = 0; }
+            if (Math.Abs(_tgtH - _curH) < 0.15 && Math.Abs(_velH) < 0.5) { ShellSpring.Height.Snap(_tgtH); _curH = _tgtH; _velH = 0; }
 
             if (_rippleProgress < 1.0) _rippleProgress = Math.Min(1.0, _rippleProgress + dt * 2.4);
             _contentFade = Math.Min(1.0, _contentFade + dt * 6.5);
@@ -959,6 +1460,8 @@ internal static class VectorNotchWindow
             var segTarget = ModeIndex(_coreMode);
             _segThumb += (segTarget - _segThumb) * (1.0 - Math.Exp(-16.0 * dt));
             _pageFrac += (_page - _pageFrac) * (1.0 - Math.Exp(-16.0 * dt));
+            TabThumbSpring.MoveTo(_page);
+            TabThumbSpring.Step(dt);
 
             // Critically-damped spring for live lyrics line scrolling
             if (HasTrack && _musicLyrics.Count > 0)
@@ -1131,6 +1634,8 @@ internal static class VectorNotchWindow
                           || _popupUntilTick > now
                           || Math.Abs(_segThumb - segTargetCheck) > 0.004
                           || Math.Abs(_pageFrac - _page) > 0.004
+                          || Math.Abs(TabThumbSpring.Position - _page) > 0.004
+                          || Math.Abs(_curRadius - (_open ? 24.0 : 14.0)) > 0.01
                           || gazeDelta > 0.003;
 
         if ((_fullscreenHidden || _suppressedByAnswer) && !_voiceActive && !_open && !_openedByHover && Math.Abs(_curW - _tgtW) < 2.0)
@@ -1159,13 +1664,14 @@ internal static class VectorNotchWindow
                 var tme = new TRACKMOUSEEVENT { cbSize = Marshal.SizeOf<TRACKMOUSEEVENT>(), dwFlags = 2, hwndTrack = hWnd };
                 TrackMouseEvent(ref tme);
             }
+            if (_resizeDragging) { UpdateResizeDrag(); return IntPtr.Zero; }
             if (_dragging) UpdateDrag();
             return IntPtr.Zero;
         }
         if (msg == WmMouseLeave)
         {
             _mouseTracked = false;
-            if (!_dragging && _hoverIndex != -1)
+            if (!_dragging && !_resizeDragging && _hoverIndex != -1)
             {
                 _hoverIndex = -1;
                 _forceRender = true;
@@ -1179,6 +1685,11 @@ internal static class VectorNotchWindow
                 if (_dragging)
                 {
                     SetCursor(LoadCursor(IntPtr.Zero, (IntPtr)IdcSizeAll));
+                    return new IntPtr(1);
+                }
+                if (_resizeDragging || _hoverIndex == ChatGripHitIndex)
+                {
+                    SetCursor(LoadCursor(IntPtr.Zero, (IntPtr)IdcSizeNS));
                     return new IntPtr(1);
                 }
                 if (_hoverIndex >= 0)
@@ -1210,7 +1721,7 @@ internal static class VectorNotchWindow
                 if (count > 0 && !_voiceActive)
                 {
                     _helloUntilTick = 0;
-                    SetPage(4);
+                    SetPage(0);
                     if (!_open) ToggleOpen();
                     _forceRender = true;
                 }
@@ -1223,6 +1734,12 @@ internal static class VectorNotchWindow
         }
         if (msg == WmCaptureChanged)
         {
+            if (_resizeDragging)
+            {
+                _resizeDragging = false;
+                SetChatHeight(_tgtH);
+                SaveV2StateAsync();
+            }
             _dragging = false;
             _dragMoved = false;
             _pressedIndex = -1;
@@ -1254,6 +1771,19 @@ internal static class VectorNotchWindow
             {
                 var pt = PointFromLParam(lParam);
                 UpdateHover(pt);
+                if (_open && _page == 1 && !_chatGripRect.IsEmpty && _chatGripRect.Contains(pt))
+                {
+                    _resizeDragging = true;
+                    _pressedIndex = ChatGripHitIndex;
+                    _dragging = false;
+                    _dragMoved = false;
+                    _resizeStartHeight = Math.Clamp(_tgtH, ChatMinHeight, ChatMaxHeight);
+                    if (GetCursorPos(out var rcp)) _resizeStartScreenY = rcp.y;
+                    _hoverEnterSinceTick = 0;
+                    SetCapture(hWnd);
+                    _forceRender = true;
+                    return IntPtr.Zero;
+                }
                 _pressedIndex = HitTest(pt);
                 _dragging = _pressedIndex < 0;
                 _dragMoved = false;
@@ -1274,12 +1804,22 @@ internal static class VectorNotchWindow
         }
         if (msg == WmLButtonUp)
         {
+            var wasResize = _resizeDragging;
+            _resizeDragging = false;
             ReleaseCapture();
             var wasDragging = _dragging;
             var moved = _dragMoved;
             _dragging = false;
             _dragMoved = false;
             _pressedIndex = -1;
+            if (wasResize)
+            {
+                SetChatHeight(_tgtH);
+                SaveV2StateAsync();
+                PlayCue("tuck");
+                _forceRender = true;
+                return IntPtr.Zero;
+            }
             if (!_voiceActive)
             {
                 var pt = PointFromLParam(lParam);
@@ -1339,11 +1879,25 @@ internal static class VectorNotchWindow
 
     private static int HitTest(PointF pt)
     {
+        if (_open && _page == 1 && !_chatGripRect.IsEmpty && _chatGripRect.Contains(pt)) return ChatGripHitIndex;
         foreach (var z in _hitZones)
         {
             if (z.Bounds.Contains(pt)) return z.Index;
         }
         return -1;
+    }
+
+    private static void UpdateResizeDrag()
+    {
+        if (!GetCursorPos(out var cp)) return;
+        var dy = (cp.y - _resizeStartScreenY) / Math.Max(0.5, _scale);
+        var next = Math.Clamp(_resizeStartHeight + dy, ChatMinHeight, ChatMaxHeight);
+        SetChatHeight(next);
+        _tgtH = next;
+        _curH = next;
+        _velH = 0;
+        ShellSpring.Height.Snap(next);
+        _forceRender = true;
     }
 
     private static void UpdateDrag()
@@ -2427,32 +2981,46 @@ internal static class VectorNotchWindow
         }
     }
 
+    private static readonly string[] NotchTabLabels = { "Home", "Chat", "Jobs", "Settings" };
+
+    /// <summary>
+    /// Segmented 4-tab bar (Home / Chat / Jobs / Settings). The sliding thumb
+    /// follows <see cref="TabThumbSpring"/> so switching pages carries momentum
+    /// instead of snapping.
+    /// </summary>
     private static void DrawPageDots(Graphics g, RectangleF rect, float s)
     {
-        var dotY = rect.Bottom - 14f * s;
-        var midX = rect.X + rect.Width / 2f;
-        var spacing = 14f * s;
-        var activeX = midX + ((float)_pageFrac - 2.5f) * spacing;
-        var activeW = 12f * s;
-        var activeH = 4f * s;
+        const int tabCount = 4;
+        var barH = 22f * s;
+        var barW = Math.Min(rect.Width - 24f * s, 232f * s);
+        var barX = rect.X + (rect.Width - barW) / 2f;
+        var barY = rect.Bottom - barH - 6f * s;
+        var barRect = new RectangleF(barX, barY, barW, barH);
 
-        for (var p = 0; p < 6; p++)
+        FillRounded(g, barRect, barH / 2f, Color.FromArgb(38, VcInk.R, VcInk.G, VcInk.B));
+
+        var tabW = barW / tabCount;
+        var thumbX = barX + (float)TabThumbSpring.Position * tabW + 2f * s;
+        var thumbW = tabW - 4f * s;
+        FillRounded(
+            g,
+            new RectangleF(thumbX, barY + 2f * s, thumbW, barH - 4f * s),
+            (barH - 4f * s) / 2f,
+            VcAccent);
+
+        for (var p = 0; p < tabCount; p++)
         {
-            var cx = midX + (p - 2.5f) * spacing;
             var idx = 40 + p;
             var hovered = _hoverIndex == idx || _pressedIndex == idx;
-            var dist = Math.Abs((float)_pageFrac - p);
-            var dotAlpha = (int)Math.Clamp(55 + dist * 45 + (hovered ? 90 : 0), 45, 190);
-            var dr = (hovered ? 2.2f : 1.6f) * s;
-            using (var db = new SolidBrush(Color.FromArgb(dotAlpha, VcMuted.R, VcMuted.G, VcMuted.B)))
-            {
-                g.FillEllipse(db, cx - dr, dotY - dr, dr * 2, dr * 2);
-            }
-            var hit = new RectangleF(cx - 11f * s, dotY - 10f * s, 22f * s, 20f * s);
+            var active = Math.Abs(TabThumbSpring.Position - p) < 0.5;
+            var tabRect = new RectangleF(barX + p * tabW, barY, tabW, barH);
+            var color = active ? Color.White : (hovered ? VcInk : VcMuted);
+            using var tb = new SolidBrush(color);
+            g.DrawString(NotchTabLabels[p], UiText(8.6f, s, bold: active), tb, tabRect, SfCenterCenter);
+
             var page = p;
-            _hitZones.Add(new HitZone(hit, () => SetPage(page), idx));
+            _hitZones.Add(new HitZone(tabRect, () => SetPage(page), idx));
         }
-        FillRounded(g, new RectangleF(activeX - activeW / 2f, dotY - activeH / 2f, activeW, activeH), 1f * s, VcAccent);
     }
 
     private static void DrawCompactOrVoiceContent(Graphics g, RectangleF rect, float s)

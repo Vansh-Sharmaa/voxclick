@@ -343,6 +343,8 @@ class Config:
     voice_profile: str = ""
     # Blackout / offline privacy mode (blocks network tools, forces local LLM/STT/decider).
     blackout: bool = False
+    # 3D / Animation engine: "auto" (hybrid fast + Three.js), "fast", "threejs", or "manim".
+    animation_mode: str = "auto"
     # Regex-first smart router with 3-strike clarify cap.
     smart_router: bool = True
     # Optional workspace confinement root for file write/delete/move tools ("" = disabled).
@@ -745,6 +747,13 @@ def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None
             "(check VOXCLICK_VOICE_PROFILE or the config file)"
         )
     cfg.voice_profile = profile
+    anim = str(cfg.animation_mode or "auto").strip().lower()
+    if anim not in ("auto", "fast", "threejs", "manim"):
+        raise ConfigError(
+            f"animation_mode must be auto, fast, threejs or manim, not {cfg.animation_mode!r} "
+            "(check VOXCLICK_ANIMATION_MODE or the config file)"
+        )
+    cfg.animation_mode = anim
     browser_mode = str(cfg.browser or "off").strip().lower()
     if browser_mode not in ("off", "launch", "cdp"):
         raise ConfigError(

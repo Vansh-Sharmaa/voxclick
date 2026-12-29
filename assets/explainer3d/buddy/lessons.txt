@@ -1,0 +1,586 @@
+Worked lessons. Buddy shows its model the one or two that fit the question, so what it draws is right.
+Each starts with ###, the words that call for it, and the question. Check a new one with: node --test StageTests/*.mjs
+
+### electricity circuit ~current ~battery voltage ~bulb ~lamp ~resistor resistance ohm ~electron ~wire amps volts | How does electricity work?
+TITLE Electricity
+ADD battery battery at=0,-1.6 label=Battery
+ADD bulb lamp at=0,1.5 label=Bulb glow=0
+A battery is a pump for electricity, but on its own nothing happens.
+ADD wire out from=battery to=lamp
+ADD wire back from=lamp to=battery
+ADD flow electrons along=out,back speed=0.8 label=Electrons
+SET lamp glow=1
+Close the loop with wires, and electrons start moving all the way around it.
+SET electrons speed=0.8
+They leave one end of the battery, squeeze through the bulb, and come back to the other end.
+SET lamp pulse=yes
+The bulb's thin wire is hard to get through, so it heats up until it glows.
+ADD text law text=I = V / R at=0,3.5
+SET lamp pulse=no
+How much flows depends on two things: how hard the battery pushes, and how much the path resists.
+SET electrons speed=1.8
+SET lamp glow=2
+Push twice as hard, and twice as much flows, so the bulb shines brighter.
+SET electrons speed=0.9
+SET lamp glow=1
+And the electrons themselves crawl slower than a snail; it's the push that travels almost at the speed of light.
+
+### motor electromotor ~electric ~rotor ~drill ~fan | How does an electric motor work?
+TITLE Electric motor
+ADD magnet north pole=N at=-2.2,0
+ADD magnet south pole=S at=2.2,0
+A motor starts with two magnets facing each other.
+ADD field field from=north to=south label=Magnetic field
+Between them runs a magnetic field, from north to south.
+ADD loop coil at=0,0 label=Wire loop
+In the middle sits a loop of wire that can turn.
+ADD flow current along=coil speed=1 label=Current
+Now send electricity through the loop.
+ADD arrow up at=-0.85,0.2 dir=up length=1.2 color=green label=Push up
+ADD arrow down at=0.85,-0.2 dir=down length=1.2 color=green label=Push down
+A wire with current in a magnetic field gets pushed: one side goes up, the other side goes down.
+REMOVE up
+REMOVE down
+SET coil spin=0.25
+Those two pushes turn the loop, and half a turn later the metal contacts swap the current, so it keeps turning the same way.
+SET current speed=2
+SET coil spin=0.6
+More current means a stronger push, and the motor spins faster.
+
+### generator dynamo ~turbine ~induction alternator ~generate ~make ~electricity | How does a generator make electricity?
+TITLE Generator
+ADD magnet north pole=N at=-2.2,0
+ADD magnet south pole=S at=2.2,0
+ADD field field from=north to=south label=Magnetic field
+A generator is a motor run backwards.
+ADD loop coil at=0,0 label=Wire loop
+Take a loop of wire between two magnets.
+SET coil spin=0.3
+Now something turns it: steam, wind, or falling water.
+ADD flow current along=coil speed=1 label=Current
+As the wire cuts through the magnetic field, electrons in it get pushed along, and that is electric current.
+SET coil spin=0.7
+SET current speed=2.2
+Turn it faster and you get more electricity.
+Almost all the power in your home is made this way.
+
+### gear gearbox ~box ~transmission cog ~teeth ~torque | How does a gear box work?
+TITLE Gear box
+ADD gear small teeth=12 speed=1 at=-1.6,0 color=yellow label=12 teeth
+Here's a small gear, turned by an engine.
+ADD gear big teeth=24 mesh=small side=right color=cyan label=24 teeth
+Put a gear with twice as many teeth next to it: their teeth lock, so it has to turn too, the other way around.
+SET small pulse=yes
+The small one must go around twice before the big one has gone around once.
+SET small pulse=no
+SET big label=Half speed, double force
+So the big gear is half as fast, but it turns with twice the force.
+ADD gear third teeth=10 mesh=big side=right color=red label=Fast but weak
+Let a small gear follow the big one, and you get speed back, but lose force.
+SET small speed=2
+A gear box is a choice between such pairs: force to get a car moving, speed once it rolls.
+
+### solar ~system ~planet ~sun ~mars ~jupiter ~saturn ~neptune | Explain the solar system
+TITLE The solar system
+ADD sun sun size=2.2 label=Sun
+In the middle is the Sun, and it holds almost all the weight of the whole system.
+ADD planet mercury orbit=sun radius=1.6 size=0.3 speed=1.6 color=grey
+ADD planet venus orbit=sun radius=2.1 size=0.45 speed=1.2 color=yellow
+ADD planet earth orbit=sun radius=2.7 size=0.5 speed=1 color=cyan label=Earth
+ADD planet mars orbit=sun radius=3.3 size=0.4 speed=0.8 color=red label=Mars
+Close to it go four small worlds of rock: Mercury, Venus, our Earth, and Mars.
+ADD planet jupiter orbit=sun radius=4.5 size=1.3 speed=0.4 color=magenta label=Jupiter
+ADD planet saturn orbit=sun radius=5.8 size=1.1 speed=0.3 color=yellow ring=yes label=Saturn
+Further out are the giants, Jupiter and Saturn, made mostly of gas.
+ADD planet uranus orbit=sun radius=6.9 size=0.8 speed=0.2 color=cyan
+ADD planet neptune orbit=sun radius=7.8 size=0.8 speed=0.15 color=cyan label=Neptune
+Last come icy Uranus and Neptune.
+SET sun pulse=yes
+The Sun's gravity keeps pulling them in, but they move sideways so fast that they keep missing it.
+LOOK mars
+The closer a planet is, the faster it goes: Earth needs one year for a round, Neptune a hundred and sixty five.
+LOOK all
+The sizes and distances here are squeezed; in reality it's nearly all empty space.
+
+### orbit satellite ~stay ~space ~station iss ~fall ~kepler | How do satellites stay in orbit?
+TITLE Staying in orbit
+ADD planet earth at=0,0 size=2.2 label=Earth
+ADD satellite sat orbit=earth radius=2.6 size=0.4 speed=1 color=red label=Satellite
+A satellite has no engine running, and still it doesn't come down.
+ADD arrow gravity from=sat toward=earth length=1 color=green label=Gravity
+Gravity pulls it toward the Earth the whole time.
+ADD arrow speed from=sat dir=velocity length=1.1 color=magenta label=Speed
+But it also flies sideways, incredibly fast.
+SET gravity pulse=yes
+So it does fall, but the ground curves away beneath it just as fast.
+It falls around the Earth, forever.
+SET sat ellipse=0.4 radius=3
+Give it a little more speed, and the circle stretches into an oval: slow when it's far, quick when it's near.
+Up there astronauts float for the same reason: they are falling together with their ship.
+
+### sound hear hearing ~speaker noise ~pitch | What is sound?
+TITLE Sound
+ADD speaker speaker at=-3.2,0 label=Speaker
+Sound begins with something that shakes, like the cone of this speaker.
+ADD wave sound kind=sound from=-2.6,0 to=2.4,0 height=0.5 length=1.4 speed=1 label=Air
+Each push squeezes the air together, each pull thins it out, and those squeezes travel on.
+ADD ear you at=3,0 label=You
+When they reach you, they shake your eardrum, and your brain calls it sound.
+SET sound height=0.5
+The air itself doesn't travel: every bit only shakes back and forth and pushes its neighbor.
+SET sound height=1.1
+Shake harder, and the squeezes get stronger: that's louder.
+SET sound height=0.6 length=0.7
+Shake quicker, and they come closer together: that's a higher note.
+In empty space there's nothing to squeeze, so there's no sound at all.
+
+### transistor semiconductor npn mosfet ~silicon ~chip | How does a transistor work?
+TITLE Transistor
+ADD layers chip items=N,P,N at=0,0 label=Silicon
+A transistor is a tiny switch made of three pieces of silicon.
+ADD arrow in from=-3.4,-0.35 to=-1.8,-0.35 color=yellow label=Electrons
+The outer pieces have electrons to spare, but the one in the middle blocks their way.
+SET chip pulse=no
+So nothing gets through: the switch is off, and a computer reads that as zero.
+ADD arrow gate from=0,2.4 to=0,0.8 color=green label=Small voltage
+Now put a small voltage on the middle piece.
+ADD flow electrons along=chip speed=1.2
+It opens the way, and electrons stream from one side to the other: the switch is on, that's a one.
+SET gate pulse=yes
+SET electrons speed=2
+The trick is that a tiny signal controls a much bigger flow, with nothing moving that could wear out.
+Your computer's chip has billions of them, each switching billions of times a second.
+
+### dna gene genetic helix ~heredity chromosome | What is DNA?
+TITLE DNA
+ADD dna dna at=0,0 label=DNA
+This twisted ladder is DNA, and there's a copy of it in almost every cell of your body.
+SET dna spin=0.1
+Two long strands make its sides, wound around each other.
+LOOK dna
+The colored rungs are the message, written with only four letters: A, T, C and G.
+ADD text pairs text=A – T     C – G at=0,2.9
+They always pair up the same way: A with T, and C with G.
+So one strand tells you the other, and that's how a cell copies it: unzip it, and rebuild both halves.
+LOOK all
+Three billion of these pairs are the building plan for you.
+
+### ~sort ~sorting bubble algorithm | How does bubble sort work?
+TITLE Bubble sort
+ADD bars bars values=5,2,8,1,6
+Here are five numbers, all mixed up.
+SET bars highlight=1,2
+Bubble sort looks at two neighbors: five and two are in the wrong order.
+SWAP bars 1 2
+So they swap.
+SET bars highlight=2,3
+Next pair, five and eight: that's fine, leave them.
+SET bars highlight=3,4
+SWAP bars 3 4
+Eight and one: swap.
+SET bars highlight=4,5
+SWAP bars 4 5
+Eight and six: swap again, and now the biggest number has bubbled up to the end.
+SET bars highlight=none done=5
+That one is finished.
+SET bars values=1,2,5,6,8 done=all
+Go through it again and again, and everything falls into place.
+It's easy to understand, but slow: for twice as many numbers it needs four times the work.
+
+### lens lenses ~optics ~glasses ~focus magnifying refraction ~telescope ~camera | How does a lens work?
+TITLE Lens
+ADD lens lens at=0,0 label=Lens
+A lens is a piece of glass, thick in the middle and thin at the edges.
+ADD rays light through=lens focal=2.4 label=none
+Light comes in straight, and the glass bends it, because light is slower in glass than in air.
+SET lens pulse=yes
+The further from the middle it hits, the more it's bent, so all of it meets in one point: the focus.
+SET lens pulse=no
+SET light focal=1.4
+A rounder lens bends more strongly, and the focus moves closer.
+ADD eye eye at=3.6,0 label=Eye
+Your eye has one too, and glasses only help it to put the focus in the right place.
+
+### atom ~made ~nucleus ~proton ~neutron | What is an atom made of?
+TITLE Inside an atom
+ADD atom atom protons=6 electrons=6 at=0,0 size=1.4 label=Carbon
+This is a carbon atom, the kind you and all living things are built from.
+LOOK atom
+In the middle is the nucleus: protons, drawn red, and neutrons, drawn grey.
+SET atom speed=1.5
+Around it are the electrons, light and quick.
+LOOK all
+The number of protons decides what it is: six is carbon, seven is nitrogen, eight is oxygen.
+ADD text note text=Not to scale at=0,-2.9
+If the nucleus were a marble, the electrons would be a football field away.
+Real electrons are more like a cloud than little planets, but this picture is a good start.
+
+### cell ~biology ~inside ~mitochondria ~cutaway ~anatomy | What's inside a cell?
+TITLE Inside a cell
+ADD ball cell at=0,0 size=4.4 color=cyan ghost=yes label=Cell
+A cell is a tiny bag of water with everything it needs to live inside.
+ADD ball nucleus at=0.3,0.1 size=1.3 color=magenta label=Nucleus
+The big ball is the nucleus, which keeps the DNA, the cell's building plans.
+ADD ball mito1 at=-1.2,0.7,0.4 size=0.6 color=red label=Power plants
+ADD ball mito2 at=-0.8,-1.1,0.5 size=0.6 color=red
+ADD ball mito3 at=1.4,-0.9,0.3 size=0.6 color=red
+These red ones are the power plants: they turn sugar and oxygen into energy.
+ADD flow orders from=nucleus to=mito3 speed=0.6 color=yellow label=Orders
+The nucleus sends out copies of its plans, telling the rest what to build.
+SET cell pulse=yes
+The skin around it decides what comes in and what goes out.
+You have about thirty trillion of these.
+
+### fridge refrigerator ~air conditioner ~heat ~pump cooling freezer | How does a fridge work?
+TITLE Fridge
+ADD box inside at=-2.2,0 width=1.8 height=1.8 color=cyan label=Inside, cold
+ADD box outside at=2.2,0 width=1.8 height=1.8 color=red label=Back, warm
+A fridge doesn't make cold; it carries heat from the inside to the back.
+ADD ball pump at=0,-1.7 size=0.9 color=yellow label=Pump
+ADD line p1 points=-1.3,-0.5;-0.5,-1.6
+ADD line p2 points=0.5,-1.6;1.3,-0.5
+ADD line p3 points=1.3,0.6;0,1.5;-1.3,0.6
+ADD flow cool along=p1,p2,p3 speed=1 color=magenta label=Coolant
+A liquid goes around in pipes, driven by a pump.
+SET inside pulse=yes
+Inside the fridge it turns into gas, and that soaks up heat from your food.
+SET inside pulse=no
+SET pump glow=1
+The pump squeezes the gas, which makes it hot.
+SET pump glow=0
+SET outside pulse=yes
+At the back it gives that heat to your kitchen and turns liquid again.
+SET outside pulse=no
+Then it starts over, and that's why the back of a fridge is warm.
+
+### ~car engine ~petrol ~gas combustion piston cylinder ~diesel ~motorcycle | How does a car engine work?
+TITLE Car engine
+ADD engine engine at=0,0 fire=no speed=0.6
+This is one cylinder of a car engine, cut open, with a piston that slides up and down.
+ADD arrow fuel from=-2.6,1.8 to=-0.8,1.8 color=magenta label=Fuel and air
+As the piston goes down, it sucks in a mist of fuel and air.
+SET engine pulse=yes
+Coming back up, it squeezes that mist into a tiny space.
+SET engine pulse=no fire=yes
+Then a spark sets it off, and the little explosion slams the piston down.
+ADD arrow smoke from=0.8,1.8 to=2.6,1.8 color=grey label=Exhaust
+On its way up again, it pushes the burnt gas out, and it all starts over.
+ADD arrow wheels from=0.9,-1.1 to=2.6,-1.1 color=green label=To the wheels
+The rod turns that up and down into turning, and the shaft drives the wheels.
+SET engine speed=1.8
+Step on the gas and you feed it more fuel, so it fires harder and spins faster.
+
+### rocket ~fly ~launch ~thrust spaceship | How does a rocket fly?
+TITLE How a rocket flies
+ADD rocket rocket at=0,-0.5 thrust=0 label=Rocket
+A rocket carries everything it needs: fuel, and the oxygen to burn it.
+SET rocket thrust=1
+ADD flow gas from=0,-2 to=0,-3.4 speed=3 color=yellow label=Hot gas
+It burns them, and hot gas shoots out of the bottom at enormous speed.
+ADD arrow push from=1,-1 to=1,1.2 color=green label=Push up
+Throw something down that hard, and you get pushed up just as hard.
+ADD arrow weight from=-1,0.6 to=-1,-0.8 color=red label=Weight
+When that push is bigger than the rocket's weight, it lifts off.
+SET rocket at=0,0.6 thrust=1.7
+It doesn't push against the air or the ground, so it works in empty space too, even better.
+REMOVE weight
+ADD arrow light from=-1,0.6 to=-1,0 color=red label=Less weight
+And as the fuel burns away it gets lighter, so it speeds up more and more.
+
+### heart ~blood circulation ~pump ~beat ~vein ~artery | How does the heart work?
+TITLE The heart
+ADD ball right at=-0.6,0 size=1.2 color=cyan label=Right side
+ADD ball left at=0.6,0 size=1.2 color=red label=Left side
+Your heart is two pumps, side by side.
+ADD cloud lungs at=0,2.4 label=Lungs
+ADD line up points=-0.9,0.6;-1.7,1.5;-1,2.4
+ADD flow blue along=up color=cyan speed=1.2
+The right one sends used blood up to your lungs.
+ADD line down points=1,2.4;1.7,1.5;0.9,0.6
+ADD flow fresh along=down color=red speed=1.2 label=Fresh oxygen
+There it picks up oxygen, and comes back to the left side.
+ADD person body at=0,-2.6 label=Body
+ADD line out points=0.9,-0.6;1.8,-1.6;0.5,-2.6
+ADD flow give along=out color=red speed=1.2
+The left side is the strong one: it pushes that fresh blood through your whole body.
+ADD line home points=-0.5,-2.6;-1.8,-1.6;-0.9,-0.6
+ADD flow back along=home color=cyan speed=1.2
+Your body takes the oxygen, and the used blood flows home to the right side.
+SET right pulse=yes
+SET left pulse=yes
+Both squeeze together, about a hundred thousand times a day.
+Blood is always red, by the way; the blue here only shows where the oxygen is gone.
+
+### tide tides ~ocean ~sea ~moon ebb ~flood | Why are there tides?
+TITLE Tides
+ADD ball earth at=0,0 size=1.8 color=green label=Earth
+ADD ball sea at=0,0 size=2.3 color=cyan ghost=yes label=Ocean
+Here's the Earth, wrapped in its ocean.
+ADD ball moon at=4,0 size=0.6 color=grey label=Moon
+ADD arrow pull from=moon to=sea color=magenta label=Gravity
+The Moon pulls on it, and it pulls hardest on the side that's closest.
+SET sea stretch=1.3
+So the water there bulges toward the Moon.
+ADD arrow far at=-1.7,0 dir=left length=0.8 color=yellow label=Second bulge
+On the far side it pulls weakest, so the water is left behind, and there's a second bulge.
+SET earth spin=0.12
+The Earth turns underneath those two bulges, so your beach passes through both.
+That's why there are two high tides and two low tides almost every day.
+When the Sun pulls along the same line, the tides get extra strong.
+
+### wifi wi ~fi ~radio ~wireless ~bluetooth ~signal ~antenna ~router ~phone | How does Wi-Fi work?
+TITLE Wi-Fi
+ADD router router at=-3,0 label=Router
+ADD phone phone at=3,0 label=Phone
+Your router and your phone talk to each other with radio waves.
+ADD wave radio from=-2.1,0 to=2.4,0 height=0.45 length=1.1 speed=1.5 color=magenta label=Radio wave
+Radio is light, really, only with waves too long for your eyes.
+SET radio height=0.8
+To send a one, the router changes the wave a little.
+SET radio height=0.3
+To send a zero, it changes it another way.
+SET radio speed=2.5
+It does that many millions of times a second, and your phone reads the changes back into pictures and words.
+ADD plate wall at=0.3,0 width=2.4 height=0.6 color=grey rotate=90 label=Wall
+SET radio height=0.2
+A wall swallows part of the wave, so behind it the signal is weaker and slower.
+
+### derivative calculus ~slope ~function ~rate tangent differentiation | What is a derivative?
+TITLE The derivative
+ADD graph curve shape=parabola at=0,0 xlabel=Time ylabel=Distance
+Say this curve shows how far a car has gone.
+ADD line early points=-1.62,-1.11,0.1;0.18,-0.51,0.1 color=green label=Slow here
+Early on it's nearly flat: time passes, but the car hardly gets anywhere.
+ADD line late points=0.2,-0.45,0.1;1.6,0.7,0.1 color=magenta label=Fast here
+Later it's steep: in the same time, the car goes much further.
+SET late pulse=yes
+The derivative is just that steepness, at one single point.
+So for distance, the derivative is the speed: it's what your speedometer shows.
+Where the curve is flat it's zero, and where the curve goes down it's negative.
+Whenever you ask how fast something is changing right now, you're asking for a derivative.
+
+### photosynthesis ~plant ~leaf ~tree chlorophyll ~oxygen ~sugar ~grow | How does photosynthesis work?
+TITLE Photosynthesis
+ADD tree tree at=0,-0.6 size=1.6 label=Plant
+A plant makes its own food, out of almost nothing.
+ADD sun sun at=-3,2.4 size=1.2 label=Sun
+ADD flow light from=sun to=tree speed=2 color=yellow label=Light
+It catches sunlight with the green stuff in its leaves.
+ADD flow water from=0,-3.2 to=0,-2 speed=0.8 color=cyan label=Water
+Its roots drink water from the ground.
+ADD molecule co2 formula=CO2 at=3,1.6 size=0.8 label=Carbon dioxide
+ADD arrow in from=co2 to=tree color=grey
+And its leaves breathe in carbon dioxide from the air.
+SET tree glow=0.5
+With the energy of the light, it takes these apart and builds sugar from the pieces.
+SET tree glow=0
+ADD molecule o2 formula=O2 at=3,-1.2 size=0.8 label=Oxygen
+ADD arrow out from=tree to=o2 color=green
+What's left over is oxygen, and the plant lets it go.
+That leftover is what you're breathing right now.
+
+### ~black ~hole event horizon singularity | What is a black hole?
+TITLE Black hole
+ADD ball hole at=0,0 size=1.6 color=black label=Black hole
+A black hole is a huge weight squeezed into a tiny space.
+ADD ball edge at=0,0 size=2.2 color=magenta ghost=yes label=Event horizon
+Around it is a border, the event horizon: inside it, not even light is fast enough to get out.
+ADD planet star orbit=hole radius=3 speed=1 size=0.7 color=yellow ellipse=0.4 label=Star
+From far away it's no monster: stars circle it, just like planets circle the Sun.
+ADD planet gas orbit=hole radius=1.6 speed=2.5 size=0.25 color=red
+ADD planet gas2 orbit=hole radius=1.9 speed=2.2 size=0.25 color=yellow label=Hot gas
+But gas that comes too close whirls around it, gets glowing hot, and that's the glow we see.
+SET hole pulse=yes
+Most of them are what's left when a very big star runs out of fuel and falls in on itself.
+There's one at the center of our galaxy, four million times as heavy as the Sun.
+
+### ~hash ~table ~map ~dictionary ~lookup ~key ~bucket | How does a hash table work?
+TITLE Hash table
+ADD layers shelf items=0,1,2,3,4 direction=up colors=white,white,white,white,white at=2.4,0 width=1.6 height=3.6 label=Boxes
+A hash table is a row of numbered boxes.
+ADD text key text=anna at=-3.4,1
+Say you want to store Anna's phone number.
+ADD gear hash teeth=14 speed=1 at=-1,0 color=magenta label=Hash function
+ADD arrow in from=-2.8,0.7 to=-1.9,0.2
+A little formula, the hash function, turns her name into a number, say three.
+ADD arrow go from=hash to=1.5,0.7 color=green label=Box 3
+So Anna goes straight into box three.
+SET go pulse=yes
+To find her again, you run the same formula, get three again, and look in just that one box.
+No searching, no matter if there are ten names or ten million.
+ADD text clash text=ben at=-3.4,-1
+Sometimes two names land in the same box, and then that box simply keeps a short list.
+
+### sky ~blue sunset scatter scattering ~atmosphere rayleigh ~why ~red | Why is the sky blue?
+TITLE Why the sky is blue
+ADD sun sun at=-3.8,1.6 label=Sun
+Sunlight looks white, but it's all colors mixed together.
+ADD flow red from=-3,1.3 to=3.4,-0.7 color=red speed=1.6 label=Red light
+ADD flow blue from=-3,1 to=0,0 color=cyan speed=1.6 label=Blue light
+Each color is a wave: red waves are long, blue ones are short.
+ADD ball air at=0,0 size=0.6 color=white label=Air
+Up in the sky, light runs into the tiny molecules of the air.
+ADD flow b1 from=0.2,0.3 to=1.2,2 color=cyan speed=1.4
+ADD flow b2 from=-0.2,-0.3 to=-1.2,-2 color=cyan speed=1.4
+ADD flow b3 from=0.3,0 to=2.6,1 color=cyan speed=1.4 label=Scattered
+Long red waves mostly go straight on, but short blue ones get thrown off in all directions.
+ADD eye you at=0,-2.8 label=You
+So wherever you look up, blue light is coming at you from there.
+In the evening the light has so much air to cross that the blue is lost on the way, and only the red is left.
+
+### internet ~website web ~page ~server ~packet ~request ~data ~router ~load ~browser | How does the internet work?
+TITLE The internet
+ADD computer you at=-3.4,0 label=You
+ADD server site at=3.4,0 label=Website
+A website is just files on another computer, somewhere in the world.
+ADD router r1 at=-1.2,1.3 size=0.7 label=Router
+ADD router r2 at=1.2,1.3 size=0.7
+ADD router r3 at=0,-1.4 size=0.7
+Between you and it are many routers, computers that only pass things on.
+ADD line a from=you to=r1
+ADD line b from=r1 to=r2
+ADD line c from=r2 to=site
+ADD flow ask along=a,b,c color=yellow speed=1.8 label=Request
+When you open a page, your computer sends out a small message: please give me this page.
+ADD line d from=site to=r3
+ADD line e from=r3 to=you
+ADD flow answer along=d,e color=cyan speed=1.8 label=Packets
+The website cuts the page into thousands of little packets and sends them back.
+Each packet finds its own way, and if one road is broken, they take another.
+Your computer puts them back in order, and that takes less than a blink.
+
+### neural ~network ai ~artificial ~intelligence learning neuron ~deep ~model | How does a neural network work?
+TITLE Neural network
+ADD ball a1 at=-3,1 size=0.6 color=cyan label=Picture
+ADD ball a2 at=-3,-1 size=0.6 color=cyan
+ADD ball b1 at=0,1.7 size=0.6 color=yellow
+ADD ball b2 at=0,0 size=0.6 color=yellow
+ADD ball b3 at=0,-1.7 size=0.6 color=yellow
+ADD ball c1 at=3,0 size=0.8 color=magenta label=It's a cat
+A neural network is a lot of tiny calculators, lined up in layers.
+ADD line l1 from=a1 to=b1
+ADD line l2 from=a1 to=b2
+ADD line l3 from=a2 to=b2
+ADD line l4 from=a2 to=b3
+ADD line m1 from=b1 to=c1
+ADD line m2 from=b2 to=c1
+ADD line m3 from=b3 to=c1
+Every one is connected to the next layer, and each connection has a strength.
+ADD flow go along=l1,l2,l3,l4,m1,m2,m3 speed=1.4 color=red
+You put numbers in on the left, say the dots of a picture, and they get multiplied and added on their way.
+SET c1 glow=1
+On the right comes an answer: it's a cat.
+SET go reverse=yes
+At first it guesses wrong, so you send the mistake back and nudge every strength a little.
+SET go reverse=no
+Do that millions of times, and it gets good at it.
+Nobody writes the rules down; they end up in those strengths.
+
+### ~water cycle rain ~cloud evaporation ~weather | Where does rain come from?
+TITLE The water cycle
+ADD box sea at=-2.4,-1.6 width=3 height=0.8 color=cyan label=Sea
+ADD sun sun at=-3.6,2.2 label=Sun
+The Sun warms the sea all day long.
+ADD flow vapor from=-2.4,-1 to=-0.6,1.4 color=white speed=0.8 label=Vapor
+Some of the water turns into vapor, a gas you can't see, and rises.
+ADD cloud cloud at=0.4,1.9 size=1.2 label=Cloud
+High up it's cold, so it turns back into tiny drops, and together they make a cloud.
+ADD cone hill at=2.4,-1 size=2 color=green label=Land
+ADD flow rain from=0.8,1.2 to=1.9,-0.4 color=cyan speed=1.8 label=Rain
+When the drops get too heavy, they fall as rain.
+ADD flow river from=1.6,-1.5 to=-0.9,-1.7 color=cyan speed=1 label=River
+Rivers carry it back to the sea, and it starts again.
+The water in your glass has been going around like this for billions of years.
+
+### plane airplane aeroplane fly ~flight ~wing lift aircraft ~jet | How do planes fly?
+TITLE How planes fly
+ADD airplane plane at=0,0 size=1.2 label=Plane
+An airliner weighs as much as fifty cars, and still the air carries it.
+ADD arrow weight at=0.2,-0.4 dir=down length=1.3 color=red label=Weight
+Its weight pulls it down, all the time.
+ADD arrow thrust at=-1.4,0 dir=left length=1.2 color=yellow label=Engines
+The engines push it forward, fast.
+ADD flow over from=-3.6,0.7 to=3.4,0.4 color=cyan speed=2.6 label=Air
+ADD flow under from=-3.6,-0.9 to=3.4,-1.5 color=cyan speed=1.8
+So air streams past the wings, and they're tilted and curved to push that air down.
+ADD arrow lift at=-0.2,0.5 dir=up length=1.6 color=green label=Lift
+Push air down, and the air pushes you up: that's lift.
+SET over speed=3.5
+SET under speed=2.6
+SET lift pulse=yes
+The faster it goes, the more lift there is, which is why it needs a runway first.
+You feel the same when you hold your hand out of a car window and tilt it.
+
+### volcano volcanoes erupt eruption ~lava ~magma | How do volcanoes erupt?
+TITLE Volcano
+ADD cone mountain at=0,0.2 size=3 color=grey ghost=yes label=Volcano
+A volcano is a mountain with a pipe that leads deep into the Earth.
+ADD ball magma at=0,-2.3 size=1.4 color=red label=Magma
+Down there sits magma: rock so hot that it melted.
+SET magma pulse=yes
+It's lighter than the rock around it, so it wants to rise, and it's full of gas, like a shaken bottle of soda.
+ADD line pipe points=0,-1.6;0,1.7 color=red
+ADD flow rise along=pipe color=yellow speed=0.8 label=Gas bubbles
+As it climbs, the pressure drops, and the gas starts to bubble.
+SET rise speed=3
+ADD cloud ash at=0,3 color=grey label=Ash
+The bubbles push harder and harder, until everything bursts out of the top.
+ADD flow lava from=0.2,1.6 to=1.6,-1.2 color=red speed=0.8 label=Lava
+Once it's outside, the magma is called lava, and it runs down the side.
+Thick magma traps its gas and explodes; thin magma just flows out calmly.
+
+### vaccine vaccines vaccination ~immune ~antibody ~virus ~shot | How do vaccines work?
+TITLE Vaccines
+ADD person you at=-3,0 label=You
+A vaccine is a training for your body.
+ADD ball piece at=-0.6,1.2 size=0.6 color=red label=Harmless piece
+It shows your body a harmless piece of a virus, or a dead one.
+ADD ball cell at=1.4,1.2 size=1 color=cyan label=Defense cell
+ADD arrow look from=cell to=piece color=grey
+Your defense cells find it and learn exactly what it looks like.
+REMOVE look
+ADD flow anti from=cell to=piece color=yellow speed=1 label=Antibodies
+They build antibodies, little keys that fit only that shape and lock onto it.
+REMOVE anti
+REMOVE piece
+SET cell label=Memory cell glow=1
+The piece is soon gone, but some of the cells remember it for years.
+ADD ball virus at=-0.6,-1.2 size=0.9 color=red label=Real virus
+ADD flow fight from=cell to=virus color=yellow speed=3
+When the real virus comes, they know it at once and swamp it before it can spread.
+Without the training, that would take a week or two, and in that time you'd be sick.
+
+### gravity gravitation ~fall ~falling ~weight ~mass ~newton ~einstein ~attraction | What is gravity?
+TITLE Gravity
+ADD ball earth at=0,-1.6 size=2.6 color=cyan label=Earth
+ADD ball apple at=0,2 size=0.5 color=red label=Apple
+Everything that weighs something pulls on everything else, and that pull is gravity.
+ADD arrow pull from=apple toward=earth length=1 color=green label=Pull
+The Earth is huge, so its pull on this apple is strong.
+SET apple at=0,0.1
+Let go of it, and it falls, faster every moment.
+ADD arrow back from=1.5,-1 to=1.5,-0.2 color=magenta label=Pulls back
+The apple pulls on the Earth just as hard, but the Earth is far too heavy to notice.
+SET apple at=0,2.2
+SET pull length=0.5
+Go twice as far away, and the pull is only a quarter as strong.
+A feather and a hammer fall equally fast, if there's no air in the way.
+Einstein saw it another way: weight bends space, and things just follow the bend.
+
+### magnet magnetism magnetic ~pole ~iron ~compass ~attract | How does a magnet work?
+TITLE Magnets
+ADD magnet magnet at=0,0
+A magnet has two ends, a north pole and a south pole.
+ADD field field around=magnet label=Magnetic field
+Around it is a field: it leaves at the north pole and comes back in at the south pole.
+SET magnet pulse=yes
+It comes from the electrons inside: every one of them is a tiny magnet itself.
+SET magnet pulse=no
+In most things they point every which way and cancel out; in a magnet they line up.
+SET field strength=2
+The more of them line up, the stronger it gets.
+ADD magnet other at=4.6,0 label=Another magnet
+ADD arrow a from=1.2,0 to=2,0 color=green
+ADD arrow b from=3.4,0 to=2.6,0 color=green
+Put a north pole next to a south pole, and they pull each other in.
+Cut a magnet in half and you don't get a single pole; you get two smaller magnets.

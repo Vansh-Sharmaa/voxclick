@@ -23,6 +23,7 @@ public sealed class LatencyTrace
 
     private readonly Stopwatch _clock = Stopwatch.StartNew();
     private readonly List<(string Stage, double Ms)> _marks = new(12);
+    private readonly Dictionary<string, double> _metrics = new(StringComparer.Ordinal);
     private readonly HashSet<string> _once = new(StringComparer.Ordinal);
     private readonly string _label;
     private readonly LatencyTrace? _parent;
@@ -55,6 +56,12 @@ public sealed class LatencyTrace
     public static void MarkCurrentFirstAction()
     {
         try { Current?.MarkFirstAction(); } catch { }
+    }
+
+    /// <summary>Accumulates a numeric cost (ms, bytes, call count) on the active trace.</summary>
+    public static void AddCurrentMetric(string key, double value)
+    {
+        try { Current?.AddMetric(key, value); } catch { }
     }
 
     /// <summary>Starts a trace that is not attached to an outer trace.</summary>
@@ -166,6 +173,39 @@ public sealed class LatencyTrace
         }
     }
 
+    /// <summary>Adds a numeric metric to this trace (summed across repeated calls).</summary>
+    public void AddMetric(string key, double value)
+    {
+        if (string.IsNullOrEmpty(key) || double.IsNaN(value) || double.IsInfinity(value)) return;
+        lock (_metrics)
+        {
+            _metrics[key] = _metrics.TryGetValue(key, out var prev) ? prev + value : value;
+        }
+    }
+
+    public double Metric(string key)
+    {
+        lock (_metrics) return _metrics.TryGetValue(key, out var value) ? value : 0;
+    }
+
+    /// <summary>Compact "key=value" suffix for the startup-log budget line.</summary>
+    public string MetricsSummary()
+    {
+        lock (_metrics)
+        {
+            if (_metrics.Count == 0) return string.Empty;
+            var parts = new List<string>(_metrics.Count);
+            foreach (var kv in _metrics.OrderBy(k => k.Key, StringComparer.Ordinal))
+            {
+                var v = kv.Key.EndsWith("_bytes", StringComparison.Ordinal) || kv.Key.EndsWith("_count", StringComparison.Ordinal)
+                    ? Math.Round(kv.Value).ToString("F0")
+                    : Math.Round(kv.Value, 1).ToString("F1");
+                parts.Add(kv.Key + "=" + v);
+            }
+            return " | " + string.Join(" ", parts);
+        }
+    }
+
     public string Summary()
     {
         var sb = new StringBuilder();
@@ -189,7 +229,7 @@ public sealed class LatencyTrace
     /// </summary>
     public void Log(string label)
     {
-        var summary = Summary();
+        var summary = Summary() + MetricsSummary();
         LastSummary = $"{label}: {summary}";
         try { StartupLog.Note("latency " + label, summary); } catch { }
         if (!Verbose) return;

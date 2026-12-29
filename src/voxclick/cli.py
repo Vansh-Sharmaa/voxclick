@@ -2056,6 +2056,26 @@ def build_parser() -> argparse.ArgumentParser:
     vi.add_argument("--json", action="store_true")
     vi.set_defaults(func=cmd_voice_id)
 
+    jb = sub.add_parser("job", help="job workspaces: list, show, record structured results, resume waits")
+    jb.add_argument("--config", help="TOML config path")
+    jsub = jb.add_subparsers(dest="job_action")
+    jl = jsub.add_parser("list", help="list job workspaces (newest first)")
+    jl.add_argument("--json", action="store_true")
+    js = jsub.add_parser("show", help="show one job workspace")
+    js.add_argument("job_id")
+    js.add_argument("--json", action="store_true")
+    jr = jsub.add_parser("record", help="record an agent message with structured blocks")
+    jr.add_argument("job_id")
+    jr.add_argument("--text", default="", help="agent message text")
+    jr.add_argument("--file", help="read the agent message from a markdown file")
+    jr.add_argument("--no-finalize", action="store_true")
+    jr.add_argument("--json", action="store_true")
+    jres = jsub.add_parser("resume", help="resolve a WAIT_FOR when a URL matches")
+    jres.add_argument("job_id")
+    jres.add_argument("--url", default="")
+    jres.add_argument("--json", action="store_true")
+    jb.set_defaults(func=cmd_job)
+
     dc = sub.add_parser("document", help="read a whole PDF, Word, Excel, PowerPoint or text file (redacted)")
     dc.add_argument("path")
     dc.add_argument("--structured", action="store_true", help="return structured sheets/pages/sections")
@@ -3808,6 +3828,118 @@ def cmd_voice_id(args) -> int:
     else:
         print(json.dumps(out))
     return 0
+
+
+def cmd_job(args) -> int:
+    """Job workspaces: list, show, record structured agent output, resume waits."""
+    from .job_workspace import JobWorkspace
+    from .result_protocol import parse_output, record_output, resume_check, waiting
+
+    cfg = _config_from_args(args)
+    action = getattr(args, "job_action", None) or "list"
+    jobs_dir = Path(cfg.data_dir) / "jobs"
+
+    def _list() -> list[dict]:
+        if not jobs_dir.is_dir():
+            return []
+        rows = []
+        for entry in jobs_dir.iterdir():
+            if not entry.is_dir():
+                continue
+            jid = entry.name.rsplit("-", 1)[-1]
+            ws = JobWorkspace.open(cfg.data_dir, jid)
+            if ws is None:
+                continue
+            title = ws.objective or entry.name
+            try:
+                first = ws.report_path.read_text(encoding="utf-8").splitlines()[0].lstrip("# ").strip()
+                if first:
+                    title = first
+            except (OSError, IndexError):
+                pass
+            wait = waiting(ws)
+            rows.append({
+                "id": ws.job_id,
+                "title": title,
+                "status": "waiting" if wait else ws.status,
+                "path": str(ws.root),
+                "waiting": wait,
+                "mtime": entry.stat().st_mtime,
+            })
+        rows.sort(key=lambda r: r["mtime"], reverse=True)
+        for row in rows:
+            row.pop("mtime", None)
+        return rows
+
+    if action == "list":
+        rows = _list()
+        if args.json:
+            print(json.dumps({"jobs": rows}, indent=2))
+        elif not rows:
+            print("no job workspaces")
+        else:
+            for row in rows:
+                flag = " [waiting]" if row["waiting"] else ""
+                print(f"{row['id']}  {row['title']}  ({row['status']}){flag}")
+        return 0
+
+    ws = JobWorkspace.open(cfg.data_dir, args.job_id)
+    if ws is None:
+        print(f"job: no workspace for {args.job_id}", file=sys.stderr)
+        return 2
+
+    if action == "show":
+        wait = waiting(ws)
+        payload = {
+            "id": ws.job_id,
+            "path": str(ws.root),
+            "status": "waiting" if wait else ws.status,
+            "objective": ws.objective,
+            "events": ws.read_events(),
+            "steps": ws.read_steps(),
+            "waiting": wait,
+            "report": ws.report_path.read_text(encoding="utf-8") if ws.report_path.is_file() else "",
+        }
+        if args.json:
+            print(json.dumps(payload, indent=2))
+        else:
+            print(f"{payload['id']}  {payload['objective']}  ({payload['status']})")
+            print(payload["path"])
+            if wait:
+                print(f"waiting: {wait.get('step', '')}")
+        return 0
+
+    if action == "record":
+        if args.file:
+            text = Path(args.file).expanduser().read_text(encoding="utf-8")
+        else:
+            text = args.text or ""
+        if not text.strip():
+            print("job record: empty text (use --text or --file)", file=sys.stderr)
+            return 2
+        parsed = record_output(ws, text, finalize=not bool(args.no_finalize))
+        if args.json:
+            print(json.dumps(parsed.to_dict(), indent=2))
+        else:
+            card = parsed.result_card(title=ws.objective)
+            print(card.get("outcome", ""))
+            for row in card.get("list", []):
+                print(f"  - {row.get('text', '')} {row.get('detail', '')}".rstrip())
+            for item in card.get("next_actions", []):
+                print(f"  next: {item}")
+            print(f"workspace: {ws.root}")
+        return 0
+
+    if action == "resume":
+        ok = resume_check(ws, args.url)
+        if args.json:
+            print(json.dumps({"resumed": ok, "id": ws.job_id}, indent=2))
+        else:
+            print("resumed" if ok else "no matching WAIT_FOR")
+        return 0 if ok else 1
+
+    print(f"job: unknown action {action}", file=sys.stderr)
+    return 2
 
 
 def cmd_document(args) -> int:

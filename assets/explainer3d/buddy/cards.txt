@@ -1,0 +1,2564 @@
+What Buddy knows about each 3D model that comes with it: its parts, a few facts, and the Wikipedia articles behind them.
+The card goes to the AI that explains the model, and packed.js has the places of the names on the model.
+Part x,y: what it does. x,y is in the model's front picture, 0 to 1000. "in <mesh>" picks a piece behind another one, "in inside" what's behind its own glass.
+- a fact    = the articles; every number and name was compared with them
+
+## human brain | 7a27c17fd6c0488bb31ab093236a47fb
+Frontal lobe 470,440: plans, decides, starts movements, and helps you speak
+Temporal lobe 590,670: hears, understands words and helps store memories
+Longitudinal fissure 365,415: the deep groove between the left and right half
+Cerebellum 440,680: keeps movements smooth and in balance
+Brainstem 505,770: runs breathing and heartbeat, and joins the brain to the spinal cord
+- An adult brain weighs about 1.2 to 1.4 kilograms, around 2% of the body, but uses about 20% of its energy.
+- It has roughly 86 billion neurons.
+- The folds fit a much larger surface into the skull.
+- The two halves talk through a thick bundle of fibers, the corpus callosum.
+= Human brain; Cerebellum; Brainstem
+
+## lungs | 2706caba9679481bb809f141f87d7c14
+Larynx 470,240: the voice box; it also keeps food out of the airway
+Trachea 490,400: the windpipe, held open by C-shaped rings of cartilage
+Bronchus 481,508: the branch of the windpipe that goes into one lung
+Right lung 370,480: the bigger one, with three lobes
+Middle lobe 370,730: only the right lung has one
+Left lung 620,550: a bit smaller, with two lobes, to leave room for the heart
+Cardiac notch 535,730: the dent in the left lung where the heart sits
+- The airways split again and again and end in hundreds of millions of tiny air sacs, the alveoli.
+- In the alveoli oxygen goes into the blood and carbon dioxide comes out.
+- Lungs have no muscles to breathe with: the diaphragm below them and the muscles between the ribs do the work.
+= Lung; Trachea; Pulmonary alveolus
+
+## human eye | b8f2a3bca4d24330aa088c029a57ac95
+Cornea 148,437: the clear front; it bends the light the most
+Lens 185,440: does the fine focus by changing its shape
+Ciliary body 207,340: a ring of muscle; when it tightens, the lens gets rounder, for seeing things up close
+Retina 400,550: the back wall, where light becomes nerve signals
+Optic nerve 570,526: about a million fibers that lead to the brain
+Blood vessels 742,568: bring oxygen to the retina
+Sclera 453,667: the white, tough outside
+- The cornea does about two thirds of the focusing.
+- The picture on the retina is upside down; the brain sorts it out.
+- The retina has about 100 million rods for dim light and about 7 million cones for color.
+- Where the optic nerve leaves there's no retina: that's the blind spot, and the brain fills it in.
+- With age the lens gets stiff, so people need reading glasses.
+= Human eye; Retina; Blind spot (vision); Presbyopia
+
+## human skeleton | 5f28b52cab3e439490727e0aede55a6b
+Skull 503,163: protects the brain
+Rib cage 481,342: protects the heart and lungs, and moves when you breathe
+Spine 505,417: holds the body up and protects the spinal cord
+Humerus 452,330: the upper arm bone
+Pelvis 478,455: carries the upper body and passes its weight to the legs
+Femur 472,550: the thigh bone, the longest and strongest bone in the body
+Tibia 487,717: the shin bone, which carries most of the weight below the knee
+- An adult has about 206 bones; a baby starts with around 270, and some grow together.
+- The smallest bone, the stapes, is in the ear.
+- Bone marrow inside the bones makes blood cells.
+- Bones also store calcium.
+= Human skeleton; Femur; Bone
+
+## kidney | 686992c2a7fb456eaa8997b0366f4062
+Cortex 331,317: the outer layer, where the blood is filtered
+Renal pyramid 369,438: collects the urine and leads it inward; together the pyramids are the medulla
+Renal pelvis 462,558: the funnel where urine gathers
+Renal artery 637,550: brings in blood to be cleaned
+Renal vein 569,558: takes the cleaned blood away
+Ureter 559,750: the tube that carries urine to the bladder
+Capsule 296,483: the tough skin around the kidney
+- Each kidney has about a million tiny filters, the nephrons.
+- The two kidneys filter about 180 liters of fluid a day, and take nearly all of it back: only 1 to 2 liters become urine.
+- They also control salt, water and blood pressure.
+= Kidney; Nephron; Renal physiology
+
+## liver | d0bce1a8e16a4b69b5b235e4248b2d19
+Right lobe 288,550: the bigger part of the liver
+Left lobe 700,550: the smaller, thinner part, which reaches over the stomach
+Falciform ligament 578,483: the thin band that ties the liver to the front of the belly
+Gallbladder 319,758: stores bile until there's fat to digest
+- It's the heaviest organ inside the body, about 1.5 kilograms.
+- It makes bile, stores sugar as glycogen, and breaks down poisons and medicines.
+- Blood comes in from two sides: the hepatic artery, and the portal vein with nutrients from the gut.
+- It can grow back after a part has been taken away.
+= Liver; Gallbladder; Liver regeneration
+
+## stomach | f4ccc8dd0f124d2d9f1d8d4db676e217
+Esophagus 510,217: the tube that brings food down from the mouth
+Fundus 637,317: the dome at the top, where gas collects
+Corpus 637,517: the main room, where food is churned with acid
+Antrum 487,590: grinds the food and pushes it to the exit
+Pylorus 437,517: the ring of muscle that lets out a little at a time
+Duodenum 340,617: the first part of the small intestine
+- The stomach makes hydrochloric acid and pepsin, which starts breaking down protein.
+- A layer of mucus keeps the acid from digesting the stomach itself.
+- It usually holds about one liter and can stretch to much more.
+- Most nutrients are taken up later, in the small intestine.
+= Stomach; Gastric acid; Duodenum
+
+## digestive system | f78ce703805f49d3b732e37be5b93188
+Esophagus 505,330: squeezes food down to the stomach
+Liver 475,533: makes bile, which helps digest fat
+Stomach 540,560: mixes food with acid
+Large intestine 575,680: takes back water and forms the stool
+Small intestine 500,683: takes nearly all the nutrients into the blood
+Rectum 515,795: holds the stool until it leaves
+- Food is moved along by waves of muscle, called peristalsis.
+- The small intestine is the longest part, about 6 meters; the large one is about 1.5 meters.
+- Tiny fingers, the villi, give the small intestine a much larger surface.
+= Human digestive system; Small intestine; Large intestine
+
+## human ear | f80bda64666c4b8aaac8f63b7b82a0a0
+Eardrum 381,517: shakes when sound hits it
+Malleus 372,380: the hammer, a tiny bone fixed to the eardrum
+Incus 406,408: the anvil, which passes the shaking on to the third bone, the stapes
+Cochlea 456,500: the snail-shaped tube that turns the shaking into nerve signals
+Semicircular canal 569,342: senses turning, for your balance
+Vestibulocochlear nerve 662,508: carries hearing and balance to the brain
+Facial nerve 662,467: runs right past the ear and moves the muscles of the face
+- This is the inside of an ear: the middle and inner ear, without the part you see outside.
+- The three little bones pass sound from the air to the fluid in the cochlea and make it stronger.
+- Hair cells in the cochlea turn the movement into nerve signals, and in people they don't grow back.
+- Each place along the cochlea answers to its own pitch.
+= Ear; Cochlea; Semicircular canals; Ossicles
+
+## tooth | e5ddce218ebc4d16b45b057a418c0c56
+Crown 425,383: the part you see, covered in enamel
+Cusp 500,183: a point on top that crushes food
+Fissure 431,258: a groove where food gets stuck and cavities like to start
+Neck 550,558: where the enamel ends, at the gum
+Root 600,733: sits in the jawbone and holds the tooth
+- Enamel is the hardest stuff in the body, and it can't grow back.
+- Under the enamel is dentin, and in the middle the pulp, with nerves and blood vessels.
+- Adults have 32 teeth with the wisdom teeth, children 20 milk teeth.
+- Cavities come from acid that bacteria make out of sugar.
+= Human tooth; Tooth enamel; Tooth decay
+
+## hand bones | 3d76f4ad075f4da28cbd70ef19966603
+Distal phalanx 451,175: the bone of a fingertip
+Middle phalanx 469,258: the middle bone of a finger; the thumb has none
+Proximal phalanx 487,400: the finger bone closest to the palm
+Metacarpal 500,583: one of five long bones in the palm
+Carpal bones 500,797: eight small bones that make the wrist bend
+Thumb 612,550: only has two finger bones, and can touch the other fingers
+- A hand has 27 bones: 8 in the wrist, 5 in the palm and 14 in the fingers.
+- There are no muscles in the fingers that bend them: tendons pull, mostly from muscles in the forearm.
+- The two hands together have about a quarter of all the bones in the body.
+= Hand; Carpal bones; Metacarpal bones
+
+## spine | 306f37556b3e40ed9fb4bbfa819f35e2
+Thoracic vertebra 502,308: a chest vertebra; the ribs are attached to these
+Lumbar vertebra 494,633: a big one in the lower back, which carries the most weight
+Intervertebral disc 492,543: a soft cushion that takes up shocks
+Spinous process 525,450: the bump you can feel along your back
+Sacrum 497,742: five vertebrae grown together, joined to the pelvis
+- This model shows the lower part, without the neck.
+- A person usually has 33 vertebrae: 7 in the neck, 12 in the chest, 5 in the lower back, and the ones grown together in the sacrum and tailbone.
+- The spinal cord runs through a canal inside the vertebrae.
+- Discs lose a bit of water during the day, so you're slightly taller in the morning.
+= Vertebral column; Intervertebral disc; Sacrum
+
+## internal organs | 035316622877438cb62de673b8f19217
+Liver 425,283: cleans the blood and makes bile
+Stomach 550,350: mixes food with acid
+Esophagus 545,158: brings food from the mouth
+Gallbladder 432,413: stores bile
+Large intestine 500,487: takes back water and forms the stool
+Small intestine 487,617: takes the nutrients into the blood
+Appendix 432,750: a small dead-end pouch at the start of the large intestine
+- These are the organs of the belly; the heart and lungs aren't in this model.
+- The liver sits on your right side, the stomach mostly on your left.
+- The small intestine is about 6 meters long, folded up.
+= Abdomen; Human digestive system; Appendix (anatomy)
+
+## muscular system | e402d3d541eb4b199c57d5410f5d3c57
+Deltoid 441,283: lifts the arm
+Pectoralis major 465,300: the big chest muscle, pulls the arm forward and in
+Biceps 429,342: bends the elbow
+Rectus abdominis 490,425: the abs, bends the body forward
+Quadriceps 475,542: four muscles that straighten the knee
+Ribs 537,317: on this side the outer muscles are taken away to show what's below
+- The body has more than 600 muscles that you can move on purpose.
+- A muscle can only pull, never push, so they work in pairs, like biceps and triceps.
+- Muscles are about 40% of an adult's weight.
+- Tendons tie muscles to bones.
+= Skeletal muscle; Muscular system; Deltoid muscle
+
+## dna | 746f0754e7cb45a4b54840e1b858b01d
+Base pair 494,355: two letters that fit together: A with T, or C with G
+Sugar-phosphate backbone 531,317: the strong outside of the ladder, made of sugar and phosphate
+- DNA is a double helix: two strands twisted around each other.
+- The order of the letters is the instruction for building proteins.
+- The human genome has about 3 billion base pairs, spread over 23 pairs of chromosomes.
+- Stretched out, the DNA of one cell is about 2 meters long.
+- Before a cell divides, the strands come apart and each one is the pattern for a new copy.
+= DNA; Human genome; Base pair
+
+## animal cell | ddc40bb0900544959f02d3ff83c32615
+Nucleus 531,242: keeps the DNA
+Nucleolus 527,313: makes the parts of ribosomes
+Endoplasmic reticulum 362,342: folded sheets where proteins and fats are made
+Golgi apparatus 587,467: packs proteins and sends them where they belong
+Mitochondrion 350,452: makes most of the cell's energy, as ATP
+Lysosome 235,403: breaks down waste
+Centriole 305,410: helps pull the chromosomes apart when the cell divides
+Cell membrane 500,717: decides what gets in and out
+- Most animal cells are 10 to 30 micrometers wide, too small to see with the eye.
+- Unlike plant cells, they have no cell wall and no chloroplasts.
+- Mitochondria have a bit of DNA of their own.
+= Cell (biology); Eukaryote; Mitochondrion
+
+## neuron | ba9d5124d7bf422a93dc5ab3fd932a13
+Cell body 381,475: keeps the cell alive and adds up the incoming signals
+Dendrite 412,267: a branch that receives signals from other neurons
+Axon 475,658: the wire that carries the signal away
+Axon terminals 725,742: the ends, which pass the signal on to the next cell
+- A signal is a short electric pulse, the action potential.
+- At the gap between two neurons, the synapse, the signal is usually passed on with chemicals.
+- Many axons are wrapped in myelin, which makes the signal faster: up to about 120 meters per second.
+- The longest axons, from the lower back to the toes, are about a meter long.
+= Neuron; Axon; Action potential; Myelin
+
+## elephant | a8e7e10f005f4baab0a2f5079d759fcd
+Trunk 656,675: nose and upper lip in one: it smells, drinks, grabs and trumpets
+Tusk 812,558: a front tooth that never stops growing, for digging and lifting
+Ear 550,317: full of blood vessels; flapping cools the elephant down
+Foot 487,800: has a fat cushion under it that spreads the weight
+Tail 229,483: chases flies away
+- Elephants are the largest animals on land; a big African bull weighs about 6 tonnes.
+- A trunk has no bones, but tens of thousands of small muscle bundles.
+- They live in family groups led by an older female.
+- They're pregnant for about 22 months, longer than any other mammal.
+= Elephant; African bush elephant
+
+## tiger | fc2c7fd74dd04e39935803b884c77258
+Stripes 625,433: hide it in tall grass; no two tigers have the same
+Ear 240,328: hears prey, and has a white spot on the back
+Front paw 200,658: has claws that can be pulled in
+Hind leg 637,642: strong enough for long leaps
+Tail 737,583: helps keep balance in tight turns
+- The tiger is the largest of the cats; a big male can weigh over 250 kilograms.
+- It hunts alone, mostly at night, by sneaking up close.
+- Even its skin is striped, not only the fur.
+- Unlike most cats, tigers like water and swim well.
+- Only a few thousand live in the wild.
+= Tiger
+
+## horse | 791844e912d0460d8e8951891158c696
+Muzzle 150,383: soft lips that sort out the good grass
+Withers 425,275: the top of the shoulders, where a horse's height is measured
+Croup 662,300: the strong hindquarters that push it forward
+Knee 354,683: the front knee is really the horse's wrist
+Hock 694,667: really its heel: the horse walks on tiptoe
+Hoof 650,805: one big toe with a thick nail
+Tail 769,583: chases flies and shows its mood
+- A horse walks on a single toe on each foot.
+- It can sleep standing up, but lies down for deep sleep.
+- Its eyes are among the largest of any land mammal, on the sides of the head, so it sees almost all the way around.
+- Horses were tamed more than 4,000 years ago, on the steppes of Eurasia.
+= Horse; Domestication of the horse; Horse anatomy
+
+## giraffe | 522c042aad9f4348a74c2985ec3f99f9
+Neck 531,367: has only seven bones, as many as yours
+Ossicones 547,242: bony horns covered in skin
+Coat pattern 487,475: every giraffe has its own; the patches also help lose heat
+Leg 454,683: a kick can kill a lion
+Tail 509,633: ends in a tuft that chases flies
+Hoof 491,758: about as wide as a dinner plate
+- It's the tallest animal on land: males grow to over 5 meters.
+- The heart weighs about 11 kilograms and needs about twice our blood pressure to reach the head.
+- Its tongue is around 45 centimeters long and pulls leaves off thorny trees.
+- It sleeps very little, only a few hours a day.
+= Giraffe
+
+## wolf | e319f122c2474d3186b841b019fb0edd
+Ear 206,258: turns to follow sounds
+Eye 190,360: sees well in the dark
+Muzzle 156,425: a nose far better than ours, and jaws that crack bones
+Paw 266,800: big, and spreads on snow
+Hind leg 637,550: made for trotting for hours
+Tail 750,442: shows mood and rank
+- The wolf is the largest wild member of the dog family, and dogs come from ancient wolves.
+- Most packs are a family: two parents and their young.
+- Howling keeps the pack together and other packs away.
+- It hunts large animals like deer and moose together with its pack.
+= Wolf; Origin of the domestic dog
+
+## great white shark | f0a53b38eaf948b59e0b650b111f644e
+Snout 131,527: has tiny organs that feel the electricity of living prey
+Teeth 187,568: jagged like a saw, in rows; lost ones are replaced
+Eye 170,528: rolls back for protection when it bites
+Gill slits 334,517: five on each side, take oxygen from the water
+Dorsal fin 487,367: keeps it from rolling over
+Pectoral fin 425,642: lifts and steers, like the wings of a plane
+Caudal fin 787,417: the tail, which pushes it forward
+- Females grow to about 5 or 6 meters, bigger than males.
+- Its skeleton is made of cartilage, not bone.
+- It keeps its muscles warmer than the water, which makes it fast.
+- It has to keep swimming to breathe.
+= Great white shark; Shark
+
+## blue whale | d24d19021c724c3a9134eebcb76b0e0f
+Throat grooves 237,525: stretch like an accordion to take in a huge gulp of water
+Blowhole 272,408: its nose, on top of the head; the spout can be about 10 meters high
+Eye 329,480: small for its size
+Flipper 481,583: steers
+Dorsal fin 612,387: very small, and far back
+Fluke 812,505: the tail, moved up and down to swim
+- It's the largest animal known to have ever lived: up to about 30 meters and well over 100 tonnes.
+- It eats almost only krill, tonnes of it a day in the feeding season.
+- Instead of teeth it has baleen, plates that sieve the krill out of the water.
+- Its deep calls can be heard over hundreds of kilometers.
+= Blue whale; Baleen
+
+## dolphin | 2ec20f15b08c4c2fb16e4df5d837b893
+Beak 144,638: a long snout full of cone-shaped teeth for gripping fish
+Melon 187,575: a lump of fat that focuses its clicks into a beam
+Blowhole 246,527: its nose, closed by a flap under water
+Dorsal fin 519,392: keeps it steady and gives off heat
+Flipper 412,658: steers; inside are the bones of a hand
+Fluke 831,450: the tail, moved up and down to swim
+- This is a bottlenose dolphin. It's a mammal: it breathes air and gives milk.
+- It finds fish by echolocation: it clicks and listens for the echo, which it picks up with its lower jaw.
+- Half of its brain sleeps at a time, so that it can keep coming up to breathe.
+- Each one has its own whistle, a bit like a name.
+= Bottlenose dolphin; Animal echolocation; Dolphin
+
+## octopus | 48f40cb3dfd5473fbb200cf1dcd7b944
+Mantle 631,400: the bag that holds all its organs
+Eye 562,362: sharp, with a pupil that stays level however it turns
+Arm 362,600: one of eight, and each can act partly on its own
+Suckers 397,367: grip things and taste them at the same time
+- It has three hearts, and its blood is blue, because it carries oxygen with copper.
+- Most of its nerve cells are in the arms, not in the brain.
+- It changes color and skin texture in a moment to hide.
+- The only hard part is its beak, so it fits through tiny gaps.
+= Octopus
+
+## bald eagle | ae252eac5e2e4299be268aa0b320cd8a
+Beak 425,503: hooked, for tearing meat
+Head 450,475: the white feathers only come at about five years old
+Wing 250,437: broad and flat, for gliding on rising warm air
+Primary feathers 862,480: spread like fingers to fly slowly without stalling
+Talons 527,608: long claws that lock onto fish
+Tail 550,395: steers and brakes
+- It isn't bald: the name comes from an old word for white-headed.
+- Its wings span about 2 meters.
+- It eats mostly fish, and often steals them from other birds.
+- Its nest is the biggest of any bird in North America, used and enlarged for years.
+= Bald eagle
+
+## emperor penguin | 44989de2c9d042569124d5a45bf11f28
+Beak 431,150: catches fish, squid and krill
+Ear patch 525,192: the yellow and orange mark helps it choose a partner
+Flipper 571,467: a stiff wing for flying through water
+Belly 494,500: white, so that it's hard to see from below
+Foot 546,842: the egg rests on top of the feet, off the ice
+- It's the tallest and heaviest penguin: about 1 meter tall, 22 to 45 kilograms.
+- It breeds in the Antarctic winter, and the father keeps the egg warm for about two months without eating.
+- Thousands huddle together and take turns on the cold edge.
+- It can dive deeper than 500 meters.
+= Emperor penguin
+
+## honey bee | 7225eb1c47fa4affbc04a0372c9edf3b
+Abdomen 375,521: broad and round; a male has no sting and no wax glands
+Thorax 500,330 in Object_27: full of flight muscles
+Wing 297,309: four in all; the front and back ones hook together
+Hind leg 601,635 in Object_27: a male has no pollen basket here, because it doesn't collect any
+Middle leg 664,646 in Object_27: like all six, it's attached to the thorax
+Eye 617,406 in Object_28: made of thousands of small ones, and sees ultraviolet
+- This one is a drone, a male bee. Drones have bigger eyes, to find a queen in the air. They don't collect pollen, and they die right after mating.
+- A bee beats its wings about 230 times a second.
+- A worker tells the others where flowers are with a dance: the angle shows the direction, the length the distance.
+- One worker makes only about a twelfth of a teaspoon of honey in her life.
+- The workers are all female. Their sting has hooks, and when they sting a person they usually die.
+- In summer a worker lives for about 6 weeks, a queen for years.
+- The hive is kept at about 35 degrees Celsius.
+= Honey bee; Western honey bee; Waggle dance; Worker bee
+
+## butterfly | ed0a10f2aa4b41bb9b7a1bcb82cb369b
+Forewing 556,400: covered in tiny scales that make the colors
+Hindwing 412,567: beats together with the front one
+Head 609,680: has big eyes and a rolled-up tongue for drinking nectar
+Leg 594,775: tastes with its feet
+- This is a monarch. Its bright orange warns birds: it tastes bad, because the caterpillar eats poisonous milkweed.
+- In autumn monarchs fly up to thousands of kilometers from Canada and the USA to Mexico or California.
+- It goes through four stages: egg, caterpillar, chrysalis and butterfly.
+= Monarch butterfly; Butterfly
+
+## ant | 2b3d4906f9ec4b7c9945e4f710262253
+Head 512,450: holds the brain, the eyes and strong jaws
+Antenna 431,375: smells and touches; ants talk mostly with smells
+Thorax 469,533: full of muscles, and all six legs are attached to it
+Gaster 375,667: the round back part with the stomach, and in many ants the sting or acid
+Leg 625,617: has hooked claws for climbing
+- Ants live in colonies with one or more queens; the workers are all female.
+- They mark the way to food with scent for the others to follow.
+- An ant can carry many times its own weight.
+- There are over 14,000 known kinds.
+= Ant
+
+## spider | 164dec837ac040e0880169e0fe952a3d
+Cephalothorax 494,533: head and chest in one; the legs are attached here
+Abdomen 520,442: holds the organs and makes the silk
+Eyes 472,563: most spiders have eight
+Chelicerae 472,597: the jaws, with fangs that inject venom
+Leg 562,600: one of eight, with hairs that feel the slightest shaking
+- Spiders aren't insects: they have eight legs, two body parts and no antennae.
+- Silk comes out as liquid protein and turns solid when it's pulled.
+- They push their legs straight with fluid pressure, like hydraulics.
+- Many never build a web and hunt on foot.
+= Spider
+
+## crocodile | 222ba81cc5f1494bbc052b87df829f49
+Upper jaw 225,258: the bite is one of the strongest of any living animal
+Teeth 187,303: replaced again and again through its life
+Lower jaw 194,337: the muscles that open it are so weak that a strong band can hold it shut
+Front leg 294,438: used for walking; when it swims, it's held against the body
+Bony plates 500,397: osteoderms, bone in the skin that works as armor and takes up heat
+Tail 775,617: pure muscle, drives it through the water
+- Eyes, ears and nostrils are on top, so it can hide with only those above the water.
+- Its closest living relatives are the birds.
+- It doesn't chew: it swallows stones, which probably help grind the food.
+- The nest's temperature decides whether the young are male or female.
+= Crocodile; Osteoderm
+
+## sea turtle | c438e81e796d41d9a6ae4cc147ef8d4f
+Shell 500,450: part of its skeleton, grown together with the ribs and the spine
+Barnacles 442,525: small shellfish that settle on the shell and ride along
+Flipper 200,667: a leg shaped into a paddle
+- This is a loggerhead, named after its big head with jaws that crush shellfish.
+- A sea turtle can't pull its head into its shell.
+- It breathes air, but can stay under water for hours when it rests.
+- Females often come back to lay eggs on the beach area where they hatched.
+- They find their way with Earth's magnetic field.
+= Sea turtle; Loggerhead sea turtle
+
+## frog | 2e9ee98545be45a8a0dfe459e3c5837c
+Eye 621,330: bulges out, to see nearly all around; frogs also press them down to swallow
+Vocal sac 700,517: a balloon of skin that makes the call louder
+Front leg 569,700: short, it takes the landing
+Hind foot 437,758: has skin between the toes, for swimming
+- A frog breathes partly through its moist skin.
+- It drinks through its skin too, not with its mouth.
+- It starts as a tadpole with gills and a tail.
+- It catches insects with a sticky tongue in a fraction of a second.
+- Usually only the males call, to attract females.
+= Frog; Vocal sac
+
+## chameleon | 3877371976754df68d2b93a181bd4893
+Eye 457,380: each one turns on its own, so it looks two ways at once
+Casque 475,292: the helmet on its head, bigger in males
+Skin 587,333: has tiny crystals; moving them apart changes the color
+Foot 572,450: toes grown together like tongs, to grip branches
+Tail 710,467: works as a fifth hand
+- It changes color mostly to show its mood and to warm up or cool down, less to hide.
+- The tongue is longer than its body and hits an insect in a fraction of a second.
+- Nearly half of all kinds live on Madagascar.
+= Chameleon
+
+## triceratops | 909bf645de1746829ab19acd1ae31767
+Brow horn 206,425: up to about a meter long
+Nose horn 144,517: the shorter third horn
+Beak 147,592: cut off tough plants
+Frill 312,417: a shield of solid bone, probably for showing off and for fights
+Front leg 419,683: carried the very heavy head
+Tail 725,458: short for a dinosaur
+- The name means "three-horned face".
+- It lived about 68 to 66 million years ago in North America, together with Tyrannosaurus.
+- It was about 8 to 9 meters long.
+- Behind the beak it had hundreds of teeth in stacks that kept replacing themselves.
+= Triceratops
+
+## stegosaurus | b2545ed6031e49939b823b1c8435989e
+Plate 562,342: a thin sheet of bone, probably for showing off, maybe also to control its temperature
+Tail spikes 791,450: a real weapon, and nicknamed the thagomizer after a cartoon
+Head 156,592: held close to the ground, with a very small brain
+Hind leg 556,633: much longer than the front legs
+- It lived about 155 to 145 million years ago, in the late Jurassic.
+- It was up to about 9 meters long and ate low plants.
+- Its brain was about as big as a dog's.
+- It was gone long before Tyrannosaurus: less time lies between Tyrannosaurus and us.
+= Stegosaurus
+
+## velociraptor | 6204e7aef35744558b4bd8607a14f5be
+Jaws 162,387: narrow, with teeth jagged at the back edge
+Sickle claw 390,617: held off the ground, for pinning down prey
+Arm 281,517: had real feathers; bumps where they were attached were found on the bone
+Thigh 469,450: strong legs for a fast runner
+Tail 712,300: stiff, to keep balance in turns
+- The real one was only about as big as a turkey: the ones in the movies are far too large.
+- It had feathers, which this model doesn't show.
+- It lived about 75 to 71 million years ago in what's now Mongolia.
+- One fossil shows it locked in a fight with a Protoceratops.
+= Velociraptor
+
+## brachiosaurus | 5d24df20b2d3439fa5bc8d225a71ba82
+Head 222,187: small, with spoon-shaped teeth for stripping leaves
+Neck 350,417: very long, to reach high into trees
+Front leg 412,717: longer than the hind legs, which is where its name comes from
+Hind leg 581,717: the shorter pair, so its back slopes down
+Tail 700,675: short compared to its relatives
+- The name means "arm lizard".
+- It lived about 154 to 150 million years ago in North America.
+- It was about 18 to 22 meters long and weighed tens of tonnes.
+- Long-necked dinosaurs had air sacs in their bones that kept the neck light.
+= Brachiosaurus; Sauropoda
+
+## spinosaurus | c11709dbf9e3472f9533343f1f342564
+Snout 144,325: long and narrow like a crocodile's, for catching fish
+Sail 356,317: skin over spines of bone that were over 1.5 meters tall
+Hand 225,550: had big claws, maybe for hooking fish
+Hind leg 425,633: newer finds suggest the legs were shorter than on this model
+Tail 675,500: newer finds show a tall, paddle-like tail
+- It's the longest meat-eating dinosaur known, about 14 meters.
+- It lived about 100 to 94 million years ago in North Africa.
+- It spent much of its time in or at the water, but how well it swam is still debated.
+- The best early fossils were destroyed in Munich in 1944, in the Second World War.
+= Spinosaurus
+
+## ankylosaurus | 665d9a3d7d6a42adba6471c4a0d2fce1
+Tail club 656,262: solid bone, strong enough to break bones
+Tail handle 737,350: the stiff end of the tail that swung the club
+Armor 500,483: plates and knobs of bone in the skin
+Head 250,592: armored too, with a beak for cropping low plants
+Front leg 431,733: short and strong, keeping it low to the ground
+- It lived about 68 to 66 million years ago in North America.
+- It was about 6 to 8 meters long and wide like a tank.
+- Its unprotected side was the belly, so it was hard to hurt unless it was turned over.
+= Ankylosaurus
+
+## pteranodon | 088f20f798a34c7f8f48a1461eac7035
+Crest 502,347: a bony crest, much bigger in males, probably for showing off
+Beak 469,408: without any teeth, for catching fish
+Wing membrane 337,433: skin and muscle, stretched from the body to the finger
+Wing finger 800,600: one hugely long finger holds up the outer wing
+Claws 712,382: the other three fingers
+Foot 559,537: small, for walking on all fours
+- It isn't a dinosaur but a pterosaur, a flying relative.
+- Big males had a wingspan of over 6 meters, more than any bird alive.
+- The name means "winged and toothless".
+- It lived about 86 to 84 million years ago over a sea that covered the middle of North America.
+= Pteranodon; Pterosaur
+
+## woolly mammoth | fce1c86ccedf47a5b9627098be6719d5
+Tusk 250,620: up to about 4 meters long; it probably pushed snow away with them
+Trunk 335,633: picked grass
+Fur 562,417: long hair over a thick warm undercoat
+Head 437,225: high and domed
+Tail 831,617: short, like the ears, to lose less heat
+Foot 494,783: wide, for soft ground
+- This one is a young mammoth, a baby.
+- It was about as big as an African elephant, but its closest living relative is the Asian elephant.
+- Under the skin was a layer of fat up to 10 centimeters thick.
+- Most died out about 10,000 years ago, but a small group lived on Wrangel Island until about 4,000 years ago.
+- Whole frozen ones were found in Siberia.
+= Woolly mammoth
+
+## trilobite | 31c211136af34dcc8cb33eb60a99de46
+Head shield 662,483: the cephalon, one solid piece
+Eye 587,592: made of many small lenses of calcite, a mineral
+Thorax 462,483: many separate rings, so it could roll up like a woodlouse
+Tail shield 319,475: the pygidium, rings grown together
+Cheek spine 425,678: probably kept enemies away
+Rock 312,750: mud that turned to stone around it
+- Trilobites lived in the sea for over 250 million years and died out about 252 million years ago.
+- They're distant relatives of insects, spiders and crabs.
+- The name means three lobes: a middle one and two sides, from head to tail.
+- Many fossils are only shells they had shed while growing.
+= Trilobite
+
+## ammonite | a54f997b9cf84bb8be8c0651710caeef
+Inner coils 450,533: the oldest part, from when the animal was small
+Ribs 625,450: made the shell stronger
+Living chamber 712,500: only this last part held the animal
+Opening 769,683: its head and arms came out here
+- It wasn't a snail: it was a relative of squid and octopus.
+- The older chambers were filled with gas and fluid, so it could float.
+- Ammonites died out about 66 million years ago, together with the big dinosaurs.
+- Kinds came and went so quickly that they tell geologists how old a rock is.
+= Ammonoidea
+
+## steam locomotive | 852f498c26ee457d933f7fbeeb50c8ab
+Smokebox 237,483: smoke and used steam gather here and leave through the chimney
+Chimney 260,438: used steam shoots out here and pulls air through the fire
+Boiler 362,463: hot gas in tubes heats the water around them into steam
+Driving wheel 406,558: one of ten, pushed by the pistons through rods
+Cab 531,458: the driver and the fireman work here
+Tender 650,458: carries the coal and the water
+Buffer 181,562: takes the bump when cars touch
+- This is a German class 52, built from 1942 as a cheap, simple war locomotive; more than 6,000 were made.
+- Its wheels are arranged 2-10-0: two small ones in front, ten driving wheels.
+- Steam pushes the pistons from both sides in turn.
+- The puffing sound is used steam leaving the chimney.
+= DRB Class 52; Steam locomotive
+
+## steam engine | 36e57c231b6546b7bdd19bf4dba8063d
+Beam 513,180: rocks up and down and carries the push from one side to the other
+Piston rod 409,240: goes from the piston up to the beam
+Cylinder 418,337: steam pushes the piston, a disc that slides up and down inside it
+Steam valve 392,295: lets steam in on one side and out on the other, at the right moment
+Condenser 412,392: cold turns the used steam back to water, and that leaves a vacuum that pulls
+Air pump 444,395: pumps the water and the air out of the condenser
+Connecting rod 538,275 in Cylinder006_Material_0: goes from the beam down to the crank
+Crank 552,350 in Cylinder009_Material_0: turns up and down into round and round
+Flywheel 600,308 in Cylinder017_Material006_0: heavy, keeps the turning smooth
+Eccentric rod 448,316: is moved by the shaft and works the valve
+Frame 469,292: holds everything
+- This is a beam engine like the ones James Watt built. They used low-pressure steam, only a little above the air around it.
+- The vacuum in the condenser did a large part of the work.
+- Watt's idea in 1765 was the separate condenser: the cylinder stays hot, so it used far less coal than Newcomen's engine from 1712.
+- Watt didn't invent the steam engine, he made it much better.
+- High-pressure engines, which could be small enough for trains, came around 1800 with Richard Trevithick.
+= Steam engine; Watt steam engine; Newcomen atmospheric engine; Richard Trevithick
+
+## sports car | 23dfdeb55dc24970b36065afaab7a8a5
+Windshield 350,433: lies very flat, for less drag
+Headlight 225,567: lights the road
+Front wheel 347,633: steers, and does most of the braking
+Side air intake 656,603: feeds cooling air to the engine behind the seats
+Door 500,550: on this car it swings upward
+Rear wheel 781,567: wider than the front one, for more grip
+Engine cover 775,400: the engine sits here, in the middle of the car
+- The shape is a Lamborghini Murciélago, which had a V12 engine and four-wheel drive.
+- With the engine near the middle, the weight sits between the wheels, so the car turns quickly.
+- Being low keeps it from leaning in curves.
+= Lamborghini Murciélago; Sports car; Rear mid-engine, rear-wheel-drive layout
+
+## formula 1 car | 8db1dd4a65e8416c828a99b05be16c45
+Front wing 150,617: presses the nose down and guides the air around the wheels
+Halo 494,428: a titanium bar that protects the driver's head, required since 2018
+Cockpit 481,458: made of carbon fiber, very strong in a crash
+Air intake 554,397: brings air to the engine
+Sidepod 575,550: holds the radiators that cool the engine
+Front wheel 356,630: the bare wheel is what makes it a Formula car
+Rear wing 837,433: presses the back wheels down; a flap in it can open for more speed
+Rear wheel 812,542: gets all the engine's power
+- At high speed the air presses the car down with more than its own weight.
+- It brakes and turns with forces of about 5 times gravity.
+- Since 2014 the cars have had a 1.6 liter V6 turbo with electric motors.
+- The wheels are changed in 2 to 3 seconds.
+= Formula One car; Halo (safety device); Downforce
+
+## motorcycle | 693e83d86e1e4e5b95e4314dbdd95d40
+Engine 525,617: turns fuel into motion
+Exhaust 325,650: leads the burnt gas away and makes it quieter
+Seat 400,458: the rider's weight helps steer
+Handlebar 581,272: has the throttle, the clutch and the front brake
+Front fork 731,500: holds the wheel and takes up bumps with springs
+Front wheel 750,650: does most of the braking
+Rear wheel 275,717: driven by a chain, belt or shaft
+Windshield 694,225: keeps the wind off the rider
+- At speed you steer by pushing the handlebar the other way for a moment, so the bike leans into the curve.
+- When it's moving, it mostly keeps itself upright, because the front wheel steers into a fall.
+- The first motorcycle with a gasoline engine was built in 1885 by Gottlieb Daimler and Wilhelm Maybach.
+= Motorcycle; Countersteering; Daimler Reitwagen
+
+## bicycle | 1795f6e907634afda88fdaf45f67b279
+Saddle 403,272: carries most of the rider's weight
+Handlebar 537,208: steers, and holds the brake levers
+Frame 519,387: a low, bent frame like this makes it easy to get on
+Pedal 496,612: your feet turn it, and it turns the chainring
+Chainring 452,542: the big gear that pulls the chain
+Rear sprocket 294,530: a smaller gear, so the wheel turns faster than your feet
+Front brake 666,380: squeezes the rim
+Fork 684,483: holds the front wheel and lets it turn
+- A bicycle turns more of your effort into distance than any other way of moving yourself.
+- One turn of the pedals turns the back wheel as many times as the chainring has more teeth than the sprocket.
+- Wire spokes hold the wheel by being pulled, not pressed.
+- The modern shape, with two equal wheels and a chain, came with the Rover safety bicycle in 1885.
+= Bicycle; Safety bicycle; Bicycle wheel
+
+## tractor | 278fc1e0516c401eba358d3aa2e55635
+Rear wheel 187,667: big and with deep ridges, to grip soft soil without sinking in
+Front wheel 562,733: smaller, so it can steer sharply
+Hood 662,433: the engine is under it, usually a diesel
+Exhaust pipe 564,333: points up, away from dust and dry straw
+Steering wheel 512,387: turns the front wheels
+Roof 394,275: keeps sun and rain off the driver
+Grille 737,567: lets in air to cool the engine
+- A tractor is built for pulling hard at low speed, not for going fast.
+- A turning shaft at the back, the power take-off, drives machines like mowers and balers.
+- Arms at the back, the three-point hitch, carry and lift a plow.
+= Tractor; Power take-off; Three-point hitch
+
+## excavator | 940258497f9f4eba9710bb359a9e777e
+Bucket 769,633: digs and scoops
+Arm 769,450: also called the stick, pulls the bucket in
+Boom 650,400: the big first arm, lifts everything
+Hydraulic cylinder 600,342: oil under pressure pushes the rod out
+Cab 350,533: the driver steers all arms from here with two joysticks
+Counterweight 225,617: keeps it from tipping over when it lifts
+Track 425,758: spreads the weight over soft ground
+- Everything moves with oil: an engine drives pumps, and valves send the oil to the cylinders.
+- The whole upper part can turn all the way around on the tracks.
+- Pressure times area is force, so a wide cylinder pushes with many tonnes.
+= Excavator; Hydraulic cylinder; Hydraulic machinery
+
+## truck | 59889032d0ad457c81d7e058c79eedf8
+Cab 312,550: sits on top of the engine, which saves length; many have a bed inside
+Air deflector 412,267: leads the air over the trailer and saves fuel
+Fifth wheel 681,592: the plate that the trailer locks onto and turns on
+Drive wheels 650,717: two axles at the back, to carry the trailer's weight
+Front wheel 344,767: steers
+Side mirror 234,483: shows the blind side
+- This is a Scania tractor unit: it's made to pull a trailer, not to carry a load itself.
+- The trailer hangs on with one pin, the kingpin.
+- Its brakes work with air: if the air is lost, springs put the brakes on.
+= Semi-trailer truck; Tractor unit; Fifth wheel coupling; Air brake (road vehicle)
+
+## fire truck | 3d59bdf802704734a5ac60def30c9912
+Ladder 480,265: reaches people and fire high up
+Warning light 206,383: tells traffic to make way
+Windshield 144,475: gives the driver a wide view
+Crew door 469,600: the firefighters sit behind the driver
+Equipment locker 640,542: holds hoses, tools and breathing gear
+Rear wheels 656,683: two axles, because water and gear are heavy
+- Many fire trucks carry their own water, so they can start before a hydrant is connected.
+- A pump driven by the engine pushes the water into the hoses.
+- Firefighters breathe air from tanks on their backs.
+= Fire engine; Firefighting apparatus
+
+## submarine | e92a9b9d8a2a4bfa9aba19ddbb5ca8f2
+Propeller 116,600: pushes it forward, shaped to be quiet
+Rudder 197,500: steers left and right
+Hull 437,550: a strong tube that holds against the water's pressure
+Sail 641,425: the tower that holds the masts and a lookout place
+Periscope 630,358: a mast to look above the water while the rest stays hidden
+Bow 794,492: often holds the sonar, which listens for other ships
+- It dives by letting water into its ballast tanks and comes up by pushing the water out with air.
+- The pressure goes up by about one atmosphere every 10 meters.
+- Under water it finds its way by sound and its own instruments, because radio and GPS barely get through.
+- Nuclear submarines can stay down for months; food is the limit.
+= Submarine; Ballast tank; Sonar
+
+## sailing ship | 75064ac0d7754ce3a332efd0592e9d78
+Bowsprit 162,608: the pole at the front; ropes from it hold the front mast
+Foresail 456,342: a square sail on the front mast
+Mainsail 619,567: the big sail on the middle mast
+Mizzen sail 729,383: on the last mast, helps with steering
+Gun port 587,708: a hole for a cannon
+Hull 500,742: the body, made of wooden planks over ribs
+Stern 800,533: the back, where the ship was steered and the captain lived
+- Square sails are best with the wind from behind.
+- No ship can sail straight into the wind: it zigzags, which is called tacking.
+- Heavy stones or iron at the bottom, the ballast, kept it upright.
+- Pirates mostly used small, fast ships, not big ones like this.
+= Sailing ship; Square rig; Tacking (sailing); Sailing ballast
+
+## titanic | fa41e6b093b84010a462ef190210d90b
+Funnel 460,467: let out the smoke of the coal fires
+Fourth funnel 372,458: mostly for fresh air, and to look powerful
+Bow 875,617: the front; the iceberg scraped along its right side
+Bridge 700,567: the ship was steered from here
+Hull 500,592: divided into 16 compartments that could be closed off
+Propeller 207,570: one of three
+- It was about 269 meters long and the largest ship in the world at the time.
+- It hit an iceberg on the evening of April 14, 1912, on its first voyage, and sank in about 2 hours and 40 minutes.
+- It could float with four compartments flooded, but more than that were opened.
+- About 1,500 people died. The lifeboats had room for only about half of the people aboard.
+- The wreck was found in 1985, about 3,800 meters down.
+= Titanic; Sinking of the Titanic; Wreck of the Titanic
+
+## hot air balloon | a0fe31afa2274bd78a13bbbf06f30aaa
+Envelope 500,417: the big bag of light nylon that holds the hot air
+Vent 500,138: a flap at the top; opening it lets hot air out to go down
+Skirt 500,697: material that can take the heat of the flame
+Burner 497,742: burns propane to heat the air
+Basket 497,817: woven, because it bends and takes the bump of landing
+- Hot air is lighter than the same amount of cold air, so the balloon is pushed up.
+- It can't be steered: the pilot goes up or down to find wind in another direction.
+- The Montgolfier brothers' balloon carried people for the first time in Paris in 1783.
+= Hot air balloon; Montgolfier brothers
+
+## gearbox | 60f023924ee0456daa758eb590b6064b
+Pinion 456,425: the small cone-shaped gear that drives the big one
+Crown gear 544,408: the big cone-shaped gear; it turns slower but with more force
+Input flange 250,583: the motor is bolted on here
+Output shaft 656,458: carries the slower, stronger turning out
+Housing 562,633: keeps the gears lined up and holds the oil
+Bolt 656,262: holds the cover on
+Base 437,767: is screwed down to a machine
+- Cone-shaped gears, called bevel gears, turn the motion around a corner, here by 90 degrees.
+- If the big gear has twice the teeth, it turns half as fast with about twice the torque.
+- Oil keeps the teeth from wearing out and carries the heat away.
+- This model is cut open to show the inside.
+= Bevel gear; Transmission (mechanical device); Gear
+
+## electric motor | 66b2ea9eb6e5468d91d814395036a537
+Terminal box 456,333: the power cable is connected in here
+Cable gland 569,325: seals the hole where the cable goes in
+Cooling fins 637,483: give off the heat to the air
+End shield 281,583: closes the front and holds the bearing
+Flange 337,592: bolts the motor to a machine
+Shaft hole 402,608: the machine's shaft goes in here and is turned
+Foot 637,817: is screwed to the ground
+- Current in the coils of the still part, the stator, makes a magnetic field that goes round and pulls the rotor along.
+- This shape is typical of an induction motor, the most common kind in factories.
+- In an induction motor the rotor needs no wires to the outside: its current is made by the moving field.
+- Large ones turn over 90% of the electricity into motion.
+= Electric motor; Induction motor
+
+## brake caliper | deb95dda313244a8a2cd057ce221f61b
+Caliper body 375,650: holds everything and doesn't bend when it squeezes
+Cylinder 687,500: the pistons sit in here and push the brake pads
+Banjo bolt 510,472: a hollow bolt that lets the brake fluid in
+Hose fitting 587,383: the brake hose from the lever ends here
+Bleed screw 550,187: is opened to let air bubbles out
+- Squeezing the lever pushes fluid through the hose, and the fluid pushes the pistons and pads against the disc.
+- Fluid can't be squeezed smaller, but air can: that's why air in the hose makes the brake feel soft.
+- A small piston in the lever and bigger ones here make the force many times stronger.
+- Braking turns motion into heat.
+= Disc brake; Hydraulic brake; Brake bleeding
+
+## turbocharger | 414dd8615bb24b798807fd187cedfe73
+Turbine housing 336,448: leads the hot exhaust onto a wheel
+Exhaust inlet 359,771: exhaust from the engine comes in here
+Exhaust outlet 266,510: the exhaust leaves here
+Compressor housing 600,625: a second wheel in here squeezes fresh air
+Air inlet 664,521: fresh air is sucked in here
+Air outlet 660,260: the squeezed air goes to the engine
+- Two wheels sit on one shaft: the exhaust turns one, and the other pushes air into the engine.
+- More air means more fuel can burn, so a small engine gets as strong as a bigger one.
+- It uses energy in the exhaust that would otherwise be wasted, though it also makes it a bit harder for the engine to push the exhaust out.
+- The shaft turns more than 100,000 times a minute and floats on a film of oil.
+- After you step on the gas it needs a moment to speed up: turbo lag.
+- Squeezing makes the air hot, so many cars cool it again in an intercooler.
+- Alfred Büchi from Switzerland patented the idea in 1905.
+= Turbocharger; Alfred Büchi; Intercooler
+
+## radial engine | f5e004dd0ef54ac580b27f04c22b9f40
+Cylinder 575,267: fuel burns in here and pushes the piston
+Cooling fins 575,320: thin ribs that give off the heat to the air
+Cylinder head 400,197: holds the valves that let air in and exhaust out
+Crankcase 550,500: all pistons push on one crank in here
+Shaft 452,537: turns the propeller
+- The cylinders stand around the crank like a star; this one has seven.
+- Each row usually has an odd number, so that every other cylinder can fire in turn.
+- One master rod is on the crank, and the other rods are attached to it.
+- Radial engines were common in planes until jets took over.
+= Radial engine
+
+## planetary gear | fcbbe9bf5b6f414dac7d261103e8e9c7
+Sun gear 487,583: the gear in the middle
+Planet gear 337,358: rolls around the sun
+Ring gear 237,517: teeth on the inside, around everything
+Carrier 419,358: holds the planets and turns with them
+Shaft 544,525: turns the sun gear
+- You hold one of the three (sun, ring or carrier) still, drive the second, and the third is the output.
+- Holding a different one gives a different speed, and even reverse: that's how automatic gearboxes change gear.
+- The load is shared by several planets, so it's strong and small.
+- Many electric screwdrivers and hub gears on bikes have one.
+= Epicyclic gearing
+
+## car suspension | 1053938560284715980e6b6acdc1cb48
+Spring 550,500: carries the car and lets the wheel move over bumps
+Damper 700,483: a tube of oil that stops the bouncing
+Piston rod 350,525: slides in and out of the damper
+Mounting eye 131,503: is bolted to the wheel's arm or to the car
+Adjuster ring 722,450: is screwed along the thread to set how high the car sits
+- The spring stores the bump, the damper turns it into heat.
+- Without a damper the car would keep bouncing.
+- In the damper a piston pushes oil through small holes; the faster it moves, the more it resists.
+- A spring around a damper is called a coilover.
+= Coilover; Shock absorber; Car suspension
+
+## tank | f2f293a0d5e744bf8a1847ad02069043
+Gun 300,455: an 85 millimeter gun
+Turret 562,483: turns all the way around, so the gun can point anywhere
+Commander's hatch 594,425: the commander looks out from here
+Road wheel 437,692: carries the weight on the track
+Track 562,782: spreads the weight, so it doesn't sink into mud
+Drive sprocket 794,725: turned by the engine, pulls the track
+Fuel drum 612,600: extra fuel on the outside
+Engine deck 762,550: the engine sits under here
+- This is a Soviet T-44, made from 1944 on; here it's painted as if it had been captured.
+- The engine is mounted sideways, which made the tank lower and shorter.
+- It had a crew of four, and it led to the T-54, one of the most built tanks ever.
+- A tank steers by driving one track slower than the other.
+= T-44; Tank
+
+## airliner | 104ce043aaa548a99759cbb2641f7f63
+Wing 662,550: lifts the plane and holds most of the fuel
+Engine 585,642: one of four turbofans; most of the air goes around the core
+Cockpit 416,770: up high, so that the nose could open for cargo
+Fuselage 494,550: the tube for the people, kept under pressure
+Vertical stabilizer 562,267: keeps the nose straight
+Horizontal stabilizer 625,300: keeps the nose from tipping up or down
+- This is a Boeing 747, the first plane with a wide body and two aisles. It first flew in 1969.
+- It cruises at about 900 kilometers an hour.
+- The last one was delivered in 2023, after more than 1,500 had been built.
+- Wings bend the air downward, and the air pushes the wings up.
+= Boeing 747; Airliner; Lift (force)
+
+## helicopter | 91366449ce6842f784748a914e29d641
+Main rotor blade 225,407: a narrow wing; spinning it lifts the helicopter
+Rotor mast 402,392: turns the blades and tilts them
+Tail rotor 744,405: pushes sideways, or the body would spin the other way
+Tail boom 587,537: holds the tail rotor far out, so that it has more effect
+Engine exhaust 456,462: hot gas from the turbine
+Cockpit 300,517: the pilot uses both hands and both feet
+Landing skid 362,637: simple and light, instead of wheels
+- Tilting all blades more lifts it; tilting them more on one side moves it that way.
+- It can hover, fly backward and turn on the spot.
+- If the engine stops, air coming from below keeps the rotor turning, so it can still land: autorotation.
+= Helicopter; Tail rotor; Autorotation
+
+## fighter jet | ba8c9ca82b204222834997996dfc1e1e
+Canopy 562,387: a clear bubble for a view all around
+Engine nozzle 312,675: opens and closes to shape the hot jet
+Vertical tail 444,533: two of them keep it steady
+Wing 625,583: big, for tight turns
+Tailplane 519,683: the whole surface tilts to raise or lower the nose
+Fuel tank 581,667: extra fuel, can be dropped
+- The shape is an F-15, a twin-engine fighter that first flew in 1972.
+- It can go faster than twice the speed of sound.
+- An afterburner sprays fuel into the hot exhaust for much more thrust, but it burns a lot.
+- In tight turns the pilots feel up to 9 times their weight and wear suits that keep blood in the head.
+= McDonnell Douglas F-15 Eagle; Afterburner; G-suit
+
+## drone | b9488d95b5a94d758be209f7cf44e447
+Propeller 362,263: blows air down; two turn one way and two the other
+Motor 731,425: a brushless motor that changes speed very quickly
+Arm 350,417: holds a motor away from the middle
+Body 560,345: holds the battery, the computer and the sensors
+Camera 531,542: hangs on a mount that keeps the picture steady
+Landing leg 625,633: keeps the camera off the ground
+- It has no rudder: it steers only by changing the speed of its four propellers.
+- To go forward, the back ones speed up and it tilts.
+- To turn, the two that spin one way speed up and the other two slow down.
+- Sensors measure the tilt many times a second, because no person could balance it by hand.
+= Quadcopter; Brushless DC electric motor
+
+## concorde | aa1b68ee94554350969d19c5d534aa24
+Nose 131,587: could be tilted down so that the pilots saw the runway
+Cockpit 194,570: a crew of three: two pilots and an engineer
+Delta wing 662,558: thin and three-cornered, good at very high speed
+Tail fin 744,425: there's no small wing at the back, only this fin
+Fuselage 400,530: narrow, with only about 100 seats
+Engines 625,580: four, in pairs under the wing, with afterburners
+- It flew at about twice the speed of sound, around 2,180 kilometers an hour.
+- London to New York took about three and a half hours.
+- In flight it got so hot that it grew by up to about 25 centimeters.
+- It carried passengers from 1976 to 2003. Only 20 were built.
+= Concorde
+
+## space shuttle | 23c579b845e841c9b6c6d59bd5725bb6
+Payload bay 537,558: big doors on top open to let out satellites
+Nose cap 781,567: gets among the hottest when it comes back, about 1,600 degrees Celsius
+Cockpit 721,525: the crew, usually seven, sat here
+Delta wing 425,717: only needed to glide home
+Tail 212,417: its rudder splits open to work as an air brake
+Main engine 219,667: one of three, burning hydrogen with oxygen from the big outer tank
+Steering engine pod 287,575: small engines for changing the orbit
+- This is Discovery, which flew 39 missions, more than any other shuttle.
+- It was launched with a big outer tank and two boosters, which this model doesn't show.
+- It came back as a glider, with one try to land.
+- The shuttles flew 135 missions from 1981 to 2011. Two were lost: Challenger in 1986 and Columbia in 2003.
+= Space Shuttle; Space Shuttle Discovery; Space Shuttle orbiter
+
+## saturn v | 5ca8cbe03b674070a3f87481d9610d26
+Command module 498,212: carried the three astronauts and was the only part that came back
+Lunar module cover 497,283: the moon lander was packed in here
+Third stage 499,333: sent the astronauts on their way to the moon
+Second stage 499,508: burned hydrogen and took over high up
+First stage 509,675: burned for about two and a half minutes, then fell into the sea
+Engines 487,833: five F-1 engines
+- It was about 110 meters tall and weighed almost 3,000 tonnes when full.
+- It flew 13 times from 1967 to 1973 and never lost a crew or its load.
+- It took Apollo 11 to the moon in July 1969.
+- Its first stage burned kerosene and oxygen, about 13 tonnes a second.
+= Saturn V; Rocketdyne F-1; Apollo 11
+
+## international space station | 363f584aa9ca4a979a21ee9907958825
+Solar panel 781,500: turns to follow the sun and makes the electricity
+Radiator 412,450: gets rid of the heat, because there's no air to carry it away
+Modules 475,517: the rooms where people live and work, kept full of air
+Truss 550,555: the long beam that holds the panels
+Russian segment 475,308: the first part, with engines that lift the orbit
+- It's about 109 meters wide, close to the size of a football field.
+- It flies about 400 kilometers up at about 28,000 kilometers an hour, once around Earth in about 90 minutes.
+- People have lived on it without a break since November 2000.
+- Things float because everything falls around Earth together, not because there's no gravity.
+- Thin air slows it down, so its orbit has to be lifted from time to time.
+= International Space Station
+
+## space suit | bdc42075279746dab4c8b54784276a20
+Visor 494,183: a thin layer of gold keeps out the harsh sunlight
+Hose connector 509,337: oxygen and cooling water come in here from the backpack
+Glove 681,503: the hardest part to make: tight, but the fingers must bend
+Pocket 544,625: holds tools and samples
+Boot 531,842: a wide sole over the inner boot
+- This is like the suits from Apollo. Its backpack isn't on this model.
+- It holds pressure around the body; without it, liquids in the body would start to boil.
+- Astronauts wear long underwear with thin water tubes, or they would overheat.
+- On the moon the Apollo suit with its backpack weighed only a sixth of what it did on Earth.
+= Space suit; Apollo/Skylab spacesuit
+
+## mars rover | 5f59240fb0bb4d19aadf1a4cda503add
+Camera head 362,283: has cameras and a laser that zaps rocks to see what they're made of
+Robot arm 169,550: about 2 meters long, holds the drill to the rock
+Drill and instruments 187,378: takes rock samples about as big as a piece of chalk
+Wheel 394,778: aluminum with titanium spokes; each of the six has its own motor
+Body 550,542: keeps the computers warm
+Power source 719,433: turns the heat of decaying plutonium into electricity
+Antenna 610,350: talks to satellites around Mars
+- This is Perseverance. It landed in Jezero crater on February 18, 2021.
+- It weighs about 1,025 kilograms, like a small car.
+- It looks for signs of tiny life from long ago in what used to be a river delta.
+- It brought a small helicopter, Ingenuity, the first aircraft to fly on another planet.
+- Radio signals need 5 to 20 minutes from Earth, so nobody can drive it live.
+= Perseverance (rover); Mars 2020; Ingenuity (helicopter)
+
+## hubble space telescope | 640764e1a20a4c7ea9718a83a05bcb7f
+Aperture door 500,133: closes to protect the mirror from the sun
+Telescope tube 539,365: keeps out stray light
+High-gain antenna 470,307: sends the pictures down
+Solar panel 664,542: makes the electricity
+Equipment bays 539,562: computers and batteries behind doors that astronauts can open
+Wide field camera 472,682: slides in from the side; it took many of the famous pictures
+Star tracker 440,770: looks at stars to know where it's pointing
+Aft shroud 547,760: holds the other instruments behind the mirror
+- Its main mirror is 2.4 meters wide. It was launched in April 1990.
+- The mirror was ground slightly wrong, by about 2 thousandths of a millimeter. Astronauts fixed the view in 1993 with small extra mirrors.
+- It flies about 500 kilometers up, above the air that makes stars twinkle, not because it's closer to the stars.
+- Astronauts visited it five times to repair and improve it, the last time in 2009.
+- It's about as big as a bus and circles the earth in about 95 minutes.
+- It turns with spinning wheels, without using any fuel.
+= Hubble Space Telescope; Wide Field Camera 3
+
+## james webb space telescope | 6c92c08a672640afb58ee44d248fd0fe
+Main mirror 450,533: 18 gold-covered pieces that work as one mirror
+Secondary mirror 185,492: sends the light back to the middle
+Middle opening 431,458: the light goes in here to the instruments
+Instruments 519,483: cameras and spectrographs behind the mirror
+Sunshield 375,667: five thin layers, as big as a tennis court, that keep it cold
+- The mirror is about 6.5 meters wide, Hubble's is 2.4.
+- It sees infrared light, which is heat, so the telescope itself has to be very cold, below minus 220 degrees Celsius.
+- It's about 1.5 million kilometers from Earth, around the point called L2.
+- It was launched on December 25, 2021, folded up like origami.
+- Gold is used because it reflects infrared light very well.
+= James Webb Space Telescope
+
+## apollo lunar module | c495d75f2a89496a89d92e92e42a4694
+Ascent stage 700,475: the cabin for two; it flew back up from the moon
+Descent stage 662,600: landed them and stayed behind as the launch pad
+Landing pad 662,770: a wide foot that keeps it from sinking into the dust
+Leg 851,642: crushes a bit inside to soften the landing
+Engine 706,680: its thrust could be turned down to land softly
+Thrusters 760,487: small engines that turn it
+Radar dish 734,333: helped it find the mother ship again
+- Six of them landed people on the moon between 1969 and 1972.
+- It could only fly in space, so it needed no smooth shape.
+- The walls of the cabin were in places as thin as a few sheets of foil, to save weight.
+- On Apollo 13 it was used as a lifeboat.
+= Apollo Lunar Module; Apollo 13
+
+## satellite | 9be57c6e0b48411ebba7725c8267f264
+Solar panels 681,550: make electricity from sunlight
+Fuel tanks 262,520: hold the fuel for the engines
+Engine 131,520: changes the orbit
+Living modules 522,625: on this imagined ship, rooms for people
+Body 400,505: holds the electronics
+- This model is an imagined spacecraft, much bigger than a real satellite; a real one has a body, panels, an antenna and small thrusters.
+- A satellite stays up because it moves sideways so fast that it keeps falling past Earth.
+- Low satellites go around in about 90 minutes at almost 8 kilometers a second.
+- At about 35,786 kilometers a satellite takes one day, so it seems to stand still over one place.
+- The first one was Sputnik 1 in 1957.
+= Satellite; Geostationary orbit; Sputnik 1
+
+## voyager probe | f626e0b2d37b46dab4c9433306720c4b
+Dish antenna 650,583: 3.7 meters wide, always pointed at Earth
+Power source 519,688: turns the heat of decaying plutonium into electricity
+Cameras 772,625: took the pictures of Jupiter and Saturn; they're switched off now
+Magnetometer boom 336,404: a long arm that keeps the magnetic sensors away from the body
+Electronics 675,667: a ten-sided ring with the computers
+- Voyager 1 was launched in September 1977 and is farther away than anything else people have made.
+- It flew past Jupiter in 1979 and Saturn in 1980.
+- In 2012 it was the first spacecraft to enter the space between the stars.
+- Its signal takes almost a day to reach us.
+- It carries a gold-plated record with sounds and pictures from Earth.
+= Voyager 1; Voyager Golden Record
+
+## rocket engine | b6725717165c4c0db0e4e2d744370a51
+Nozzle 500,767: lets the gas spread out, so that it leaves faster and pushes more
+Combustion chamber 494,533: fuel and oxygen burn in here at very high pressure
+Turbopump 444,450: pushes the fuel and oxygen in; it's powered by a small burner of its own
+Turbine exhaust 440,583: used gas from the pump's turbine leaves here
+Steering rod 569,367: tilts the engine to steer the rocket
+Mounting struts 485,217: pass the push on to the rocket
+- This is a Merlin, the engine of the Falcon 9 rocket, which has nine of them in its first stage.
+- It burns kerosene with liquid oxygen.
+- It pushes because gas is thrown out the back; it doesn't need air to push against.
+- Fuel flows through the walls of the nozzle first, to cool it.
+- Its thrust can be turned down and it can start again, so the rocket can land.
+= SpaceX Merlin; Rocket engine; Falcon 9
+
+## washing machine | cc7c4ed57dc44576a42e85ca02ce8263
+Detergent drawer 330,245: water washes the powder from here into the drum
+Display 445,240: shows the time that's left
+Program dial 530,253: sets how hot, how long and how fast
+Buttons 588,241: change the program a little
+Door glass 440,540: bulges in, so the laundry falls back into the drum
+Door 440,692: a rubber ring around it keeps the water in, and it locks while there's water inside
+Energy label 596,410: tells how much electricity and water it needs
+Kickplate 450,800: many machines have the filter of the pump behind it
+Cabinet 660,500: heavy blocks inside keep it from walking when it spins
+- The drum lifts the laundry and lets it fall into a little water again and again: that beats the dirt out.
+- One end of a soap molecule holds on to fat and the other to water, so the fat floats away.
+- When it spins, the drum wall forces the laundry around in a circle, and the water flies out through the holes. It's the spinning that does it, not gravity.
+- It spins at about 1,000 to 1,600 turns a minute.
+- Most of the electricity heats the water, so 30 degrees saves a lot.
+= Washing machine; Detergent; Laundry detergent
+
+## refrigerator | 35793d480f784aa5ab3549eca2160e65
+Freezer 475,250: the coldest part, about minus 18 degrees Celsius
+Shelf 431,483: the main part, best at about 4 degrees
+Vegetable drawer 462,767: keeps the air moist, so vegetables don't dry out
+Door shelf 569,472: the warmest place, fine for drinks
+Door seal 512,633: a soft rubber strip with a magnet inside
+Air vents 325,200: cold air comes in here
+- A fridge doesn't make cold: it moves heat from the inside to the outside, which is why its back is warm.
+- A liquid evaporates in thin tubes inside and takes up the heat.
+- A compressor squeezes the gas, and it gives off the heat in tubes at the back and turns liquid again.
+- Cold slows down bacteria, but doesn't kill them.
+= Refrigerator; Vapor-compression refrigeration
+
+## microwave | 3421e492257f40959859104f46128304
+Window 325,550: has a metal net with holes too small for the microwaves to get through; the metal walls behind it bounce them around
+Door handle 562,583: opening the door switches the microwaves off at once
+Buttons 694,600: set the time and the power
+- A tube called a magnetron makes the waves, at about 2.45 gigahertz.
+- The waves make water molecules turn back and forth billions of times a second, and that heats the food.
+- They get in only a few centimeters; the middle is heated from there.
+- The waves make hot and cold spots, so a plate usually turns.
+- Percy Spencer got the idea in 1945 when a bar of candy melted in his pocket.
+= Microwave oven; Cavity magnetron; Percy Spencer
+
+## coffee machine | a6e19d641a2642b4b9ddb68b0c5f3c56
+Filter handle 350,530: holds the ground coffee, and locks in under the machine
+Steam wand 584,558: blows hot steam into milk to make foam
+Water tank 725,417: cold water for the pump
+Drip tray 500,700: catches the drops
+Boiler housing 525,400: the pump and the heater are inside
+Steam knob 450,213: opens the steam
+Cup shelf 537,237: warms the cups
+- Espresso is made by pressing hot water through fine coffee at about 9 times normal air pressure.
+- The water is about 90 to 96 degrees Celsius, just under boiling.
+- A shot takes about 25 to 30 seconds.
+- The golden foam on top, the crema, is made of tiny bubbles and coffee oils.
+= Espresso; Espresso machine
+
+## vacuum cleaner | ff52b849a1c84e7d89a9319977a6cdbc
+Floor nozzle 306,825: a narrow gap makes the air fast enough to lift dirt
+Tube 456,550: stiff, so you can push the nozzle
+Hose 731,450: bends in all directions, with rings so that it doesn't collapse
+Motor 581,425: turns a fan that blows the air out
+Tank 625,600: the air slows down in here and the dirt drops
+Hose inlet 556,625: the dirty air comes in here
+Wheel 615,775: lets it follow you around
+- It doesn't really pull: the fan lowers the pressure inside, and the air outside pushes in with the dirt.
+- A filter stops the fine dust before the air leaves.
+- A full bag or a blocked filter means less air and less cleaning.
+- The first powered ones, around 1900, were so big that they came on a horse cart.
+= Vacuum cleaner
+
+## electric kettle | 0445b3baee4b4a6fb40d7e03be4e8550
+Body 450,500: holds the water; the outside stays cooler
+Heating plate 450,850: electricity gets hot in a coil under the bottom
+Spout 319,233: has a fine net that holds back limescale
+Lid 450,180: keeps the steam in, so it heats faster
+Handle 694,417: hollow, and in many kettles steam runs through it to the switch
+Switch 647,728: turns it on, and jumps back when the water boils
+- Steam reaches a strip made of two metals; it bends in the heat and clicks the switch off.
+- Nearly all of the electricity ends up in the water, so it's more efficient than a pot on a stove.
+- Water boils at 100 degrees Celsius at sea level, and lower on a mountain.
+- The white crust is limescale, from minerals in the water; vinegar removes it.
+= Kettle; Bimetallic strip; Limescale
+
+## hair dryer | 8a2ffb84162a4af2ba3a6560d10bafce
+Nozzle 325,367: makes the air narrow and fast
+Outlet grille 410,265: hot wires sit right behind it
+Housing 487,242: the fan and the heater are inside
+Switch 475,453: sets the heat and the air
+Handle 475,533: holds the wires and the switch
+Plug 731,758: takes in as much power as a kettle
+- A fan blows air over coils of hot wire, usually nichrome, a metal that doesn't rust in the heat.
+- Warm air can hold more water, and moving air carries it away; that's why it dries fast.
+- If it gets too hot, a small switch inside turns the heat off.
+- Most take 1,000 to 2,000 watts.
+= Hair dryer; Nichrome
+
+## blender | 28a203c1ca3c41ca8a45ae79b0d8509e
+Jug 494,367: narrower at the bottom, so the food falls back onto the blades
+Blades 494,567: spin many thousands of times a minute
+Lid 494,192: has a cap you can take out to add things
+Motor base 562,717: the motor turns the blades through a coupling
+Speed knob 450,738: sets how fast it spins
+Handle 637,333: for holding and pouring
+Spout 375,220: for pouring
+- The spinning liquid makes a whirl that pulls the food down to the blades.
+- The blades mostly smash food by speed, they're not very sharp.
+- Hot soup is risky: the steam can push the lid off.
+- Stephen Poplawski patented a drink mixer with blades in the bottom of the cup in 1922.
+= Blender
+
+## air fryer | 9f63c40f47084ae1b7a8db0afaed54d9
+Display 500,333: sets the temperature and time
+Housing 637,450: a hot coil and a fan sit at the top inside
+Basket 475,717: has holes, so the air gets around the food
+Handle 387,733: stays cool, for pulling out and shaking
+Basket opening 487,567: hot air is blown down into it
+- It doesn't really fry: it's a small, strong oven with a fan.
+- Fast air heats food quicker than still air, because it blows away the cool layer around the food.
+- The brown crust comes from the Maillard reaction, between sugars and proteins in the heat.
+- It needs only a little oil, so the food is less fat than from a deep fryer.
+= Air fryer; Maillard reaction; Convection oven
+
+## ceiling fan | 20026b96c5144e5b923f1c8c4f8d41e7
+Blade 750,530: tilted, so it pushes air down
+Motor 500,437: turns slowly and quietly
+Rod 499,358: keeps the blades away from the ceiling, so that air gets in
+Ceiling cover 497,292: hides the hook and the wires
+Blade arm 546,500: holds the blade at its angle
+Pull chain 526,700: changes the speed
+- It doesn't cool the room: the moving air dries your sweat faster, and that cools your skin.
+- In an empty room it only uses electricity.
+- Many can turn the other way in winter, to bring the warm air under the ceiling back down.
+= Ceiling fan
+
+## light bulb | 1730ab2ab65348e99aa1fa4f57efc0f8
+Glass bulb 562,333: keeps out the air, or the wire would burn at once
+Filament 500,345 in inside: a very thin wire of tungsten that glows
+Support wires 446,417 in inside: hold the filament and carry the current
+Glass stem 500,460 in inside: holds the wires
+Screw base 500,733: one of the two contacts, and holds the bulb
+Bottom contact 497,833: the other contact
+- The filament gets about 2,500 degrees Celsius hot; tungsten melts only at 3,422.
+- Less than 5% of the electricity turns into light, the rest into heat.
+- The bulb is filled with a gas like argon, so the filament lasts longer.
+- An LED needs much less electricity for the same light, so many countries stopped selling these.
+- Thomas Edison made it practical in 1879, but others, like Joseph Swan, worked on it too.
+= Incandescent light bulb; Edison light bulb
+
+## pocket watch | 2e60626f61ba43e9b295ec27b4f56180
+Case 512,550: the back, protects the works from dust and bumps
+Crown 497,183: is turned to wind the watch and often to set it
+Bow 469,175: the ring for the chain
+- A wound spring, the mainspring, gives the power; it runs for about a day or more.
+- A small wheel, the balance, swings back and forth and keeps the time.
+- The escapement lets the gears move one tooth at a time: that's the ticking.
+- Tiny rubies are used as bearings, because they're hard and hardly wear out.
+- People carried watches in pockets until wristwatches took over around the First World War.
+= Pocket watch; Balance wheel; Escapement; Mainspring
+
+## typewriter | f8339a2f7ea849b8afbebb76a40e1759
+Keys 450,658: each one swings a metal arm with a letter against the paper
+Space bar 400,738: moves the paper on without printing
+Roller 550,367: the paper lies on it, and it takes the hits
+Return lever 275,375: pushes the carriage back and turns the paper to the next line
+Roller knob 765,397: turns the paper by hand
+Paper 575,303: moves along, while the letters always hit the same place
+Cover 475,433: the type arms and the ink ribbon are under it
+- The letter hits a ribbon soaked in ink, and that prints it on the paper.
+- A bell rings near the end of the line.
+- The QWERTY order of the keys comes from typewriters of the 1870s, and we still use it.
+= Typewriter; QWERTY
+
+## grandfather clock | cef39f1bd3df43578236f273f273a873
+Dial 534,375: shows the time on the front
+Hood 494,267: the top; the clockwork is inside
+Side window 481,617: shows the weights and the pendulum
+Front door 535,600: opened to wind the clock
+Base 481,808: heavy, so the clock stands still
+- The pendulum is about 1 meter long, because then each swing to one side takes about one second.
+- Falling weights give the power; they're pulled up again about every 8 days.
+- The length of the pendulum decides the speed: longer is slower. How heavy it is makes no difference.
+- Christiaan Huygens invented the pendulum clock in 1656.
+- The name comes from the song "My Grandfather's Clock" from 1876.
+= Grandfather clock; Pendulum clock; Seconds pendulum
+
+## fire extinguisher | 8b96ed9d18ee4341b13084658cd64c7e
+Horn 387,175: spreads the gas; it gets icy cold, so don't hold it
+Pipe 544,163: leads the gas to the horn
+Handle 681,333: squeezing it opens the valve
+Valve 550,263: keeps the gas in until you squeeze
+Cylinder 550,392: thick steel for the high pressure
+Label 550,550: shows which fires it's for: B is burning liquids, C burning gases
+- This is a carbon dioxide one: you can tell by the wide horn and because it has no pressure gauge.
+- The gas pushes the oxygen away from the fire.
+- It leaves nothing behind, so it's good for electrical things.
+- In a small room it can push away the air you need, too.
+- How to use one: pull the pin, aim at the bottom of the fire, squeeze, and sweep from side to side.
+= Fire extinguisher
+
+## electric drill | 3a39f00e440148efb8b8d08730758ab1
+Drill bit 705,252: cuts with its tip; the spiral carries the chips out
+Chuck 630,250: three jaws hold the bit
+Torque ring 562,258: sets how hard it turns a screw before it slips
+Motor housing 412,267: the motor and the gears are inside
+Trigger 472,425: the harder you press, the faster it turns
+Direction switch 429,367: turns screws in or out
+Handle 356,483: keeps your hand in line with the push
+Battery 375,783: slides off to be charged
+Gear switch 444,183: slow and strong, or fast
+Air vents 325,275: cool the motor
+- Gears turn the motor's high speed into slow, strong turning.
+- Low gear is for screws, high gear for drilling.
+- The batteries are usually lithium-ion.
+- The first electric drill was patented in 1889, in Australia.
+= Drill; Drill bit; Chuck (engineering)
+
+## chainsaw | c416cedfb5bb4889a3374e01dbd021d5
+Guide bar 300,600: a flat plate; the chain runs around its edge
+Chain 275,538: its teeth cut and scoop out chips
+Front handle 519,433: carries the saw
+Hand guard 406,333: protects the hand; pushed forward, it stops the chain
+Starter handle 656,517: is pulled to start the engine
+Air vents 581,517: the engine sucks in cooling air here
+Rear handle 762,567: has the throttle
+- Most gasoline ones have a small two-stroke engine that works in any position.
+- The clutch only drives the chain when the engine runs fast.
+- The upper tip of the bar is dangerous: if it touches wood, the saw jumps back at you. That's called kickback.
+- The chain gets oil all the time, or it would burn.
+- The first chain saws were small hand tools for doctors, around 1800.
+= Chainsaw; Kickback; Two-stroke engine
+
+## hammer | eb371236ff14403dabb065506ac124eb
+Face 844,447: the hard end that hits
+Peen 700,275: the wedge at the other end, for bending metal and starting small nails
+Head 756,400: heavy steel; its weight does the work
+Handle 500,533: wood takes up part of the shock
+- The longer the handle, the faster the head is when it lands.
+- A soft swing takes a long time, the hit only a moment: that's what makes the force so big.
+- A wedge driven into the top of the handle keeps the head from flying off.
+- Stone hammers are over 3 million years old, older than our own kind of people.
+= Hammer
+
+## bench vise | 3934693ef6bd460abad3e099d806331b
+Fixed jaw 144,450: doesn't move
+Moving jaw 400,408: is pushed by the screw
+Screw 725,500: turns the handle's movement into a strong push
+Handle 844,600: a long lever, slides through to either side
+Nut 587,450: the screw turns through it
+Slide 300,517: keeps the moving jaw straight
+Mounting hole 181,713: for a bolt into the table
+- A screw is a ramp wound around a rod: many turns, little movement, a lot of force.
+- With a long handle, a hand can press with the weight of a car.
+- It stays closed by friction, without anyone holding it.
+- Soft wood or metal is put between the jaws to protect the work.
+= Vise; Screw (simple machine)
+
+## adjustable wrench | 424dc87fcb6c4e568c9489b59ee9b772
+Jaws 212,450: hold a nut by its flat sides
+Adjusting screw 319,472: turning it with the thumb moves one jaw
+Handle 625,500: the longer it is, the more force on the nut
+Hole 819,520: for hanging it up
+- One wrench fits many sizes, but it slips more easily than one that fits exactly.
+- Turn it so that the pull goes to the fixed jaw, because that one is stronger.
+- Twice as long a handle gives twice the turning force.
+- The kind we use today was improved and patented by Johan Petter Johansson in Sweden in the 1890s.
+= Adjustable spanner; Johan Petter Johansson; Torque
+
+## angle grinder | 8db23dbfd2a54c1c9524931b753292a4
+Side handle 300,333: two hands hold it safely
+Gear head 275,592: turns the motion around a corner to the disc
+Guard 250,742: catches sparks and pieces if a disc breaks
+Motor housing 437,550: the electric motor is inside
+Brush cap 547,647: a carbon brush is behind it; it wears out and can be changed
+Switch 394,500: turns it on
+Air vents 744,658: cool the motor
+Cable 825,650: brings the electricity
+- Small ones turn at about 11,000 turns a minute.
+- Different discs cut metal or stone, grind, or polish.
+- The sparks are tiny pieces of metal so hot that they burn in the air.
+- It can jump back when the disc gets stuck, so glasses and both hands are a must.
+= Angle grinder; Brush (electric)
+
+## swiss army knife | 6eee61cfddfa41eb9cc8685db0d7cf86
+Large blade 756,433: locks with a spring in the back
+Long tool 640,660: folds out like the blades
+Handle 537,500: thin red plates over the metal
+- It was made for the Swiss army in the 1890s, to open cans and take a rifle apart.
+- Karl Elsener's company, today called Victorinox, made it.
+- Each tool sits in its own layer, and a spring holds it open or closed.
+- The name comes from American soldiers after the Second World War, who couldn't say "Offiziersmesser".
+= Swiss Army knife; Victorinox
+
+## lathe | 7b7ef0cdefdf4a0d9e483a026af98fd2
+Chuck 400,395: jaws that hold the workpiece and spin it
+Headstock 331,367: the motor and gears are inside
+Tool holder 531,417: holds the cutting tool still against the spinning piece
+Tailstock 781,483: supports the far end of long pieces, or holds a drill
+Bed 675,550: straight rails, everything slides on them
+Carriage wheel 500,647: moves the tool along the piece
+Cross slide dial 527,537: moves the tool in, to a fraction of a millimeter
+Emergency stop 240,348: stops everything at once
+Speed knobs 219,575: set how fast it turns
+- On a lathe the work turns and the tool stands still; on a drill it's the other way around.
+- It makes round things: shafts, bolts, bowls, even threads.
+- It's one of the oldest machine tools: people in ancient Egypt had one turned by hand.
+- Never wear gloves, loose sleeves or a tie near one.
+= Lathe; Metal lathe
+
+## soldering iron | 563f3a638d0e471baef919d0dacf77c3
+Handle 719,417: stays cool enough to hold
+Iron holder 750,517: the hot tip rests in here, so it can't burn anything
+Sponge 744,658: wet, for wiping the tip clean
+Temperature knob 635,633: sets how hot the tip gets
+Power switch 644,570: turns the station on
+Plug 337,742: goes in the wall
+- Solder is a metal that melts easily, and it joins wires without melting them.
+- Tin with lead melts at 183 degrees Celsius, the usual one without lead at about 217 to 220.
+- The tip is usually set to about 320 to 380 degrees.
+- Heat the parts, not the solder: solder only flows onto hot metal.
+- Flux in the wire cleans the metal; the smoke comes from it, so don't breathe it in.
+= Soldering iron; Solder; Soldering
+
+## anvil | 4b11b76fe069496ebd8ccd98f7d37ade
+Horn 200,367: round and pointed, for bending curves
+Face 562,300: the flat, hardened top, where most of the hitting is done
+Heel 812,283: usually has a square hole that holds other tools
+Waist 575,483: narrow, so the smith can stand close
+Foot 475,767: wide, so it doesn't tip over
+- It's heavy so that it stays still and the hammer's force goes into the hot metal.
+- A good one bounces the hammer back, which saves the smith work.
+- Steel glows orange when it's soft enough to forge.
+- The smallest bone chain in your ear has an anvil too, named after this one.
+= Anvil; Forging
+
+## arduino | 775a2bf901a74fd190f175f5f0dcf2d0
+Microcontroller 637,633: the ATmega328P, the chip that runs your program
+USB port 256,370: loads the program and gives power
+Power jack 287,675: for a battery or power supply, best at 7 to 12 volts
+Digital pins 562,213: 14 of them, switch things on and off or read if they're on
+Analog pins 719,813: 6 of them, measure a voltage from 0 to 5 volts
+Power pins 550,775: give 5 volts, 3.3 volts and ground
+Reset button 304,230: starts the program again
+USB chip 410,397: translates between USB and the main chip
+Crystal 412,488: gives the USB chip a steady beat of 16 million ticks a second
+Capacitors 390,675: smooth the power
+Power light 759,402: on when the board has power
+- This is an Arduino Uno. The main chip runs at 16 megahertz and has 32 kilobytes for the program.
+- Six of the digital pins, marked with a wave, can dim a light or set a motor's speed with fast pulses (PWM).
+- A pin should give at most about 20 milliamps, enough for an LED with a resistor, not for a motor.
+- A program has two parts: setup runs once, loop runs again and again.
+- Arduino started in Ivrea, Italy, in 2005, for students.
+= Arduino Uno; Arduino; ATmega328
+
+## raspberry pi | fb674342de9d4e2aa747262bb9e24f83
+Processor 456,525: runs everything, with the memory stacked right on top
+Pins 562,397: 40 pins for lights, sensors and motors
+Memory card slot 262,467: the system and your files are on the card
+Mini HDMI port 237,600: for a screen
+USB port 550,675: for a keyboard or other things
+Power port 706,700: 5 volts come in here
+- This is a Raspberry Pi Zero, a whole computer that runs Linux and is smaller than a credit card.
+- It came out in November 2015 for 5 dollars, and was even given away on the cover of a magazine.
+- It has one core at 1 gigahertz and 512 megabytes of memory.
+- Its pins work with 3.3 volts: 5 volts on one can break it.
+= Raspberry Pi
+
+## motherboard | 783d063a29424571bfb4c9b7b490b75f
+Processor socket 550,467: the processor sits here
+Memory slots 662,450: the RAM goes in here, close to the processor
+Graphics card slot 437,650: a long PCI Express slot
+Power heatsink 425,400: cools the parts that turn 12 volts into the low voltage for the processor
+Chipset heatsink 512,750: under it is the chip that connects drives and USB
+Battery 344,697: keeps the clock running when the computer is off
+Main power connector 731,458: 24 pins from the power supply
+Rear ports 300,517: USB, network and sound, at the back of the computer
+- This one has the AM4 socket, for AMD Ryzen processors from 2016 on.
+- It connects everything: thin copper lines run in several layers inside the board.
+- The memory sits so close because even the time a signal needs for a few centimeters matters.
+- When it starts, a program on a small chip, the UEFI (or BIOS), checks the parts and then loads the system.
+= Motherboard; Socket AM4; PCI Express
+
+## graphics card | b04686d9adbd456391614ca8e1d07b23
+Fan 537,458: blows air through the metal fins
+Cooling fins 831,500: thin metal sheets that give off the chip's heat
+Cover 612,400: leads the air to where it's needed
+Mounting bracket 194,550: is screwed to the case; the screen plugs in there
+- The chip under the cooler, the GPU, has thousands of small cores that all do the same thing at once.
+- That's perfect for pictures, because every pixel can be worked out on its own, and for AI too.
+- It has its own fast memory next to the chip.
+- Strong ones use hundreds of watts, which is why the cooler is bigger than the chip by far.
+= Graphics card; Graphics processing unit
+
+## hard drive | e03abb1edf7a42d69f99ae5aa7a852c0
+Cover 352,667: keeps out dust; one speck could ruin it
+Label 547,417: tells the size and the maker
+Spindle 516,391: the motor's axle under the cover; the discs sit on it
+Screw 656,510: holds the cover
+Power connector 500,823: brings the electricity
+Case 688,542: solid metal, stops the shaking
+- Inside, shiny discs with a thin magnetic layer spin, usually 5,400 or 7,200 times a minute.
+- A head on an arm writes by magnetizing tiny spots one way or the other: ones and zeros.
+- The head never touches the disc: it floats on air a few billionths of a meter above it.
+- An SSD has no moving parts and is much faster, but a hard drive is cheaper for a lot of data.
+- The first one, from IBM in 1956, was as big as a wardrobe and held under 4 megabytes.
+= Hard disk drive; IBM 305 RAMAC; Solid-state drive
+
+## smartphone | 70d99dc583dc454fb02677fb3b5ce03d
+Screen 475,500: glass with a layer that feels your finger by its electricity
+Frame 616,667: metal, and often part of the antenna
+- The touch layer notices a finger because skin conducts; a normal glove doesn't work.
+- Inside, most of the room is taken by the battery.
+- The processor, memory and graphics sit in one chip, because short ways save power.
+- It has radios for mobile, Wi-Fi, Bluetooth and GPS, and small sensors that feel tilting and turning.
+- The first phone called a smartphone in hindsight was the IBM Simon of 1994.
+= Smartphone; Touchscreen; IBM Simon
+
+## laptop | 5ee15da877a84df3aade63344d9fc1a4
+Screen 562,467: liquid crystals or tiny lights make the picture
+Keyboard 537,667: flat keys, the main board is right under it
+Trackpad 450,742: feels where your fingers are, and presses like a button
+Palm rest 612,783: the battery is under it
+- It has the same parts as a desktop computer, but soldered close together and made to use less power.
+- Heat is the limit: it's too thin for a big cooler.
+- The battery is lithium-ion and holds less after some hundreds of charges.
+- The hinge usually hides the cable to the screen.
+= Laptop; Lithium-ion battery
+
+## game controller | 3f0dafeca37e479399f2d90011c1e35a
+Left stick 437,583: usually moves the character
+Right stick 675,542: usually turns the camera
+Direction buttons 306,337: four exact directions, for menus
+Action buttons 754,293: triangle, circle, cross and square
+Touchpad 537,317: feels fingers and can be pressed
+Shoulder button 250,175: for the index finger
+Options button 691,262: opens the menu
+Grip 187,750: small motors in both grips make it shake
+- It's shaped like the DualShock 4 of the PlayStation 4, which came out in 2013.
+- Under each stick two small sensors measure how far it's pushed left or right and up or down.
+- When these sensors wear out, the stick moves by itself: stick drift.
+- The shaking comes from a weight that sits off-center on a motor.
+= DualShock; Analog stick; Game controller
+
+## game boy | ad2f6be906e948f793fe722bbae5d29c
+Screen 637,350: 160 by 144 dots in four shades of green, without a light
+Direction pad 539,617: the cross that Nintendo made famous
+A button 750,627: usually jumps or says yes
+Start button 637,733: starts and pauses
+Speaker 719,783: one speaker, but stereo through headphones
+Battery light 519,312: gets dim when the batteries are low
+Game cartridge 325,617: the game is on a chip inside; here it's Tetris
+- It came out in 1989 and ran up to about 30 hours on four AA batteries, because its simple screen needed little power.
+- Together with the Game Boy Color almost 119 million were sold.
+- Tetris came with it in many countries.
+- Gunpei Yokoi's team made it from cheap, proven parts.
+= Game Boy; Gunpei Yokoi
+
+## vr headset | 0d6c1d6aa3f747a5b35f8105ed585418
+Camera 254,597: one of several that look at the room to know how you move
+Body 412,517: two small pictures and two lenses are inside, one for each eye
+Strap 675,630: spreads the weight around the head
+Top strap 625,275: keeps it from sliding down
+Side arm 425,658: the sound comes out near your ears
+- This is the first Oculus Quest from 2019, which works without a computer.
+- Each eye gets a slightly different picture, and your brain makes depth out of it.
+- The picture has to follow your head within about 20 milliseconds, or you feel sick.
+- Lenses make a screen a few centimeters away look far away.
+= Oculus Quest; Virtual reality headset
+
+## camera | a258ee3070fe43abb8686cab42ef86d4
+Lens 400,667: bends the light so that it makes a sharp picture
+Zoom ring 587,433: turns to bring things closer
+Shutter button 402,300: half pressed it focuses, fully pressed it takes the picture
+Viewfinder housing 612,233: a glass prism inside turns the picture the right way up
+Grip 400,367: for the right hand
+Lower grip 637,708: for holding it upright; a big battery is inside
+Flash shoe 622,167: holds a flash
+- This is a Nikon D6, a camera for sports and news from 2020.
+- It has a mirror that shows your eye the view through the lens, and flips up when you take the picture.
+- Inside is a sensor with about 21 million pixels.
+- It can take about 14 pictures a second.
+- Aperture, time and ISO together decide how bright the picture is.
+= Nikon D6; Digital single-lens reflex camera
+
+## film camera | aa843426948145aea7213ae6bf5d3bb6
+Viewfinder 410,450: shows the view through the lens, by a mirror and a prism
+Rewind crank 256,367: rolls the used film back into its can
+Flash shoe 425,283: holds a flash
+Film speed dial 550,375: tells the camera how sensitive the film is
+Shutter button 631,380: flips up the mirror and opens the shutter
+Film lever 694,408: moves the film on by one picture and winds the shutter
+Back cover 462,633: opens to put in the film; light would ruin it
+- This view shows the back; the lens is on the other side.
+- Light changes tiny crystals of silver salt in the film, and chemicals turn that into a picture.
+- A normal roll of 35 millimeter film has 24 or 36 pictures.
+- You only see the pictures after the film has been developed.
+= Single-lens reflex camera; Olympus OM-1; Photographic film; 135 film
+
+## robot arm | 2370f3522d4446eaabd1a319d10b7e22
+Gripper 531,325: two fingers that open and close
+Wrist 481,308: a servo motor that tilts the hand
+Elbow 431,475: a joint with its own motor
+Shoulder 500,575: carries all the rest, so it needs the most force
+Turntable 487,667: turns the whole arm
+Base plate 475,758: keeps it from tipping over
+Suction cup 294,792: holds it to the table
+- Each joint is one way to move; most factory arms have six, enough to reach any point from any side.
+- To get the hand to a point, the computer works out all angles backward: inverse kinematics.
+- Small arms like this use servo motors, which know their own angle.
+- The first factory robot, the Unimate, started at General Motors in 1961.
+= Robotic arm; Unimate; Inverse kinematics
+
+## desktop computer | 89f5bca8380d442687ccc0c1e970d75d
+Case 275,483: the processor, memory and drives are inside
+Monitor 525,467: shows the picture
+Keyboard 431,642: sends a number for each key
+Mouse 540,672: takes thousands of tiny pictures of the table a second to feel movement
+Power button 194,517: asks the board to start
+Laptop 769,617: the same parts, but in one flat case
+- The processor does the work, the memory holds what's in use, and the drive keeps everything when it's off.
+- A bigger case has room for better cooling, so it can be faster than a laptop.
+- You can change single parts, which is hard in a laptop.
+= Desktop computer; Computer mouse
+
+## old computer | e6332b415ccd4a61acdff22b4636ce16
+Screen 487,417: the front of a glass tube, the CRT
+Monitor housing 637,383: so deep because the tube is long
+Computer case 425,675: lies flat under the screen
+Floppy drive 550,697: read disks that held 1.44 megabytes, less than one photo today
+Keyboard 437,800: big keys with a clear click
+Power button 472,687: turns it on
+- Computers like this were on desks from the 1980s to the 1990s.
+- In the tube a beam of electrons hits a coating that glows, line by line, many times a second.
+- The IBM PC from 1981 made this shape common.
+- A phone today is thousands of times faster.
+= Desktop computer; Cathode-ray tube; IBM Personal Computer; Floppy disk
+
+## radio | d7d924cb3d1f4b229e2aa62dcee77fd3
+Speaker cloth 375,467: hides the speaker and lets the sound through
+Volume knob 212,617: louder and softer
+Station knob 519,667: picks one of all the waves that arrive
+Dial 369,617: city names show where the stations are
+Band buttons 362,687: long, medium, short or very short waves
+Wooden case 500,333: gives a warm sound
+Plug 731,608: it runs from the wall, not from batteries
+- All stations hit the antenna at once; the tuner only lets one frequency through.
+- AM changes the strength of the wave, FM changes its frequency, so FM has less crackling.
+- Old ones use glass tubes that have to warm up first; transistors replaced them from the 1950s on.
+- Radio waves travel at the speed of light.
+= Radio receiver; Vacuum tube; Tuner (radio)
+
+## gramophone | e3a21ee0e1004cfea8c13dad50a18034
+Horn 487,333: makes the tiny sound loud, without electricity
+Record 425,625: the sound is a wavy groove in it
+Sound box and needle 531,600: the needle shakes a thin sheet, and the sheet moves the air
+Horn elbow 554,500: leads the sound from the needle to the horn
+Crank 669,630: winds a spring that turns the record
+Wooden box 481,733: holds the spring and the gears
+- No amplifier: all the sound's energy comes from the groove shaking the needle.
+- A small spinning governor inside keeps the speed steady.
+- Old shellac records turn about 78 times a minute and hold 3 to 5 minutes a side.
+- Emile Berliner patented the flat-disc gramophone in 1887; Edison's phonograph of 1877 used cylinders.
+- Steel needles wore out quickly and had to be changed.
+= Phonograph; Emile Berliner; Phonograph record
+
+## loudspeaker | a724bd0996014fac93828b992f509149
+Upper cone 469,475: moves in and out and pushes the air
+Dust cap 499,430: keeps dirt out of the magnet and the coil
+Lower cone 499,630: a second one moves more air, for more bass
+Display 519,305: shows what's playing, from USB or a card
+Cabinet 629,550: keeps the air behind the cone from canceling the air in front
+- Behind the cone a coil of wire sits in a magnet; the changing current pulls it back and forth.
+- 440 movements a second is the note A.
+- Low notes need a lot of air to move, so they need big cones.
+- A microphone is the same thing the other way around.
+= Loudspeaker
+
+## oscilloscope | 90dd088c4bd04353a852f2df953f6212
+Screen 462,417: draws voltage upward and time to the side
+Y position knob 346,297: moves the line up and down
+X position knob 581,317: moves the line sideways
+Intensity knob 350,513: sets how bright the line is
+Focus knob 579,542: makes the line sharp
+Sweep knob 462,755: sets how fast the dot runs across, so how much time you see
+- This is an old one by DuMont, with a glass tube: a beam of electrons is bent by voltage and makes the screen glow.
+- It shows changes far too fast for a meter's needle.
+- The sweep has to start at the same place of the signal each time, or the picture runs: that's the trigger, or sync.
+- Karl Ferdinand Braun invented the tube in 1897. Today's oscilloscopes measure the voltage and draw it with a computer.
+= Oscilloscope; Cathode-ray tube; Oscilloscope history
+
+## resistor | 7d5dc04ce44e4c0eac5576f3339a9406
+First band 499,452: red, the first digit: 2
+Second band 499,492: red, the second digit: 2
+Third band 499,533: how many zeros follow; brown is one
+Tolerance band 499,615: how exact the value is
+Leg 499,233: a wire for soldering; it doesn't matter which way around
+Body 499,575: a thin layer of carbon or metal on a small ceramic rod
+- Red, red, brown means 220 ohms, a common one for an LED at 5 volts.
+- It lets less current through: current is voltage divided by resistance, Ohm's law.
+- The energy it holds back turns into heat; a usual small one can take a quarter of a watt.
+- Colors in order from 0 to 9: black, brown, red, orange, yellow, green, blue, violet, gray, white.
+= Resistor; Electronic color code; Ohm's law
+
+## servo motor | 8399c04109964c2a89f9fee859adb115
+Output shaft 490,212: turns to an exact angle; an arm is pushed onto it
+Gear housing 481,258: small gears make the motor slower and stronger
+Mounting ear 794,458: for a screw
+Wires 325,708: brown is ground, red is plus, orange is the signal
+Case 706,500: the motor, the gears and the control board are inside
+- This is an SG90, a very small one that weighs 9 grams and runs on about 5 volts.
+- The signal is a short pulse about 50 times a second; its length, around 1 to 2 milliseconds, sets the angle.
+- A small sensor on the shaft tells the board where it is, and the board turns the motor until it's right.
+- It turns about 180 degrees, not all the way around.
+- It holds its place: push it, and it pushes back.
+= Servo (radio control); Servomotor; Servo control
+
+## grand piano | 4ce9e8dbeb74425eb215e4168807dcb5
+Lid 469,344: sends the sound to the audience
+Lid prop 633,333: holds the lid at the right angle
+Music stand 445,469: holds the notes
+Soundboard 547,432: a thin wooden plate; it moves the air, the strings alone are very quiet
+Keys 406,604: 88 of them; each one throws a hammer at the strings
+Pedals 441,839: the right one lifts all dampers, so the notes keep ringing
+Pedal lyre 432,708: holds the pedals and their rods
+Leg 289,708: carries a part of up to about 500 kilograms
+Case 660,542: glued from many layers of bent wood
+- A felt hammer hits the string and falls back at once, so that it can ring.
+- When you let go of the key, a damper stops the string.
+- Most notes have three strings; the lowest ones have one.
+- An iron plate inside holds about 18 to 20 tonnes of pull from more than 200 strings.
+- Bartolomeo Cristofori in Italy built the first one around 1700. Its full name, pianoforte, means soft and loud.
+= Piano; Grand piano; Bartolomeo Cristofori
+
+## violin | 401df6b99a4142eeb6bb1c02ef09c18d
+Body 437,550: hollow, it makes the strings loud
+Sound hole 319,478: shaped like an f, lets the air inside swing too
+Bridge 340,413: carries the shaking of the strings to the body; only held by the strings
+Fingerboard 550,500: has no frets, so the player has to find each note by ear
+Chin rest 256,347: holds the violin without hands
+Tailpiece 262,400: the strings are fixed here
+Tuning peg 690,625: tightens a string
+Scroll 819,642: only for beauty
+Bow 437,687: a stick with horsehair
+- The four strings are G, D, A and E, always five notes apart.
+- Rosin makes the hair sticky: it grabs the string and lets it slip hundreds of times a second.
+- A small stick inside, the sound post, passes the shaking to the back.
+- A shorter or tighter string sounds higher.
+- Antonio Stradivari made his famous ones in Cremona around 1700.
+= Violin; Bow (music); Antonio Stradivari
+
+## drum kit | 99218427e7a2424ea8afc9b8c668a5c7
+Bass drum 406,700: the deepest, played with a foot pedal
+Snare drum 431,517: wires under it make it rattle and crack
+Tom 412,450: a drum with a clear note
+Second tom 519,492: a bit different in pitch
+Floor tom 612,592: a deep tom next to the player
+Ride cymbal 587,367: for steady patterns
+Crash cymbal 281,283: for loud accents
+Hi-hat 312,420: two cymbals that a foot opens and closes
+- We see it from the front, where the audience sits; the drummer sits behind.
+- Bigger and looser drumheads sound lower.
+- One person can play all of it since the bass drum pedal came around 1900.
+- Hands and feet can each play their own rhythm.
+= Drum kit; Snare drum; Hi-hat
+
+## trumpet | 1dc9efd37bf14d1b9d1e3de0ca90435c
+Mouthpiece 285,417: the player's lips buzz here
+Valve buttons 456,395: pressing one makes the air take a longer way
+Valves 447,550: three pistons with holes that lead the air around
+Bell 787,550: lets the sound out and makes it bright
+Tuning slide 590,533: pulled out, the whole trumpet sounds lower
+Water key 612,633: lets out the water from your breath
+- The lips make the sound, not the metal: the tube makes it strong and picks the note.
+- It's about 1.5 meters of tube, rolled up.
+- With three valves there are only 8 positions; the lips choose between the notes that fit each one.
+- Valves came around 1815. Before that, a trumpet could only play a few notes.
+= Trumpet; Brass instrument valve
+
+## saxophone | f72747715883480b9555a75558b3e9cd
+Mouthpiece 462,153: a thin piece of cane, the reed, shakes on it
+Neck 519,217: leads the air into the body
+Body 487,467: a cone that gets wider
+Key pad 472,625: covers a hole; opening it makes the tube shorter and the note higher
+Bow 469,683: the curve that makes it short enough to hold
+Bell 546,525: lets out the lowest notes
+- It's made of brass, but it's a woodwind instrument, because a reed makes the sound.
+- Adolphe Sax from Belgium patented it in 1846.
+- It has more than 20 holes, too many and too big for fingers, so keys cover them.
+- It was made for military bands and became famous in jazz.
+= Saxophone; Adolphe Sax
+
+## acoustic guitar | abad8347e92b412492390ceb769526f8
+Sound hole 375,500: the air in the body swings in and out here
+Bridge 287,450: passes the shaking of the strings to the top
+Top 250,550: thin wood that moves the air; it makes most of the sound
+Fretboard 562,592: metal bars mark the notes
+Headstock 812,733: holds the tuning pegs
+Tuning peg 812,678: makes a string tighter, so higher
+Cutaway 412,617: a gap for the hand, to reach high notes
+- The six strings are E, A, D, G, B and E.
+- Pressing a string behind a fret makes it shorter. Each fret is a half step, and the 12th halves the string: one octave.
+- A string alone is very quiet; it needs the wood to move enough air.
+- Thick strings are heavier and swing slower, so they sound low.
+= Acoustic guitar; Guitar; Guitar tunings
+
+## harp | 30eb1bb7c1ae48fa97a500fe4e8faf66
+Neck 562,333: the strings are tuned here
+Column 625,450: holds the neck up against the pull of the strings
+Soundbox 500,583: hollow, makes the strings loud
+Base 487,842: keeps it standing
+- Each string plays one note: long ones low, short ones high.
+- This is a small harp without pedals. A concert harp has 47 strings and 7 pedals.
+- The pedals of a big harp raise the strings by a half step.
+- It's one of the oldest instruments, known from about 3000 BC.
+- All strings together pull with the weight of about a ton on a concert harp.
+= Harp; Pedal harp
+
+## accordion | 868fae84dd1e4300af7156c005b57bc9
+Bellows 575,517: pushing and pulling makes the wind
+Melody buttons 287,450: played with the right hand
+Bass buttons 762,500: the left hand plays low notes and whole chords
+Grille 387,517: lets the sound out
+- Inside are small metal tongues, the reeds, that swing when air passes them, like in a harmonica.
+- On this kind, with buttons, most buttons give one note when you push and another when you pull.
+- How hard you pull makes it louder or quieter.
+- Hohner in Germany started with harmonicas in 1857 and made accordions later.
+= Accordion; Diatonic button accordion; Hohner
+
+## cello | 23886548f77547858d5c93cc3d0a0939
+Fingerboard 491,383: has no frets
+Bridge 490,607: carries the shaking of the strings to the body
+Sound hole 531,608: lets the air inside swing too
+Tailpiece 487,725: the strings are fixed here
+Endpin 504,805: a spike that stands on the floor
+Body 450,733: bigger than a violin's, so it sounds deeper
+Tuning peg 531,200: tightens a string
+Scroll 506,147: the curl at the top, for beauty
+- The four strings are C, G, D and A, an octave below the viola.
+- It's played sitting, held between the knees.
+- Its range is close to the human voice.
+- The full name is violoncello.
+- Bach wrote six famous suites for a single cello.
+= Cello; Cello Suites (Bach)
+
+## microphone | a02d9505b3434adf84bc01bea7af4548
+Grille 577,153: protects the inside and holds back puffs of breath
+Handle 500,162: a rubber mount inside keeps out the noise of the hand
+Clip 512,233: holds it, and you can take it out quickly
+Stand 512,583: keeps it at the right height
+Cable 400,300: carries the small signal
+- Sound moves a thin sheet, the sheet moves a coil in a magnet, and that makes a small current.
+- That's called a dynamic microphone. It's tough, and good for singing on stage.
+- It's a loudspeaker backward.
+- The signal is only thousandths of a volt, so it has to be made stronger.
+- Most stage microphones hear best from the front, to keep out the loudspeakers.
+= Microphone
+
+## statue of liberty | 04a8e7b1ba9142ba8cebc6108cd5bb97
+Torch 394,192: covered with thin gold; closed to visitors since 1916
+Crown 481,337: has seven rays and 25 windows
+Tablet 566,525: carries the date July 4, 1776, in Roman numbers
+Robe 481,633: thin copper sheets, hammered into shape
+Face 481,380: said to look like the sculptor's mother
+- It was a gift from the people of France, opened on October 28, 1886.
+- Frédéric Auguste Bartholdi designed it, and Gustave Eiffel's company built the iron frame inside.
+- The figure is 46 meters tall, 93 meters from the ground to the torch.
+- The copper is only about 2.4 millimeters thick. It was brown and turned green within a few decades.
+= Statue of Liberty
+
+## big ben | b5f82ba2e3614be2a69755a2a613579a
+Clock face 515,448: about 7 meters wide, one on each side
+Belfry 499,378: the bells hang here, behind the openings
+Spire 497,225: an iron roof
+Tower 500,667: 334 steps lead up to the clock's bells
+- Big Ben is really the name of the big bell, about 13.7 tonnes. The tower has been called Elizabeth Tower since 2012.
+- The tower is 96 meters tall and was finished in 1859.
+- The clock's speed is set with old pennies on the pendulum: one makes it gain about 0.4 seconds a day.
+- The minute hands are about 4.2 meters long.
+- It stands at the Houses of Parliament in London.
+= Big Ben
+
+## taj mahal | c8eb2e89098746898b94f0b556ecdefe
+Dome 500,417: about 35 meters high, with a second, lower dome inside
+Finial 499,317: the metal tip, once made of gold
+Minaret 234,617: leans outward a little, so it would fall away from the tomb
+Small dome 556,542: a chhatri, one of four around the big one
+Arch 437,650: the pishtaq, a huge doorway framed with writing
+Platform 375,783: lifts the building above the garden
+- Emperor Shah Jahan built it in Agra, India, for his wife Mumtaz Mahal, who died in 1631.
+- The main building was finished around 1648, the whole place about 5 years later.
+- About 20,000 people worked on it.
+- It's brick inside, covered with white marble with colored stones set in it.
+- It looks exactly the same from left and right; only Shah Jahan's own tomb isn't in the middle.
+= Taj Mahal
+
+## colosseum | 705569a774cb424c9d67d3e175dffdce
+Outer wall 420,350: still at its full height of about 48 meters here
+Arches 560,630: 80 around the ground floor let the crowd in and out fast
+Seats 440,440: the richest sat at the bottom, the poorest at the top
+Arena 585,480: the wooden floor is gone; you see the cellars where animals and fighters waited
+- It was started under Emperor Vespasian around 72 and opened in the year 80 under Titus.
+- It held around 50,000 to 80,000 people.
+- It's 189 meters long and 156 meters wide, the largest ancient amphitheater.
+- A cloth roof on ropes, the velarium, gave shade.
+- Earthquakes broke the south side, and people took the stones to build elsewhere.
+= Colosseum
+
+## great pyramid of giza | 4a251113722f4d969b6cf2ca5f35c502
+Tip 481,370: the topmost stones are missing
+Side 462,533: rough steps today; it was once covered in smooth white limestone
+Edge 525,533: the four sides point almost exactly north, east, south and west
+- It was built for the pharaoh Khufu around 2600 BC.
+- It was about 147 meters tall, and is about 139 today.
+- It was the tallest building in the world for more than 3,800 years.
+- It has about 2.3 million blocks.
+- It was built by paid workers, not slaves; their village and graves were found nearby.
+- It's the oldest of the Seven Wonders and the only one still mostly standing.
+= Great Pyramid of Giza
+
+## parthenon | 833726d5cab34fe886892b166db3fc2b
+Pediment 387,500: the triangle, filled with statues of gods
+Column 469,633: a bit thicker in the middle and leaning in, so that it looks straight
+Beam 437,558: the entablature, carved stones lie on the columns
+Roof 562,450: once covered with marble tiles
+Steps 662,717: curved up slightly in the middle
+- The real one stands on the Acropolis in Athens and is a ruin. This model is the full-size copy in Nashville, USA, which shows it complete.
+- It was built from 447 to 438 BC for the goddess Athena.
+- It has 8 columns at the front and 17 along the side.
+- It was blown up in 1687, when gunpowder stored inside was hit.
+- It was painted in bright colors, not white.
+= Parthenon; Parthenon (Nashville)
+
+## leaning tower of pisa | f0456bc36bdc4bfd8890f0dfdaf86656
+Bell chamber 469,225: seven bells hang at the top; it was built at a slant to look straighter
+Gallery 481,425: one of six open floors with columns
+Ground floor 475,717: closed arches carry the whole weight
+Foundation 500,817: only about 3 meters deep, in soft ground
+- It's the bell tower of the cathedral next to it. It started to lean while it was being built, in the 1170s.
+- Building stopped for almost 100 years because of wars, and that let the ground settle, or it would have fallen.
+- It's about 56 meters tall and was finished around 1372.
+- It leaned about 5.5 degrees in 1990; taking soil from under the high side brought it back to about 4.
+= Leaning Tower of Pisa
+
+## golden gate bridge | a0ee5a9c285849c0819af5f366be3835
+Tower 279,450: 227 meters above the water, carries the cables
+Main cable 387,458: almost a meter thick, made of 27,572 wires
+Deck 500,537: the road hangs from the cables
+Pier 737,620: stands on rock under water
+- It opened in May 1937 and crosses the way into San Francisco Bay.
+- The middle part is 1,280 meters long, the longest in the world until 1964.
+- The cables are pulled, the towers are pushed down: that's how a suspension bridge works.
+- The color is called International Orange, so ships see it in the fog.
+- The road can move up and down by several meters.
+= Golden Gate Bridge; Suspension bridge
+
+## stonehenge | 37cfc2bb99944703b5d57ea281030ca6
+Trilithon 512,547: two standing stones with one on top
+Ring 462,350: once a full circle of 30 stones with stones on top
+Standing stone 337,733: a sarsen, a very hard sandstone; the big ones weigh about 25 tonnes
+Fallen stone 685,358: many have fallen or been taken away
+- It stands in the south of England and was built in stages from about 3000 BC; the big stones came around 2500 BC.
+- The big stones come from about 25 kilometers away, the smaller bluestones from Wales, over 200 kilometers away.
+- The stones fit together with bumps and holes, like in woodwork.
+- It lines up with the sunrise in midsummer and the sunset in midwinter.
+- Nobody knows for sure what it was for; many people were buried there.
+= Stonehenge
+
+## windmill | 6a006afce57a447baa60c7a6791f0086
+Sail 546,240: wood with cloth; the wind pushes on its tilted face
+Hub 544,400: holds the sails and turns the shaft
+Mill house 450,500: the wooden upper part holds the gears
+Stone base 450,683: carries the mill
+Side building 612,650: for storage and living
+- The turning shaft drives gears, and the gears turn heavy millstones that grind grain.
+- The sails have to face the wind, so the top or the whole wooden house is turned.
+- The miller could take off cloth in a storm.
+- Twice the wind has eight times the power.
+- In the Netherlands many pumped water, not ground grain.
+= Windmill; Post mill; Wind power
+
+## wind turbine | 4feb15af7b554c16b88bf9cbe179558b
+Blade 461,229: shaped like a wing; the wind lifts it around
+Hub 507,292: holds the three blades and can turn each one
+Nacelle 486,289: the generator, and usually a gearbox, are in here
+Service platform 468,305: people work here
+Tower 496,708: hollow steel; higher up there's more wind
+- The blades work by lift, like a plane's wing, not by being pushed like a sail.
+- Twice the wind has eight times the power.
+- No turbine can take more than about 59% of the wind's energy, because the air has to move on: Betz's law.
+- In a storm the blades turn out of the wind and it stops, usually at about 25 meters a second.
+- The tips go up to about 300 kilometers an hour, although it looks slow.
+- Three blades run smoother than two.
+= Wind turbine; Betz's law; Wind turbine design
+
+## lighthouse | dab98033118949728804bfc5f4076b8f
+Lantern room 494,297: the lamp and the lens are behind the glass
+Dome 494,233: keeps off the rain and lets out the heat
+Balcony 500,430: for cleaning the glass and looking out
+Tower 500,517: height matters, because the earth is round: a higher light is seen from farther away
+Door 469,713: the stairs start here
+Base 487,817: holds against waves and storm
+- A Fresnel lens, made of glass rings, bundles the light into a beam. It was invented by Augustin-Jean Fresnel in the 1820s.
+- Each lighthouse flashes in its own rhythm, so sailors know which one it is.
+- The stripes make it easy to recognize in daylight.
+- The Pharos of Alexandria was one of the Seven Wonders, about 100 meters tall.
+- Most work without a keeper today.
+= Lighthouse; Fresnel lens; Lighthouse of Alexandria
+
+## medieval castle | 33529f3ddbcd40559d24322bfa0721bf
+Main tower 675,550: the strongest part, the last place to hide
+Corner tower 600,700: round, so guards see along the walls and stones bounce off
+Pointed roof 600,533: keeps rain out
+Gate 500,608: the weakest spot, so it's narrow and high up
+Ramp 450,733: attackers have to come up in the open
+Main house 537,450: the hall, where people ate and lived
+Wall 425,583: thick stone
+- Castles were homes, forts and offices for lords, mostly from the 9th to the 15th century.
+- The first ones were made of wood on a hill of earth.
+- Many spiral stairs turn clockwise going up; it's often said that this helped the defenders, but that's not proven.
+- Cannons made high thin walls useless.
+- This one is made up, more like in a fairy tale.
+= Castle
+
+## sphinx | 5a1b524cecf6478397096d4caa3d17c6
+Head 300,433: a human head
+Headdress 362,417: a striped cloth like the pharaohs wore
+Body 625,550: a lion's body, lying down
+Paw 250,750: stretched out in front
+- This model is a statue in Golden Gate Park in San Francisco, not the Great Sphinx.
+- The Great Sphinx of Giza is 73 meters long and 20 meters high, cut out of the rock itself.
+- It was probably made for the pharaoh Khafre around 2500 BC.
+- Its nose was broken off on purpose, long before Napoleon.
+- In the Greek story a sphinx asks a riddle, and eats those who can't answer.
+= Great Sphinx of Giza; Sphinx
+
+## moai | 1de8bfcb4e2e47d6a0c6a4e484001b0e
+Brow 475,267: heavy, it shades the eyes
+Eye socket 550,350: once held eyes of white coral
+Nose 456,467: long, with wide nostrils
+Lips 450,675: thin and pressed together
+Ear 656,450: very long
+Chin 437,800: strong and square
+- They stand on Easter Island (Rapa Nui) in the Pacific, 3,500 kilometers from Chile.
+- The Rapa Nui people carved almost 1,000 of them, mostly from about 1250 to 1500.
+- Most have whole bodies; some are only buried up to the shoulders.
+- An average one is about 4 meters tall and weighs 12.5 tonnes.
+- They show ancestors, and most look inland, over the villages.
+- They may have been walked upright with ropes, rocking from side to side.
+= Moai
+
+## burj khalifa | c1d6f5884c9c4a56b8d8f9c5555f1902
+Spire 494,190: steel, built inside the tower and pushed up
+Upper tower 495,417: gets narrower in steps, which confuses the wind
+Middle 491,583: homes and offices
+Base 500,842: three wings around a strong core, like a tripod
+- It stands in Dubai and has been the tallest building in the world since 2010.
+- It's about 828 meters tall and has 163 floors above the ground.
+- The steps make the wind swirl differently at each height, so it can't push the tower into swinging.
+- The concrete was pumped up over 600 meters, a record.
+- The three-winged shape holds itself up, so it doesn't twist.
+= Burj Khalifa
+
+## empire state building | 2174e71baa1d43e896461ed149dad54a
+Mast 487,283: was planned as a place for airships to tie up, which never worked
+Antenna 488,215: sends radio and TV
+Setbacks 487,358: the law wanted steps, so that light reached the street
+Tower 481,550: a steel frame carries everything, the walls only hang on it
+Base 487,817: five floors that fill the whole block
+- It opened in New York on May 1, 1931, after only about 410 days of building.
+- It was the tallest building in the world until 1970.
+- It has 102 floors and is 381 meters tall, 443 with the antenna.
+- It's hit by lightning about 20 to 25 times a year, and nothing happens: the steel leads it into the ground.
+- A bomber flew into the 79th floor in the fog in 1945, and the building stood.
+= Empire State Building
+
+## nuclear power plant | a488655f8e80419c8f88c22ba3724eeb
+Cooling tower 456,550: hollow; warm water falls inside and air cools it
+Steam 472,262: only water, not smoke, and not radioactive
+Power building 600,692: the reactor's heat makes steam, and steam turns a turbine
+Chimney 635,458: lets out filtered air from inside
+Gatehouse 429,783: only people with permission get in
+- It's a steam engine with another source of heat: uranium atoms split and give off heat.
+- Each split sends out neutrons that split more atoms; control rods catch neutrons to slow it down.
+- Water carries the heat to where the steam is made.
+- It makes hardly any CO2 while running, but the used fuel stays dangerous for a very long time.
+- The curved shape of the tower makes a draft, so it needs no fans.
+= Nuclear power plant; Cooling tower; Nuclear reactor
+
+## hamburger | b4cc15417d58445ebb698229d6161e61
+Top bun 500,367: soft, it soaks up the juice
+Cheese 706,583: melts at a low heat and sticks it all together
+Tomato 487,630: adds water and sourness
+Patty 487,683: ground beef, pressed flat and fried
+Lettuce 475,733: crunchy, and keeps the bun dry
+Bottom bun 500,808: carries everything
+- The brown crust comes from the Maillard reaction, between proteins and sugars above about 140 degrees Celsius.
+- The name comes from Hamburg in Germany, not from ham.
+- Ground meat has to be cooked through, because bacteria from the surface get mixed inside.
+- Who invented it is disputed; several Americans claimed it around 1900.
+= Hamburger; Maillard reaction
+
+## pizza | 40d50989fec1460f8838b608d999ccd0
+Crust 500,742: the edge puffs up from gas and steam in the dough
+Rocket leaves 500,500: put on after baking, so they stay fresh
+Ham 662,575: raw ham, thin slices
+Sauce and cheese 587,658: tomato and melted mozzarella
+Board 500,808: wood doesn't make the bottom wet
+- Yeast eats sugar and makes gas; the net of gluten in the dough holds it in.
+- A pizza oven is about 430 to 480 degrees Celsius hot and bakes one in about 90 seconds.
+- It comes from Naples. The story says Margherita was named after a queen in 1889, but that's doubted.
+- Mozzarella stretches because its proteins were lined up when it was made.
+= Pizza; Neapolitan pizza; Pizza Margherita
+
+## sushi | 14d73356e0484cc1936680b4b2a87cd5
+Tuna 662,417: toro, the fatty belly of the tuna, the most expensive part
+Rice 581,558: with vinegar, sugar and salt; sushi means the rice, not the fish
+Spring onion 625,387: adds some sharpness
+Board 500,642: keeps the pieces in shape
+- Fish on a ball of rice is called nigiri, which means pressed by hand.
+- It started as a way to keep fish: it was packed in rice that turned sour, and the rice was thrown away.
+- Nigiri became popular as fast food in Edo, today's Tokyo, in the 1820s.
+- Raw fish is usually frozen very cold first, to kill parasites.
+- You may eat it with your fingers.
+= Sushi; Toro (sushi); History of sushi
+
+## apple | da0cfd4c6a4e41c5aaf06797b463235b
+Stem 511,208: held it on the tree, and brought in water and sugar
+Skin 500,533: has a layer of wax that keeps the water in
+Stem hollow 462,275: the dip around the stem
+- About a quarter of an apple is air; that's why it floats.
+- It's about 86% water.
+- Cut apples turn brown because oxygen reacts with the flesh; lemon juice stops it.
+- A tree from a seed gives different apples, so every kind is copied by grafting a twig.
+- Apples come from Central Asia, and there are more than 7,500 kinds.
+= Apple; Grafting
+
+## avocado | 8d501bf5a34040b2badba6f04d66c83b
+Stem end 487,208: if it's green under the stem, it's ripe
+Skin 500,533: thick and bumpy
+- It's really a berry with one big seed.
+- It has about 15 grams of fat in 100 grams, mostly the healthy unsaturated kind.
+- It only ripens after it's been picked; next to a banana or apple it goes faster.
+- It comes from Mexico and Central America.
+- Its huge seed was probably spread by giant animals that died out long ago.
+= Avocado
+
+## croissant | ea9992f27d57427cb94944598bc83117
+Layers 500,450: dough and butter folded again and again
+Tip 125,592: the point of a triangle, rolled up
+End 731,642: you can see how it's rolled
+- The water in the butter turns into steam and pushes the layers apart.
+- The dough has to stay cold, or the butter melts into it and there are no layers.
+- Three folds in three make 27 layers of butter.
+- It comes from the Viennese kipferl; an Austrian brought it to Paris around 1839.
+- The brown shine comes from egg brushed on top.
+= Croissant; Kipferl; Laminated dough
+
+## donut | 27c6ac2f6db648618186d4c00f3acfff
+Icing 500,533: sugar, a little liquid and color
+Sprinkles 390,473: small pieces of colored sugar
+Dough 500,750: fried in hot oil, not baked
+Hole 512,370: helps the middle cook through
+- Without the hole the outside would be done while the middle is still raw.
+- The oil is about 180 to 190 degrees Celsius; the steam coming out keeps most of the oil out.
+- An American sailor, Hanson Gregory, said he invented the hole in 1847.
+- Dutch settlers brought oily cakes, olykoeks, to New York.
+= Doughnut
+
+## pineapple | 1c77bd376c0940cab3ec72b037a6fc46
+Crown 494,350: you can plant it, and a new pineapple grows
+Fruit eyes 500,667: each one was a flower; many berries grown together
+- It grows on the ground, not on a tree, and takes about two years.
+- It has an enzyme, bromelain, that breaks down protein: that's why your tongue burns, and why gelatin doesn't set with it.
+- The eyes run in spirals, usually 8 one way and 13 the other: Fibonacci numbers.
+- It comes from South America. In Europe it was once so rare that people rented one for a party.
+- It doesn't get sweeter after it's picked.
+= Pineapple; Bromelain
+
+## strawberry | a32a74b2b306478dbece5a79c5e5cf23
+Leaves 487,342: protected the flower bud
+Seeds 500,550: each one is a tiny dry fruit of its own with a seed inside
+Red flesh 412,717: the swollen base of the flower, not a real fruit
+- It isn't a berry to a botanist, but a banana is.
+- One has about 200 seeds on the outside.
+- Weight for weight it has about as much vitamin C as an orange.
+- The plant sends out runners that grow new plants.
+- The garden strawberry was first bred in France in the 1750s, from one American and one Chilean kind.
+= Strawberry; Achene; Garden strawberry
+
+## sunflower | 569a71ccf4d94c1585c9573521fb998f
+Center flowers 444,517: hundreds of tiny flowers; each becomes a seed
+Open flowers 587,500: the outer ones open first
+Petal 637,633: each is a flower of its own, to attract insects
+Leaf 700,417: catches light
+- One sunflower is really a whole bunch of up to about 2,000 flowers.
+- The seeds sit in spirals, often 34 and 55: that packs them the tightest.
+- Only young ones follow the sun from east to west; grown ones face east, which warms them early for the bees.
+- It comes from North America, where people have grown it for thousands of years.
+- It can grow over 3 meters tall.
+= Common sunflower; Phyllotaxis
+
+## cactus | e4316c62c1764b03be87e4ba81477f8d
+Stem 487,300: stores water and makes the food, because there are no leaves
+Spines 463,545: changed leaves; they keep off animals and give shade
+Side arm 550,383: a new branch
+Pot 487,733: clay lets water through, so the roots don't rot
+- It opens its pores at night, when it's cool, so it loses less water.
+- The ribs let it swell up after rain like an accordion.
+- Nearly all cactuses come from the Americas.
+- Most die from too much water, not too little.
+= Cactus; Crassulacean acid metabolism
+
+## oak tree | d841c3bcc5324daebee50f45619e05fc
+Trunk 559,717: wood carries the weight and brings up the water
+Branch 612,592: spreads the leaves to the light
+Young tree 371,717: grows slowly in the shade
+- Oaks make acorns, usually only after 20 to 50 years.
+- They can live for hundreds of years, some more than 1,000.
+- Each year adds one ring, so you can count its age.
+- A lot of animals live on an oak: hundreds of kinds of insects.
+- Jays bury acorns and forget some: that's how new oaks are planted.
+= Oak; Quercus robur; Acorn
+
+## mushroom | ade09b61de8b4a7d9e850b710d3eb151
+Cap 400,262: an umbrella that keeps the spores dry
+Gills 440,350: thin sheets under the cap, make millions of spores
+Stem 537,533: lifts the cap up into the wind
+Base 550,767: joined to the threads in the ground
+- The mushroom is only the fruit; the fungus itself is a net of fine threads underground.
+- It's neither a plant nor an animal, but closer to animals.
+- It has no green and can't use sunlight: it lives on dead stuff or trades with trees.
+- One fungus in Oregon covers almost 10 square kilometers.
+- Never eat a wild one that an expert hasn't checked.
+= Mushroom; Fungus; Armillaria ostoyae
+
+## venus flytrap | dfefd9983f47498390f47cab11fbc986
+Trap 387,467: a leaf folded in two; red and sweet to attract insects
+Teeth 452,308: close like a cage, but let very small insects go
+Leaf 625,575: makes food from light like any plant
+- Each half has a few fine hairs. Touch two within about 20 seconds and it closes.
+- It snaps shut in about a tenth of a second.
+- It digests an insect in about 10 days and takes the nitrogen, because its soil has hardly any.
+- After a few meals the trap dies and a new one grows.
+- In the wild it only grows in North and South Carolina in the USA.
+= Venus flytrap
+
+## bonsai | 830745f712104f8eb9e910b0d6e5ea42
+Leaves 475,333: get smaller when the tree is kept small
+Trunk 481,550: wire bends it slowly into shape
+Pot 450,742: small, so the roots stay small
+Tray 519,792: catches the water
+- It isn't a special kind of tree: any normal tree can become one.
+- It stays small because its roots and branches are cut again and again.
+- Some are hundreds of years old and are handed down.
+- The art came from China to Japan more than a thousand years ago. Bonsai means planted in a tray.
+= Bonsai
+
+## telescope | 7220b6283360440fbbf8ccff08e25a7f
+Front lens 631,158: collects the light; the wider it is, the more you see
+Tube 537,250: keeps out other light and holds the lenses in line
+Eyepiece 356,358: makes the picture big; changing it changes the zoom
+Finder scope 381,303: a small one that shows more sky, for aiming
+Mount 512,367: turns with the sky
+Counterweight 564,418: balances the tube
+Tripod leg 462,617: keeps it still
+- This one uses lenses: a refractor. Big ones use mirrors, because a mirror can be held from behind.
+- The magnification is the length of the front lens's focus divided by the eyepiece's.
+- A telescope is mostly a bucket for light, not a magnifier.
+- Galileo pointed one at the sky in 1609 and soon found four moons of Jupiter.
+- Never look at the sun through one.
+= Telescope; Refracting telescope; Galileo Galilei
+
+## volcano | f53dad6cb99844e98753a41035373560
+Crater 510,233: the opening at the top
+Vent 512,400: the pipe the magma comes up through
+Magma chamber 515,600: melted rock collects here, a few kilometers down
+Side channel 400,625: magma pushes into cracks in the rock
+Ash and lava layers 437,417: each eruption added one
+Rock layers 200,642: the older ground below
+- Melted rock is called magma below ground and lava above it.
+- It rises because it's lighter than the rock around it. Gas in it makes it blow, like shaken soda.
+- This steep kind, made of layers, is a stratovolcano, like Mount Fuji.
+- Lava is about 700 to 1,200 degrees Celsius hot.
+- Most volcanoes are where plates of the earth's crust meet, many around the Pacific.
+= Volcano; Stratovolcano; Lava
+
+## earth layers | 7ac9ba11c4064c78b89f23f6c2b682c2
+Crust 325,500: the thin skin we live on, 5 to 70 kilometers thick
+Upper mantle 462,500: hot rock that flows very slowly
+Lower mantle 562,500: hotter, but still solid because of the pressure
+Outer core 656,517: liquid iron and nickel; its flow makes the magnetic field
+Inner core 719,525: a solid ball of iron, about as hot as the sun's surface
+- It's about 6,371 kilometers to the center.
+- The mantle goes down about 2,900 kilometers and is most of the earth.
+- The inner core is solid although it's about 5,400 degrees Celsius hot, because of the huge pressure.
+- We know this from earthquake waves, not from digging: the deepest hole is only about 12 kilometers.
+- The crust here is drawn much too thick, or you couldn't see it.
+= Internal structure of Earth; Earth's inner core; Kola Superdeep Borehole
+
+## earth | 41fc80d85dfd480281f21b74b2de2faa
+North America 400,283: with the Great Lakes in the middle
+South America 537,650: with the Amazon rainforest and the Andes
+Africa 744,367: the Sahara at the edge
+Atlantic Ocean 612,367: gets a few centimeters wider each year
+Pacific Ocean 300,583: the biggest and deepest ocean
+Greenland 545,160: covered by thick ice
+- About 71% of it is covered by water.
+- It's about 12,742 kilometers wide, and a bit thicker at the equator because it spins.
+- It's about 4.54 billion years old.
+- It goes around the sun at about 30 kilometers a second.
+- The seasons come from its tilt of about 23.4 degrees, not from the distance to the sun.
+= Earth
+
+## moon | 4db2273f6dd943b8ad7fa5e3b1b2431a
+Ocean of Storms 587,483: the biggest dark plain, old lava that filled a low place
+Highlands 312,483: the bright, older ground, full of craters
+Grimaldi 500,642: a dark, lava-filled crater
+Aristarchus 604,415: a young crater, one of the brightest spots
+Orientale 369,717: a huge ringed crater at the edge of what we can see
+- It's about 384,400 kilometers away, about 30 earths in a row.
+- We always see the same side, because it turns once in the same time as it goes around us.
+- It probably formed about 4.5 billion years ago, when something as big as Mars hit the young earth.
+- Things weigh about a sixth there.
+- It pulls on the oceans and makes the tides, and moves away about 3.8 centimeters a year.
+= Moon; Oceanus Procellarum; Giant-impact hypothesis
+
+## saturn | 9ab1eb3bb97f4e4a9305c0aae2d280a6
+Planet 544,575: a ball of hydrogen and helium with no solid ground
+Rings 650,550: billions of pieces of water ice, from dust to house size
+North pole 535,517: has a storm with six sides, wider than the earth
+- The main rings are about 280,000 kilometers wide but mostly only about 10 meters thick.
+- It's about 9 times as wide as the earth, but so light that it would float in water.
+- A day is about 10.7 hours, a year about 29.4 of ours.
+- It has more known moons than any other planet, over 270.
+- Its moon Titan has thick air and lakes of liquid methane.
+= Saturn; Rings of Saturn; Moons of Saturn
+
+## solar system | fd0cb20fd0794d3886cbbc8cc86ff6c9
+Sun 287,475: has 99.86% of all the mass
+Mercury 436,515: the smallest and fastest
+Venus 460,517: the hottest, about 465 degrees Celsius, because of its thick air
+Earth 490,517: the only one we know with life
+Mars 522,517: cold, and red from rust
+Jupiter 582,525: the biggest, heavier than all other planets together
+Saturn 700,537: with big rings of ice
+Uranus 810,567: lies on its side
+Neptune 866,573: the farthest, with the fastest winds
+- It's about 4.6 billion years old.
+- The four inner planets are rock, the four outer ones gas and ice.
+- Sizes and distances are wrong here: in real scale the planets would be too small and far to see.
+- Light needs about 8 minutes from the sun to us and over 4 hours to Neptune.
+- Pluto has been called a dwarf planet since 2006.
+= Solar System; Venus; Neptune
+
+## atom | 8ea2315dc6ae40a4b7c1d2eb75305d2c
+Nucleus 519,475: protons and neutrons, almost all of the weight
+Electron 580,375: tiny, with a negative charge
+- The number of protons decides which element it is.
+- Electrons don't really fly in circles: they're spread out like a cloud, and we only know where they probably are.
+- If the atom were as big as a stadium, the nucleus would be like a pea in the middle.
+- A proton is about 1,836 times as heavy as an electron.
+- Electrons on the outside make the bonds, so they decide the chemistry.
+- An atom is about a ten-billionth of a meter wide.
+= Atom; Atomic nucleus; Atomic orbital
+
+## water molecule | 27d7dd1eb523467e8570ee778d46877d
+Oxygen 500,367: pulls the electrons to itself, so it's a bit negative
+Hydrogen 306,550: a bit positive
+Second hydrogen 714,617: makes it H2O
+Bond 637,542: a pair of electrons that both atoms share
+- The two hydrogens stand at an angle of about 104.5 degrees, not in a line.
+- One end is a bit plus and the other a bit minus, so the molecules stick to each other: hydrogen bonds.
+- That's why water is liquid at room temperature, makes drops, and dissolves salt.
+- Ice floats, because its molecules stand farther apart than in the liquid.
+- One drop has more than a billion billion of them.
+= Properties of water; Water; Hydrogen bond
+
+## bacteriophage | 4e3cb54283b44eafa3a92398ac40967a
+Head 500,267: a shell of protein with the DNA inside
+Collar 502,387: joins the head and the tail
+Tail 502,517: squeezes together like a spring to push the DNA in
+Base plate 500,708: lands on the bacterium and starts the injection
+- It's a virus that only attacks bacteria, not us.
+- Its thin legs feel for the right kind of bacterium.
+- It puts in its DNA, and the bacterium has to build new phages until it bursts, often after about 25 minutes.
+- They're the most common thing with genes on earth: about 10 to the power of 31.
+- It's about 200 nanometers long; you need an electron microscope.
+- Doctors try them against bacteria that no antibiotic can kill.
+= Bacteriophage; Escherichia virus T4; Phage therapy
+
+## quartz crystal | 671adaa900014ca88993fa81c27f7e5e
+Purple tips 656,233: amethyst; a little iron and natural radiation make the color
+White quartz 625,442: the same crystal without the color
+Base 525,633: agate, quartz with grains too fine to see
+Green rim 281,667: the rock it grew on
+- Quartz is silicon and oxygen, one of the most common minerals in the earth's crust.
+- It grew slowly from hot water with minerals, inside a hole in volcanic rock.
+- The crystals always have six sides, because the atoms are ordered like that.
+- Pressed, it makes a small voltage. That's why a tiny quartz fork, swinging 32,768 times a second, keeps the time in watches.
+- Heat can turn the purple into yellow.
+= Quartz; Amethyst; Crystal oscillator
+
+## compass | c7448070b8c544608976f47b43a063ec
+Dial 500,708: a magnet is under it, and it turns until it points north
+Lid 325,350: protects the glass, and you aim over it
+Sighting slot 260,417: a wire in it is lined up with a far point
+Lens 806,567: lets you read the dial while you aim
+Thumb ring 800,775: for holding it steady
+Case 550,800: the dial floats inside, often in liquid that calms it
+- The earth is a big, weak magnet, because of the moving iron in its core.
+- It points to the magnetic north pole, which isn't the real one, and it moves by tens of kilometers a year.
+- Iron or a phone close to it makes it wrong.
+- The Chinese used it for finding the way by about the 11th century.
+= Compass; North magnetic pole
+
+## sextant | 39a7bf5a9da94c2c9ca2d9a34d71435f
+Telescope 775,408: looks at the horizon
+Index mirror 414,408: turns with the arm and catches the sun or a star
+Sun filters 187,408: dark glass that protects the eye
+Scale 700,575: shows the angle
+Index arm 469,533: turns the mirror along the scale
+Magnifier 535,525: for reading the fine lines
+Clamp 581,683: holds the arm on the scale
+Fine screw 441,683: moves the arm by tiny steps
+- It measures the angle between the horizon and the sun: you see both at once, one through the mirrors.
+- At noon that angle tells how far north or south you are. For east and west you also need an exact clock.
+- It works on a rocking ship, because both pictures move together.
+- The name comes from its arc, a sixth of a circle; because of the mirrors it can measure 120 degrees.
+- It needs no electricity, and sailors still learn it.
+= Sextant; Celestial navigation
+
+## gyroscope | d8103b11ba5d40d29688ed0d9ae550f3
+Frame 359,542: the outside that you hold; it can turn any way
+Outer gimbal 625,562: a ring that turns inside the frame
+Inner gimbal 478,448: a second ring, turning the other way
+Rotor 578,521: a heavy wheel; the faster it spins, the harder it is to tip
+Spin axis 530,625: keeps pointing the same way
+Pivot 701,538: where a ring turns, with as little friction as possible
+- A spinning wheel keeps its direction, so the rings turn around it and not the other way.
+- Push the axis and it moves sideways to your push, not along it: that's called precession.
+- Ships and planes used it to know which way is which without looking out.
+- The one in a phone has no wheel: tiny shaking parts on a chip feel the turning.
+- Léon Foucault named it in 1852 and used it to show that the earth turns.
+= Gyroscope; Precession; Léon Foucault
+
+## hourglass | a453e90d47b74260b5e5ccd5a965fe3e
+Upper bulb 500,300: holds the sand that's left
+Neck 502,483: its width sets the speed
+Lower sand 500,692: the time that has gone by
+Post 391,450: protects the glass
+Frame 500,225: flat on both ends, so you can turn it over
+- The sand runs at the same speed whether there's much or little, unlike water: the grains carry each other.
+- Old ones often used crushed marble or eggshell, because it runs more smoothly than sand.
+- Ships used them from about the 14th century, because waves don't bother them.
+- The amount of sand, the size of the grains and the neck together set the time.
+= Hourglass
+
+## newton's cradle | e7cf359928c74e70ad29d655d4bd8559
+First ball 457,663: lift it, let go, and the last one jumps away
+Last ball 537,580: takes over the push
+Frame 587,417: the balls hang on two strings each, so they swing in a line
+Base 500,733: keeps it steady
+- Two things stay the same in the hit: the momentum and the energy. That's why two balls in means two balls out.
+- The push runs through the middle balls as a very fast wave; they hardly move.
+- It stops after a while, because each click takes some energy as sound and heat.
+- It's named after Isaac Newton, but Edme Mariotte showed the idea in the 17th century. The toy came in 1967.
+= Newton's cradle
+
+## geode | 43d1a7bd2dc8412d87ff07acfa540949
+Bands 400,500: agate; each line is one layer that grew on the wall
+Crystals 437,242: grew into the hollow space
+Outer crust 719,533: the rough stone you'd find on the ground
+- It started as a gas bubble in lava or a hole in limestone.
+- Water with minerals seeped in and left thin layers, over a very long time.
+- From the outside it looks like any round stone.
+- Bright blue ones like this are often dyed, because agate soaks up color.
+- The biggest known, at Pulpí in Spain, is about 8 meters long, and people can stand in it.
+= Geode; Agate; Pulpí Geode
+
+## rubik's cube | d7d8aa83720246c782bca30dbadebb98
+Center piece 417,558: only turns, never moves; it tells the color of its side
+Edge piece 417,367: has two colors
+Corner piece 281,358: has three colors
+- Ernő Rubik, a teacher in Hungary, invented it in 1974 to explain 3D shapes.
+- It has about 43 quintillion positions (43 with 18 zeros), and only one is solved.
+- Any position can be solved in 20 turns or fewer; computers proved it in 2010.
+- There are 6 centers, 12 edges and 8 corners, held by a cross inside.
+- Beginners solve it layer by layer. The best people need less than 4 seconds.
+= Rubik's Cube; Optimal solutions for the Rubik's Cube
+
+## chess set | a2664ea4fcaa4a64ad077667d9d0c7fb
+Pawn 521,633: goes forward, takes sideways; at the far end it can become a queen
+Rook 625,717: goes straight
+Knight 565,708: jumps in an L, the only one that jumps
+Bishop 509,700: goes diagonal, always on one color
+Board 537,500: 64 squares
+- You win when the king is attacked and can't get away: checkmate.
+- Each side has 16 pieces: a king, a queen, two rooks, two bishops, two knights and eight pawns.
+- It comes from India, from about the 6th or 7th century, and came to Europe through Persia and the Arabs.
+- "Checkmate" comes from Persian, "shah mat", the king is helpless.
+- The computer Deep Blue beat the world champion Garry Kasparov in 1997.
+= Chess; History of chess; Deep Blue (chess computer)
+
+## knight armor | fe9b59be506741b3abb1f91d5898717f
+Helmet 506,175: the visor flips up to breathe and to be recognized
+Breastplate 487,358: rounded, so that blades slide off
+Shoulder plate 556,300: overlapping pieces, so the arm can move
+Gauntlet 469,458: small plates over each finger
+Hip plate 537,508: covers the top of the leg
+Leg plate 537,600: protects the thigh
+Shin plate 537,725: the greave
+Foot plate 531,842: a shoe of moving strips
+Sword 482,667: little use against plate, except at the gaps
+- A full suit weighs about 15 to 25 kilograms, spread over the whole body: a knight could run and get up alone.
+- It was made to measure and cost a fortune.
+- Full plate came in the 15th century; before it, chain mail was the main protection.
+- Guns made it too heavy to be worth it.
+- This suit stands in the castle of Blois in France.
+= Plate armour; Knight; Château de Blois
+
+## katana | aec45be9d79d4c0885c2ec7fb106fd4b
+Blade 625,442: curved, with one sharp edge
+Tip 865,497: has its own shape and is the hardest part to polish
+Guard 362,417: keeps the hand from sliding onto the blade
+Handle 269,420: ray skin wrapped with cord, for two hands
+Scabbard 687,633: lacquered wood
+Cord 400,583: ties it to the belt
+- It was the sword of the samurai, worn with the edge up, so it could be drawn and cut in one move.
+- The edge was cooled fast and is hard; the back was covered with clay, cooled slowly and stays tough.
+- That cooling also makes the curve and the wavy line on the edge.
+- The steel is folded about 10 to 15 times, which makes it even, not magically strong.
+- It's about 60 to 73 centimeters long in the blade.
+= Katana; Japanese swordsmithing
+
+## statue of david | 5542530639a044c4b414ea463af72435
+Head 537,167: a bit too big, maybe because it was meant to stand high up on a cathedral
+Back 544,350: every muscle is right; Michelangelo studied dead bodies
+Raised hand 462,275: holds the sling over the shoulder
+Tree stump 550,633: carries weight, because marble legs could break
+Base 487,817: part of the same block
+- We see it from behind here.
+- Michelangelo made it from 1501 to 1504, starting at the age of 26.
+- It's 5.17 meters tall and weighs over 5 tonnes, from one block that two others had given up on.
+- It shows David from the Bible before his fight with Goliath.
+- It stands in the Galleria dell'Accademia in Florence.
+= David (Michelangelo)
+
+## venus de milo | 53082b5d6cef4c34a9701a2a24f58075
+Head 452,175: calm, with the hair tied back
+Left shoulder 531,250: the arm is lost; nobody knows for sure what it did
+Right arm stump 434,342: broken off long ago
+Robe 500,583: looks as if it's about to slip
+Base 475,833: the name of the sculptor was on a piece that got lost
+- A farmer found it on the Greek island of Milos in 1820. It's in the Louvre in Paris.
+- It's about 2 meters tall, made of marble between about 160 and 110 BC.
+- It probably shows Aphrodite; Venus is her Roman name.
+- It's made of two big blocks, joined at the hip under the folds.
+- The sculptor was probably Alexandros of Antioch.
+= Venus de Milo
+
+## the thinker | 08a1e693c9674a3292dec2298b09e0ae
+Head 325,250: heavy with thinking
+Hand 331,350: under the chin; the right elbow rests on the left leg, which is hard to hold
+Back 537,333: tense, he thinks with his whole body
+Foot 456,742: even the toes grip
+Rock 587,717: he sits above the abyss
+- Auguste Rodin made it for his big door, The Gates of Hell. It was first small and called The Poet, for Dante.
+- The big version is about 1.9 meters tall and was shown in 1904.
+- It's bronze, poured into a mold, so there are more than 20 large ones around the world.
+- The green color comes from copper reacting with air and rain.
+- One stands at Rodin's grave in Meudon.
+= The Thinker; The Gates of Hell; Auguste Rodin

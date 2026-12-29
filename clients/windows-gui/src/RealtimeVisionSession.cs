@@ -13,6 +13,17 @@ using System.Threading.Tasks;
 
 namespace VoxClick.Windows;
 
+/// <summary>Why a live vision session is asking the caller to fall back to GeminiClient.</summary>
+public enum RealtimeVisionFallbackReason
+{
+    None,
+    Disabled,
+    MissingApiKey,
+    ConnectFailed,
+    Disconnected,
+    ServerError,
+}
+
 /// <summary>
 /// Persistent Gemini Live WebSocket (<c>BidiGenerateContent</c>) screen-vision
 /// session for Path A. Streams change-gated JPEG screen frames via
@@ -51,6 +62,7 @@ public sealed class RealtimeVisionSession : IAsyncDisposable
     private volatile bool _closed;
     private volatile bool _disposed;
     private string _lastError = string.Empty;
+    private int _fallbackSignaled;
 
     /// <summary>Raised for each complete non-empty line streamed by the model (and any trailing text on turn completion).</summary>
     public event Action<string>? ActionLineReceived;
@@ -63,6 +75,22 @@ public sealed class RealtimeVisionSession : IAsyncDisposable
 
     /// <summary>Raised when the WebSocket closes unexpectedly or encounters an error.</summary>
     public event Action<string>? Closed;
+
+    /// <summary>
+    /// Raised once per failed connection/attempt so the caller can safely fall
+    /// back to <see cref="GeminiClient"/>: <c>ConnectAsync</c> returned false
+    /// or an established socket disconnected or reported a server error.
+    /// </summary>
+    public event Action<RealtimeVisionFallbackReason, string>? FallbackRequested;
+
+    /// <summary>Last reason the session asked the caller to fall back; <see cref="RealtimeVisionFallbackReason.None"/> when healthy.</summary>
+    public RealtimeVisionFallbackReason FallbackReasonKind { get; private set; } = RealtimeVisionFallbackReason.None;
+
+    /// <summary>Human-readable detail for <see cref="FallbackReasonKind"/>.</summary>
+    public string FallbackReason { get; private set; } = string.Empty;
+
+    /// <summary>True when the caller should stop using this session and use GeminiClient.</summary>
+    public bool NeedsFallback => FallbackReasonKind != RealtimeVisionFallbackReason.None;
 
     public bool IsConnected => !_disposed && !_closed && _ws != null && _ws.State == WebSocketState.Open;
 
@@ -82,7 +110,14 @@ public sealed class RealtimeVisionSession : IAsyncDisposable
         string? systemInstruction = null,
         CancellationToken token = default)
     {
-        if (_disposed || string.IsNullOrWhiteSpace(apiKey)) return false;
+        if (_disposed) return false;
+        ResetFallbackSignal();
+        if (string.IsNullOrWhiteSpace(apiKey))
+        {
+            _lastError = "missing Gemini API key";
+            RaiseFallback(RealtimeVisionFallbackReason.MissingApiKey, _lastError);
+            return false;
+        }
 
         await _lifecycleLock.WaitAsync(token).ConfigureAwait(false);
         try
@@ -115,6 +150,7 @@ public sealed class RealtimeVisionSession : IAsyncDisposable
             if (!await SendRawAsync(setupJson, token).ConfigureAwait(false))
             {
                 _lastError = "failed to send setup";
+                RaiseFallback(RealtimeVisionFallbackReason.ConnectFailed, _lastError);
                 await CloseSocketCoreAsync().ConfigureAwait(false);
                 return false;
             }
@@ -126,6 +162,9 @@ public sealed class RealtimeVisionSession : IAsyncDisposable
                 var ok = await setupTcs.Task.WaitAsync(setupTimeout.Token).ConfigureAwait(false);
                 if (!ok)
                 {
+                    RaiseFallback(
+                        RealtimeVisionFallbackReason.ConnectFailed,
+                        string.IsNullOrWhiteSpace(_lastError) ? "setup failed" : _lastError);
                     await CloseSocketCoreAsync().ConfigureAwait(false);
                     return false;
                 }
@@ -133,6 +172,7 @@ public sealed class RealtimeVisionSession : IAsyncDisposable
             catch (OperationCanceledException) when (!token.IsCancellationRequested)
             {
                 _lastError = "setup timeout";
+                RaiseFallback(RealtimeVisionFallbackReason.ConnectFailed, _lastError);
                 StartupLog.Note("live vision", "setup timeout");
                 await CloseSocketCoreAsync().ConfigureAwait(false);
                 return false;
@@ -149,6 +189,7 @@ public sealed class RealtimeVisionSession : IAsyncDisposable
         catch (Exception ex)
         {
             _lastError = ex.Message;
+            RaiseFallback(RealtimeVisionFallbackReason.ConnectFailed, ex.Message);
             StartupLog.Write("live vision connect", ex);
             await CloseSocketCoreAsync().ConfigureAwait(false);
             return false;
@@ -408,7 +449,14 @@ public sealed class RealtimeVisionSession : IAsyncDisposable
         catch (Exception ex)
         {
             _lastError = ex.Message;
-            if (!_disposed) StartupLog.Write("live vision send", ex);
+            if (!_disposed)
+            {
+                _closed = true;
+                RaiseFallback(
+                    _setupComplete ? RealtimeVisionFallbackReason.Disconnected : RealtimeVisionFallbackReason.ConnectFailed,
+                    ex.Message);
+                StartupLog.Write("live vision send", ex);
+            }
             return false;
         }
         finally
@@ -434,7 +482,13 @@ public sealed class RealtimeVisionSession : IAsyncDisposable
                         _closed = true;
                         _setupTcs?.TrySetResult(false);
                         _turnTcs?.TrySetResult(false);
-                        if (!_disposed) RaiseClosed("server-closed");
+                        if (!_disposed)
+                        {
+                            RaiseFallback(
+                                _setupComplete ? RealtimeVisionFallbackReason.Disconnected : RealtimeVisionFallbackReason.ConnectFailed,
+                                "server-closed");
+                            RaiseClosed("server-closed");
+                        }
                         return;
                     }
                     ms.Write(buffer, 0, result.Count);
@@ -453,6 +507,9 @@ public sealed class RealtimeVisionSession : IAsyncDisposable
             if (!_disposed)
             {
                 _lastError = ex.Message;
+                RaiseFallback(
+                    _setupComplete ? RealtimeVisionFallbackReason.Disconnected : RealtimeVisionFallbackReason.ConnectFailed,
+                    ex.Message);
                 StartupLog.Write("live vision recv", ex);
                 RaiseClosed("error");
             }
@@ -489,7 +546,11 @@ public sealed class RealtimeVisionSession : IAsyncDisposable
                 _closed = true;
                 _setupTcs?.TrySetResult(false);
                 _turnTcs?.TrySetResult(false);
-                if (!_disposed) RaiseClosed("server-error");
+                if (!_disposed)
+                {
+                    RaiseFallback(RealtimeVisionFallbackReason.ServerError, msg);
+                    RaiseClosed("server-error");
+                }
                 return;
             }
 
@@ -595,6 +656,21 @@ public sealed class RealtimeVisionSession : IAsyncDisposable
         try { Closed?.Invoke(reason); } catch { }
     }
 
+    private void ResetFallbackSignal()
+    {
+        FallbackReasonKind = RealtimeVisionFallbackReason.None;
+        FallbackReason = string.Empty;
+        Interlocked.Exchange(ref _fallbackSignaled, 0);
+    }
+
+    private void RaiseFallback(RealtimeVisionFallbackReason reason, string? detail)
+    {
+        FallbackReasonKind = reason;
+        FallbackReason = string.IsNullOrWhiteSpace(detail) ? reason.ToString() : detail.Trim();
+        if (Interlocked.Exchange(ref _fallbackSignaled, 1) == 1) return;
+        try { FallbackRequested?.Invoke(reason, FallbackReason); } catch { }
+    }
+
     private async Task CloseSocketCoreAsync()
     {
         try { _recvCts?.Cancel(); } catch { }
@@ -666,14 +742,91 @@ public sealed class RealtimeVisionSession : IAsyncDisposable
         return value.ValueKind == JsonValueKind.String ? value.GetString() : null;
     }
 
+    /// <summary>True when the caller explicitly opted into the live vision session.</summary>
+    public static bool IsOptedIn(SettingsManager? settings = null) => RealtimeVisionCapability.IsEnabled(settings);
+
+    /// <summary>Factory: returns a session only when the capability is enabled.</summary>
+    public static RealtimeVisionSession? TryCreate(bool? enabled = null, SettingsManager? settings = null)
+        => RealtimeVisionCapability.TryCreate(enabled, settings);
+
+    /// <summary>
+    /// Opt-in connect helper. Returns null when disabled, unconfigured, or
+    /// <see cref="ConnectAsync"/> fails so the caller can use GeminiClient.
+    /// </summary>
+    public static Task<RealtimeVisionSession?> TryConnectAsync(
+        string? apiKey,
+        string? model = null,
+        string? systemInstruction = null,
+        bool? enabled = null,
+        SettingsManager? settings = null,
+        CancellationToken token = default)
+        => RealtimeVisionCapability.TryConnectAsync(apiKey, model, systemInstruction, enabled, settings, token);
+
     public async ValueTask DisposeAsync()
     {
         if (_disposed) return;
         _disposed = true;
+        _fallbackSignaled = 1;
 
         await CloseSocketCoreAsync().ConfigureAwait(false);
 
         try { _sendLock.Dispose(); } catch { }
         try { _lifecycleLock.Dispose(); } catch { }
     }
+}
+
+/// <summary>
+/// Opt-in capability gate and factory for <see cref="RealtimeVisionSession"/>.
+/// Disabled by default; enable with <c>VOXCLICK_REALTIME_VISION=1</c> or the
+/// <c>featureRealtimeVision</c> setting. Callers that get a null session, or
+/// whose session raises <see cref="RealtimeVisionSession.FallbackRequested"/> / sets
+/// <see cref="RealtimeVisionSession.NeedsFallback"/>, should fall back to GeminiClient.
+/// </summary>
+public static class RealtimeVisionCapability
+{
+    public const string EnabledEnvVar = "VOXCLICK_REALTIME_VISION";
+    public const string EnabledSettingKey = "featureRealtimeVision";
+
+    public static bool IsEnabled(SettingsManager? settings = null)
+    {
+        var raw = Environment.GetEnvironmentVariable(EnabledEnvVar);
+        if (!string.IsNullOrWhiteSpace(raw)) return SpeedFlags.ParseBool(raw, false);
+        return settings?.GetBool(EnabledSettingKey, false) ?? false;
+    }
+
+    public static RealtimeVisionSession? TryCreate(bool? enabled = null, SettingsManager? settings = null)
+        => (enabled ?? IsEnabled(settings)) ? new RealtimeVisionSession() : null;
+
+    public static async Task<RealtimeVisionSession?> TryConnectAsync(
+        string? apiKey,
+        string? model = null,
+        string? systemInstruction = null,
+        bool? enabled = null,
+        SettingsManager? settings = null,
+        CancellationToken token = default)
+    {
+        if (!(enabled ?? IsEnabled(settings))) return null;
+        if (string.IsNullOrWhiteSpace(apiKey)) return null;
+        var session = new RealtimeVisionSession();
+        try
+        {
+            if (await session.ConnectAsync(apiKey, model, systemInstruction, token).ConfigureAwait(false))
+                return session;
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            await session.DisposeAsync().ConfigureAwait(false);
+            throw;
+        }
+        catch
+        {
+            // ConnectAsync already reports its own failure via FallbackRequested.
+        }
+        await session.DisposeAsync().ConfigureAwait(false);
+        return null;
+    }
+
+    /// <summary>True when a caller holding this session should use GeminiClient instead.</summary>
+    public static bool ShouldFallBack(RealtimeVisionSession? session)
+        => session == null || session.NeedsFallback || !session.IsReady;
 }

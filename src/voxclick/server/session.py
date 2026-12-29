@@ -840,6 +840,23 @@ class Session:
         except Exception:
             pass
 
+    async def emit_say_with_result(self, text: str) -> None:
+        """Emit an agent reply; when it carries structured blocks, split them
+        into a prose `say` plus a `result.card` event for the client UI."""
+        try:
+            from ..result_protocol import parse_output
+
+            parsed = parse_output(text)
+        except Exception:
+            parsed = None
+        if parsed is not None and parsed.has_blocks:
+            card = parsed.result_card()
+            await self.emit("result.card", report=parsed.report, **card)
+            if parsed.report:
+                await self.emit("say", text=parsed.report)
+            return
+        await self.emit("say", text=text)
+
     async def emit(self, kind, **data):
         self._start_reminders()
         if self.ws is not None:

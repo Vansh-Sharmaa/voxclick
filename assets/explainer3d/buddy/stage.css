@@ -1,0 +1,25 @@
+/* Buddy's comic colors, the same as ios/Buddy/DesignSystem/Theme.swift. */
+@font-face { font-family: "Comic Neue"; font-weight: 700; src: url("fonts/ComicNeue-Bold.ttf"); }
+@font-face { font-family: "Bangers"; src: url("fonts/Bangers-Regular.ttf"); }
+:root { --ink: #111111; --line: #111111; --paper: #FFF6E0; --panel: #FFFFFF; }
+:root.dark { --ink: #FFF6E0; --line: #1D1C1A; --paper: #111111; --panel: #2E2D2A; }
+* { margin: 0; box-sizing: border-box; }
+html, body { height: 100%; overflow: hidden; background: transparent; user-select: none; -webkit-user-select: none; cursor: grab; }
+body.turning { cursor: grabbing; }
+body.over { cursor: pointer; }
+#stage, #labels { position: absolute; inset: 0; }
+#stage { background: var(--paper) radial-gradient(color-mix(in srgb, var(--ink) 9%, transparent) 1.3px, transparent 1.6px) 0 0 / 11px 11px; }
+#stage canvas { display: block; }
+#labels { pointer-events: none; font: 700 13px "Comic Neue", sans-serif; }
+#labels div { position: absolute; left: 0; top: 0; white-space: nowrap; max-width: 220px; overflow: hidden; text-overflow: ellipsis; padding: 2px 7px 1px;
+  color: var(--ink); background: var(--panel); border: 1.5px solid var(--line); box-shadow: 2px 2px 0 var(--line); opacity: 0; transition: opacity .25s; white-space: pre; }
+#labels div.on { opacity: 1; }
+#labels div.words { font: 400 24px "Bangers"; letter-spacing: 1.5px; padding: 3px 11px 1px; background: #FFE14D; color: #111111; max-width: none; }
+#labels div.picked { background: #FFE14D; color: #111111; }
+/* From a name to its spot on a real model. */
+#leads { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+#leads line { stroke: var(--ink); stroke-width: 2; }
+#leads circle { fill: #FFE14D; stroke: #111111; stroke-width: 2; }
+/* Who made the model on the stage, and its licence: there, but quiet. */
+#credit { position: absolute; left: 10px; right: 10px; bottom: 6px; font: 700 10px "Comic Neue", sans-serif; color: var(--ink); opacity: .45; pointer-events: none;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

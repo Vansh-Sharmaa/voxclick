@@ -89,6 +89,7 @@ public sealed class EngineClient : IDisposable
     public event Action<EngineLog>? Log;
     public event Action<JsonElement>? Explain3DOpen;
     public event Action<JsonElement>? Explain3DBeat;
+    public event Action<JsonElement>? ResultCard;
 
     /// <summary>Malformed lines and message types this build does not know.</summary>
     public event Action<string>? Unhandled;
@@ -179,9 +180,16 @@ public sealed class EngineClient : IDisposable
     public bool SendLiveStart(string provider, bool speak)
         => Send(new { type = "live.start", provider, speak });
 
-    /// <summary>Buddy-style readAhead: warm the planner HTTP session while the
-    /// user is still speaking, before the final transcript arrives.</summary>
-    public bool SendReadaheadPrime() => SendData("readahead.prime", new { });
+    /// <summary>Prefix-locked readAhead: prime the planner with its canonical
+    /// system prompt and the speculative screen frame while the user is still
+    /// speaking, so the real turn reuses the provider's cached prefix.</summary>
+    public bool SendReadaheadPrime(string? frameB64 = null, string? hint = null)
+    {
+        var data = new Dictionary<string, string>();
+        if (!string.IsNullOrEmpty(frameB64)) data["frame"] = frameB64;
+        if (!string.IsNullOrEmpty(hint)) data["hint"] = hint;
+        return SendData("readahead.prime", data);
+    }
 
     /// <summary>Open (or switch the model in) the local 3D explainer stage.</summary>
     public bool SendExplain3DShow(string text, string model = "", string title = "", string note = "")
@@ -518,6 +526,9 @@ public sealed class EngineClient : IDisposable
                     break;
                 case "explain3d.beat":
                     Raise(Explain3DBeat, DataOf(root));
+                    break;
+                case "result.card":
+                    Raise(ResultCard, DataOf(root));
                     break;
                 default:
                     Raise(Unhandled, $"engine message type not handled: {type}");
