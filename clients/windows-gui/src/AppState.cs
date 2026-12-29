@@ -7710,11 +7710,11 @@ public sealed class AppState : INotifyPropertyChanged
                 return;
             }
             var err = string.IsNullOrWhiteSpace(res.Stderr) ? "Autonomous job failed." : res.Stderr.Trim();
-            _dispatcher.TryEnqueue(() => UI.WorkspaceWindow.Instance?.AppendMessage("VoxClick", err));
+            _dispatcher.TryEnqueue(() => UI.WorkspaceWindow.Instance?.FailActiveJob(err));
         }
         catch (Exception ex)
         {
-            _dispatcher.TryEnqueue(() => UI.WorkspaceWindow.Instance?.AppendMessage("VoxClick", $"Job error: {ex.Message}"));
+            _dispatcher.TryEnqueue(() => UI.WorkspaceWindow.Instance?.FailActiveJob($"Job error: {ex.Message}"));
         }
     }
 

@@ -60,6 +60,6 @@
 - [x] `clients/chrome-extension/` + `browser_bridge.py` + `BrowserBridgeClient.cs`
 - [x] `latency_roadmap.py` (`CAVIC`, `SDV`, `RCSAL`) + `RealtimeVisionSession.cs`
 
-### Implementing Now (Final Polish)
-- [ ] **Parallel Tool Execution + `<WAIT_FOR>` + `.clicky/memory.md` in `autonomous_job.py`** (concurrent `asyncio.gather` tool batches like HeyClicky's `Promise.allSettled`, plus durable job memory & wait state)
-- [ ] **Unified Popup Suppression in `AppState.cs` & `WorkspaceWindow.cs`**: When `WorkspaceWindow` is open, route `ResultCard` and `OpenDocumentViewer` strictly inside `WorkspaceWindow` (no redundant popup windows) and show a live running job chip that updates in place when complete.
+### Implemented (Final Polish Complete)
+- [x] **Parallel Tool Execution + `<WAIT_FOR>` + `.clicky/memory.md` in `autonomous_job.py`** (concurrent `asyncio.gather` tool batches like HeyClicky's `Promise.allSettled`, plus durable job memory & wait state)
+- [x] **Unified Popup Suppression in `AppState.cs` & `WorkspaceWindow.cs`**: When `WorkspaceWindow` is open, route `ResultCard` and `OpenDocumentViewer` strictly inside `WorkspaceWindow` (no redundant popup windows) and show a live running job chip that updates in place when complete.

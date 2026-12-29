@@ -67,6 +67,7 @@ public sealed class WorkspaceWindow : Window
 
     private readonly DocumentViewerPanel _documentPanel;
     private readonly LessonStagePanel _lessonPanel;
+    private Border? _activeJobChip;
 
     private bool _draggingSidebar;
     private bool _draggingRight;
@@ -482,19 +483,53 @@ public sealed class WorkspaceWindow : Window
             }
         }
 
-        var card = new Border
+        if (_activeJobChip is { } activeChip)
         {
-            Background = UiKit.Brush("AppSurfaceRaisedBrush"),
-            BorderBrush = UiKit.Brush("AppAccentBrush"),
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(10),
-            Padding = new Thickness(12, 10, 12, 10),
-            HorizontalAlignment = HorizontalAlignment.Left,
-            MaxWidth = 640,
-            Child = body,
-        };
-        _messages.Children.Add(card);
+            activeChip.Background = UiKit.Brush("AppSurfaceRaisedBrush");
+            activeChip.BorderBrush = UiKit.Brush("AppAccentBrush");
+            activeChip.Child = body;
+            _activeJobChip = null;
+        }
+        else
+        {
+            var card = new Border
+            {
+                Background = UiKit.Brush("AppSurfaceRaisedBrush"),
+                BorderBrush = UiKit.Brush("AppAccentBrush"),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(10),
+                Padding = new Thickness(12, 10, 12, 10),
+                HorizontalAlignment = HorizontalAlignment.Left,
+                MaxWidth = 640,
+                Child = body,
+            };
+            _messages.Children.Add(card);
+        }
         ScrollStreamToBottom();
+    }
+
+    /// <summary>Updates the active running job chip in place if the job fails.</summary>
+    public void FailActiveJob(string error)
+    {
+        if (!DispatcherQueue.HasThreadAccess)
+        {
+            DispatcherQueue.TryEnqueue(() => FailActiveJob(error));
+            return;
+        }
+
+        if (_activeJobChip is { } activeChip)
+        {
+            var body = new StackPanel { Spacing = 4 };
+            body.Children.Add(UiKit.Text("Job failed", UiTextStyle.Caption));
+            body.Children.Add(UiKit.Text(string.IsNullOrWhiteSpace(error) ? "Autonomous job failed." : error, UiTextStyle.Body, wrap: true));
+            activeChip.BorderBrush = UiKit.Brush("AppDangerBrush");
+            activeChip.Child = body;
+            _activeJobChip = null;
+            ScrollStreamToBottom();
+            return;
+        }
+
+        AppendMessage("VoxClick", error);
     }
 
     private static bool IsExistingFile(string path)
@@ -826,7 +861,7 @@ public sealed class WorkspaceWindow : Window
         if (LooksLikeAutonomousJob(text, attached.Count) && JobSubmitted != null)
         {
             var cleanGoal = text.StartsWith("job:", StringComparison.OrdinalIgnoreCase) ? text[4..].Trim() : text;
-            AppendMessage("VoxClick", "Started autonomous background job…");
+            ShowRunningJobChip(cleanGoal);
             try
             {
                 JobSubmitted.Invoke(cleanGoal, attached);
@@ -868,6 +903,39 @@ public sealed class WorkspaceWindow : Window
             },
         };
         _messages.Children.Add(bubble);
+        ScrollStreamToBottom();
+    }
+
+    private void ShowRunningJobChip(string goal)
+    {
+        var shortGoal = goal.Length > 80 ? goal[..77] + "…" : goal;
+        var row = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 8,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        row.Children.Add(new ProgressRing
+        {
+            IsActive = true,
+            Width = 14,
+            Height = 14,
+        });
+        row.Children.Add(UiKit.Text($"Running: {shortGoal}", UiTextStyle.Body, wrap: true));
+
+        var chip = new Border
+        {
+            Background = UiKit.Brush("AppSurfaceBrush"),
+            BorderBrush = UiKit.Brush("AppAccentBrush"),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(10),
+            Padding = new Thickness(12, 8, 12, 8),
+            HorizontalAlignment = HorizontalAlignment.Left,
+            MaxWidth = 640,
+            Child = row,
+        };
+        _activeJobChip = chip;
+        _messages.Children.Add(chip);
         ScrollStreamToBottom();
     }
 
