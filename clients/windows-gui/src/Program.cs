@@ -165,7 +165,10 @@ internal sealed class Program
 
                     if (!skip.Contains("ui") && !parsedArgs.Background)
                     {
-                        app.GetOrCreateWindow("commandBox", () => new CommandBoxWindow(appState));
+                        if (UI.StudioWindow.HasWebBundle())
+                            app.GetOrCreateWindow("studio", () => new UI.StudioWindow(appState));
+                        else
+                            app.GetOrCreateWindow("commandBox", () => new CommandBoxWindow(appState));
                     }
 
                     RegisterShowSignal(uiDispatcher, app, appState);

@@ -7646,6 +7646,11 @@ public sealed class AppState : INotifyPropertyChanged
     {
         try
         {
+            if (UI.StudioWindow.HasWebBundle())
+            {
+                UI.StudioWindow.EnsureShown(this);
+                return;
+            }
             var win = UI.WorkspaceWindow.EnsureShown();
             win.PromptSubmitted -= OnWorkspacePromptSubmitted;
             win.PromptSubmitted += OnWorkspacePromptSubmitted;
@@ -7697,12 +7702,16 @@ public sealed class AppState : INotifyPropertyChanged
                 var root = doc.RootElement.Clone();
                 _dispatcher.TryEnqueue(() =>
                 {
+                    if (UI.StudioWindow.Instance is { } studio)
+                    {
+                        studio.PushResultCard(root);
+                    }
                     if (UI.WorkspaceWindow.Instance is { } ws)
                     {
                         ws.AddResultCard(root);
                         ws.RefreshSidebar();
                     }
-                    else
+                    else if (UI.StudioWindow.Instance == null)
                     {
                         UI.ResultCardWindow.ShowOrUpdate(root);
                     }
@@ -7723,6 +7732,7 @@ public sealed class AppState : INotifyPropertyChanged
         if (string.IsNullOrWhiteSpace(text)) return;
         try
         {
+            UI.StudioWindow.Instance?.PushMessage(role, text);
             UI.WorkspaceWindow.Instance?.AppendMessage(role, text);
         }
         catch
