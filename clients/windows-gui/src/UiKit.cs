@@ -1013,6 +1013,151 @@ public static class UiKit
         resources["ButtonBorderBrushDisabled"] = ResolveBrush("AppBorderSubtleBrush");
     }
 
+    /// <summary>
+    /// BoardUI/affectUI-style status pill with semantic tone dot, hairline border, and Meta typography.
+    /// </summary>
+    public static Border PhasePill(string phase, UiStatusTone tone = UiStatusTone.Pending)
+    {
+        var dotBrushKey = tone switch
+        {
+            UiStatusTone.Success => "AppSuccessBrush",
+            UiStatusTone.Error => "AppDangerBrush",
+            UiStatusTone.Pending => "AppAccentBrush",
+            _ => "AppTextMutedBrush",
+        };
+        var row = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 6,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        row.Children.Add(new Ellipse
+        {
+            Width = 7,
+            Height = 7,
+            Fill = Brush(dotBrushKey),
+        });
+        row.Children.Add(Text(phase ?? string.Empty, UiTextStyle.Meta));
+        return new Border
+        {
+            Background = Brush("AppSurfaceBrush"),
+            BorderBrush = Brush("AppBorderSubtleBrush"),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(UiTokens.RadiusPill),
+            Padding = new Thickness(10, 4, 10, 4),
+            Child = row,
+        };
+    }
+
+    /// <summary>
+    /// affectUI-style compact tool-call card showing status dot, mono tool name, optional duration, and detail.
+    /// </summary>
+    public static Border ToolCallCard(
+        string toolName,
+        string detail,
+        UiStatusTone tone = UiStatusTone.Neutral,
+        string? durationLabel = null)
+    {
+        var dotBrushKey = tone switch
+        {
+            UiStatusTone.Success => "AppSuccessBrush",
+            UiStatusTone.Error => "AppDangerBrush",
+            UiStatusTone.Pending => "AppAccentBrush",
+            _ => "AppTextMutedBrush",
+        };
+        var header = new Grid();
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var dot = new Ellipse
+        {
+            Width = 7,
+            Height = 7,
+            Fill = Brush(dotBrushKey),
+            Margin = new Thickness(0, 0, 8, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        Grid.SetColumn(dot, 0);
+        header.Children.Add(dot);
+
+        var nameText = Text(toolName ?? "tool", UiTextStyle.MonoSmall);
+        Grid.SetColumn(nameText, 1);
+        header.Children.Add(nameText);
+
+        if (!string.IsNullOrWhiteSpace(durationLabel))
+        {
+            var durText = Text(durationLabel, UiTextStyle.Caption);
+            Grid.SetColumn(durText, 2);
+            header.Children.Add(durText);
+        }
+
+        var body = new StackPanel { Spacing = 4 };
+        body.Children.Add(header);
+        if (!string.IsNullOrWhiteSpace(detail))
+            body.Children.Add(Text(detail, UiTextStyle.Meta, wrap: true));
+
+        return new Border
+        {
+            Background = Brush("AppSurfaceBrush"),
+            BorderBrush = Brush("AppBorderSubtleBrush"),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(UiTokens.RadiusMedium),
+            Padding = new Thickness(10, 8, 10, 8),
+            Child = body,
+        };
+    }
+
+    /// <summary>
+    /// affectUI-style post-run change summary card with artifact count pill and clickable file links.
+    /// </summary>
+    public static Border ChangeSummaryCard(
+        string summaryText,
+        System.Collections.Generic.IReadOnlyList<string> artifacts,
+        Action<string>? onOpenFile = null)
+    {
+        var body = new StackPanel { Spacing = 8 };
+        var top = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 8,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        top.Children.Add(PhasePill(
+            artifacts.Count > 0 ? $"{artifacts.Count} artifact{(artifacts.Count == 1 ? "" : "s")}" : "Complete",
+            UiStatusTone.Success));
+        body.Children.Add(top);
+
+        if (!string.IsNullOrWhiteSpace(summaryText))
+            body.Children.Add(Text(summaryText, UiTextStyle.Body, wrap: true));
+
+        if (artifacts.Count > 0)
+        {
+            var list = new StackPanel { Spacing = 4 };
+            foreach (var path in artifacts)
+            {
+                if (string.IsNullOrWhiteSpace(path)) continue;
+                var target = path;
+                var label = System.IO.Path.GetFileName(target);
+                if (string.IsNullOrWhiteSpace(label)) label = target;
+                var btn = GhostButton(label, onOpenFile == null ? null : () => onOpenFile(target), AppIconKind.External);
+                btn.HorizontalAlignment = HorizontalAlignment.Left;
+                list.Children.Add(btn);
+            }
+            body.Children.Add(list);
+        }
+
+        return new Border
+        {
+            Background = Brush("AppSurfaceRaisedBrush"),
+            BorderBrush = Brush("AppBorderSubtleBrush"),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(UiTokens.RadiusLarge),
+            Padding = new Thickness(14, 12, 14, 12),
+            Child = body,
+        };
+    }
+
     private static SolidColorBrush ResolveBrush(string key)
     {
         if (string.Equals(key, "Transparent", StringComparison.Ordinal))

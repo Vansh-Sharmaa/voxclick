@@ -67,7 +67,12 @@ public sealed class WorkspaceWindow : Window
 
     private readonly DocumentViewerPanel _documentPanel;
     private readonly LessonStagePanel _lessonPanel;
+    private readonly StackPanel _slashMenu = new() { Orientation = Orientation.Horizontal, Spacing = 6, Visibility = Visibility.Collapsed };
     private Border? _activeJobChip;
+    private StackPanel? _activeJobSteps;
+    private TextBlock? _activeJobElapsed;
+    private DispatcherTimer? _activeJobTimer;
+    private DateTimeOffset _activeJobStart;
 
     private bool _draggingSidebar;
     private bool _draggingRight;
@@ -205,7 +210,7 @@ public sealed class WorkspaceWindow : Window
 
         _input = new TextBox
         {
-            PlaceholderText = "Ask VoxClick…",
+            PlaceholderText = "Ask VoxClick… (type / for commands)",
             AcceptsReturn = true,
             TextWrapping = TextWrapping.Wrap,
             MinHeight = 44,
@@ -213,6 +218,8 @@ public sealed class WorkspaceWindow : Window
             HorizontalAlignment = HorizontalAlignment.Stretch,
         };
         _input.KeyDown += Input_KeyDown;
+        _input.TextChanged += (_, _) => UpdateSlashMenu();
+        BuildSlashMenu();
 
         var micButton = UiKit.IconButton(AppIconKind.Mic, "Voice input");
         var attachButton = UiKit.IconButton(AppIconKind.Plus, "Attach PDF, Excel, or text file");
@@ -240,6 +247,7 @@ public sealed class WorkspaceWindow : Window
         composerRow.Children.Add(sendButton);
 
         var composerStack = new StackPanel { Spacing = 8 };
+        composerStack.Children.Add(_slashMenu);
         composerStack.Children.Add(_attachmentStrip);
         composerStack.Children.Add(composerRow);
 
@@ -440,47 +448,29 @@ public sealed class WorkspaceWindow : Window
             // Malformed card: fall back to a plain bubble below.
         }
 
-        var body = new StackPanel { Spacing = 6 };
-        body.Children.Add(UiKit.Text("Result", UiTextStyle.Caption));
-        if (!string.IsNullOrWhiteSpace(answer))
-            body.Children.Add(UiKit.Text(answer, UiTextStyle.Body, wrap: true));
-        if (artifacts.Count > 0)
-        {
-            body.Children.Add(UiKit.Text("Artifacts", UiTextStyle.Caption));
-            foreach (var path in artifacts)
-            {
-                var target = path;
-                var isFile = IsExistingFile(target);
-                var link = new HyperlinkButton
-                {
-                    Content = Path.GetFileName(target) is { Length: > 0 } name ? name : target,
-                    Padding = new Thickness(0),
-                    Visibility = isFile ? Visibility.Visible : Visibility.Collapsed,
-                };
-                link.Click += (_, _) => OpenDocument(target);
-                if (isFile) body.Children.Add(link);
-                else body.Children.Add(UiKit.Text(target, UiTextStyle.Caption));
-            }
-        }
+        StopActiveJobTimer();
+        var existingArtifacts = artifacts.Where(IsExistingFile).ToList();
+        var body = new StackPanel { Spacing = 8 };
+        body.Children.Add(UiKit.ChangeSummaryCard(answer, existingArtifacts, OpenDocument));
+        foreach (var path in artifacts.Where(p => !IsExistingFile(p)))
+            body.Children.Add(UiKit.Text(path, UiTextStyle.Caption, wrap: true));
+
         if (nextActions.Count > 0)
         {
             body.Children.Add(UiKit.Text("Next", UiTextStyle.Caption));
-            foreach (var action in nextActions)
+            var nextRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+            foreach (var action in nextActions.Take(3))
             {
                 var label = action;
-                var button = new Button
-                {
-                    Content = label,
-                    HorizontalAlignment = HorizontalAlignment.Left,
-                    Padding = new Thickness(10, 4, 10, 4),
-                };
-                button.Click += (_, _) =>
+                var button = UiKit.SecondaryButton(label, () =>
                 {
                     _input.Text = label;
                     SendCurrentPrompt();
-                };
-                body.Children.Add(button);
+                });
+                button.Padding = new Thickness(10, 4, 10, 4);
+                nextRow.Children.Add(button);
             }
+            body.Children.Add(nextRow);
         }
 
         if (_activeJobChip is { } activeChip)
@@ -489,6 +479,8 @@ public sealed class WorkspaceWindow : Window
             activeChip.BorderBrush = UiKit.Brush("AppAccentBrush");
             activeChip.Child = body;
             _activeJobChip = null;
+            _activeJobSteps = null;
+            _activeJobElapsed = null;
         }
         else
         {
@@ -497,7 +489,7 @@ public sealed class WorkspaceWindow : Window
                 Background = UiKit.Brush("AppSurfaceRaisedBrush"),
                 BorderBrush = UiKit.Brush("AppAccentBrush"),
                 BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(10),
+                CornerRadius = new CornerRadius(UiTokens.RadiusLarge),
                 Padding = new Thickness(12, 10, 12, 10),
                 HorizontalAlignment = HorizontalAlignment.Left,
                 MaxWidth = 640,
@@ -505,6 +497,19 @@ public sealed class WorkspaceWindow : Window
             };
             _messages.Children.Add(card);
         }
+        ScrollStreamToBottom();
+    }
+
+    /// <summary>Appends a live tool-call card to the active running job tracker.</summary>
+    public void AppendJobStep(string toolName, string detail, UiStatusTone tone = UiStatusTone.Neutral, string? durationLabel = null)
+    {
+        if (!DispatcherQueue.HasThreadAccess)
+        {
+            DispatcherQueue.TryEnqueue(() => AppendJobStep(toolName, detail, tone, durationLabel));
+            return;
+        }
+        if (_activeJobSteps == null) return;
+        _activeJobSteps.Children.Add(UiKit.ToolCallCard(toolName, detail, tone, durationLabel));
         ScrollStreamToBottom();
     }
 
@@ -517,14 +522,17 @@ public sealed class WorkspaceWindow : Window
             return;
         }
 
+        StopActiveJobTimer();
         if (_activeJobChip is { } activeChip)
         {
-            var body = new StackPanel { Spacing = 4 };
-            body.Children.Add(UiKit.Text("Job failed", UiTextStyle.Caption));
+            var body = new StackPanel { Spacing = 6 };
+            body.Children.Add(UiKit.PhasePill("Job failed", UiStatusTone.Error));
             body.Children.Add(UiKit.Text(string.IsNullOrWhiteSpace(error) ? "Autonomous job failed." : error, UiTextStyle.Body, wrap: true));
             activeChip.BorderBrush = UiKit.Brush("AppDangerBrush");
             activeChip.Child = body;
             _activeJobChip = null;
+            _activeJobSteps = null;
+            _activeJobElapsed = null;
             ScrollStreamToBottom();
             return;
         }
@@ -908,35 +916,100 @@ public sealed class WorkspaceWindow : Window
 
     private void ShowRunningJobChip(string goal)
     {
+        StopActiveJobTimer();
         var shortGoal = goal.Length > 80 ? goal[..77] + "…" : goal;
-        var row = new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            Spacing = 8,
-            VerticalAlignment = VerticalAlignment.Center,
-        };
-        row.Children.Add(new ProgressRing
-        {
-            IsActive = true,
-            Width = 14,
-            Height = 14,
-        });
-        row.Children.Add(UiKit.Text($"Running: {shortGoal}", UiTextStyle.Body, wrap: true));
+        var header = new Grid { ColumnSpacing = 8 };
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var ring = new ProgressRing { IsActive = true, Width = 14, Height = 14, VerticalAlignment = VerticalAlignment.Center };
+        Grid.SetColumn(ring, 0);
+        header.Children.Add(ring);
+
+        var goalText = UiKit.Text($"Running: {shortGoal}", UiTextStyle.BodyStrong, wrap: true);
+        Grid.SetColumn(goalText, 1);
+        header.Children.Add(goalText);
+
+        _activeJobElapsed = UiKit.Text("0s", UiTextStyle.MonoSmall);
+        _activeJobElapsed.VerticalAlignment = VerticalAlignment.Center;
+        Grid.SetColumn(_activeJobElapsed, 2);
+        header.Children.Add(_activeJobElapsed);
+
+        _activeJobSteps = new StackPanel { Spacing = 6 };
+        var body = new StackPanel { Spacing = 8 };
+        body.Children.Add(header);
+        body.Children.Add(UiKit.PhasePill("Autonomous job in progress", UiStatusTone.Pending));
+        body.Children.Add(_activeJobSteps);
 
         var chip = new Border
         {
             Background = UiKit.Brush("AppSurfaceBrush"),
             BorderBrush = UiKit.Brush("AppAccentBrush"),
             BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(10),
-            Padding = new Thickness(12, 8, 12, 8),
+            CornerRadius = new CornerRadius(UiTokens.RadiusLarge),
+            Padding = new Thickness(14, 10, 14, 10),
             HorizontalAlignment = HorizontalAlignment.Left,
             MaxWidth = 640,
-            Child = row,
+            Child = body,
         };
         _activeJobChip = chip;
         _messages.Children.Add(chip);
         ScrollStreamToBottom();
+
+        _activeJobStart = DateTimeOffset.UtcNow;
+        _activeJobTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+        _activeJobTimer.Tick += (_, _) =>
+        {
+            if (_activeJobElapsed != null)
+            {
+                var secs = Math.Max(0, (int)(DateTimeOffset.UtcNow - _activeJobStart).TotalSeconds);
+                _activeJobElapsed.Text = $"{secs}s";
+            }
+        };
+        _activeJobTimer.Start();
+    }
+
+    private void StopActiveJobTimer()
+    {
+        if (_activeJobTimer != null)
+        {
+            try { _activeJobTimer.Stop(); } catch { }
+            _activeJobTimer = null;
+        }
+    }
+
+    private void BuildSlashMenu()
+    {
+        var commands = new (string Label, string Template)[]
+        {
+            ("/job", "job: "),
+            ("/explain", "explain "),
+            ("/blackout", "blackout status"),
+            ("/rag", "docs ask "),
+            ("/browser", "browser "),
+        };
+        foreach (var (label, template) in commands)
+        {
+            var captured = template;
+            var btn = UiKit.SecondaryButton(label, () =>
+            {
+                _input.Text = captured;
+                _input.SelectionStart = _input.Text.Length;
+                _slashMenu.Visibility = Visibility.Collapsed;
+                _input.Focus(FocusState.Programmatic);
+            });
+            btn.Padding = new Thickness(10, 4, 10, 4);
+            _slashMenu.Children.Add(btn);
+        }
+    }
+
+    private void UpdateSlashMenu()
+    {
+        var text = _input.Text ?? string.Empty;
+        _slashMenu.Visibility = text.StartsWith("/", StringComparison.Ordinal)
+            ? Visibility.Visible
+            : Visibility.Collapsed;
     }
 
     private void ScrollStreamToBottom()
