@@ -78,7 +78,7 @@ try {
     Write-Host "Manual checklist (use the notch):"
     Write-Host "  1. Type 'open workspace' and press Enter. The Workspace window opens."
     Write-Host "  2. Ask it to create a markdown note and an .xlsx sheet (e.g. 'create a sales.xlsx with 3 rows')."
-    Write-Host "  3. Confirm the result card appears and both artifacts open side-by-side in Workspace."
+    Write-Host "  3. Confirm the result card and artifact buttons appear, and each artifact opens in the Workspace viewer."
     Write-Host "  4. Run 'VoxClick perf' to confirm the turns/tools/job completion budgets stay green."
 } finally {
     if (-not $KeepOpen) {

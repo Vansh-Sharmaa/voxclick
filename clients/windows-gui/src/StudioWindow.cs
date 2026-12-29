@@ -29,6 +29,7 @@ public sealed class StudioWindow : Window
     private readonly object _attachmentGate = new();
     private readonly List<string> _pendingAttachments = new();
     private bool _ready;
+    private (string Path, string Title)? _pendingArtifact;
 
     public StudioWindow(AppState state)
     {
@@ -86,6 +87,23 @@ public sealed class StudioWindow : Window
     }
 
     public static bool HasWebBundle() => !string.IsNullOrEmpty(ResolveDistFolder());
+
+    public static void OpenArtifact(AppState state, string path, string? title = null)
+    {
+        var studio = EnsureShown(state);
+        studio.DispatcherQueue.TryEnqueue(() => studio.ShowArtifact(path, title));
+    }
+
+    public void ShowArtifact(string path, string? title = null)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return;
+        if (!_ready)
+        {
+            _pendingArtifact = (path, title ?? "");
+            return;
+        }
+        _ = ViewArtifactAsync(path, title ?? "");
+    }
 
     private static string ResolveDistFolder()
     {
@@ -149,6 +167,11 @@ public sealed class StudioWindow : Window
                 case "studio_ready":
                     _ready = true;
                     PushHostState();
+                    if (_pendingArtifact is { } pending)
+                    {
+                        _pendingArtifact = null;
+                        _ = ViewArtifactAsync(pending.Path, pending.Title);
+                    }
                     break;
 
                 case "submit_prompt":

@@ -44,6 +44,7 @@ class ToolCall:
     id: str
     name: str
     arguments: dict[str, Any] = field(default_factory=dict)
+    thought_signature: str = ""
 
 
 @dataclass
@@ -71,7 +72,13 @@ def message_to_dict(message: LLMMessage) -> dict[str, Any]:
         "tool_call_id": message.tool_call_id,
         "name": message.name,
         "tool_calls": [
-            {"id": tc.id, "name": tc.name, "arguments": tc.arguments} for tc in message.tool_calls
+            {
+                "id": tc.id,
+                "name": tc.name,
+                "arguments": tc.arguments,
+                "thought_signature": tc.thought_signature,
+            }
+            for tc in message.tool_calls
         ],
     }
 
@@ -88,6 +95,7 @@ def message_from_dict(data: dict[str, Any]) -> LLMMessage:
                     id=str(item.get("id") or ""),
                     name=str(item.get("name") or ""),
                     arguments=item.get("arguments") if isinstance(item.get("arguments"), dict) else {},
+                    thought_signature=str(item.get("thought_signature") or ""),
                 )
             )
     return LLMMessage(
@@ -132,6 +140,85 @@ def _tool_schemas(tools: Sequence[ToolSpec]) -> list[dict[str, Any]]:
                 "name": tool.name,
                 "description": tool.description,
                 "parameters": tool.parameters or {"type": "object", "properties": {}},
+            }
+        )
+    return schemas
+
+
+_GEMINI_DROPPED_SCHEMA_KEYS = frozenset(
+    {
+        "additionalProperties",
+        "$schema",
+        "$id",
+        "$defs",
+        "definitions",
+        "$ref",
+        "strict",
+        "default",
+        "examples",
+        "const",
+        "allOf",
+        "oneOf",
+        "not",
+    }
+)
+
+
+def _gemini_schema(schema: Any) -> dict[str, Any]:
+    """Reduce a JSON Schema to the OpenAPI subset Gemini function calls accept."""
+    if not isinstance(schema, dict):
+        return {"type": "string"}
+    out: dict[str, Any] = {}
+    for key, value in schema.items():
+        if key in _GEMINI_DROPPED_SCHEMA_KEYS:
+            continue
+        if key == "properties" and isinstance(value, dict):
+            out["properties"] = {
+                str(name): _gemini_schema(prop) for name, prop in value.items()
+            }
+        elif key == "items":
+            if isinstance(value, dict):
+                out["items"] = _gemini_schema(value)
+            elif isinstance(value, list) and value:
+                out["items"] = _gemini_schema(value[0])
+        elif key == "required":
+            if isinstance(value, list):
+                names = [str(v) for v in value if str(v)]
+                if names:
+                    out["required"] = names
+        elif key == "anyOf" and isinstance(value, list):
+            variants = [_gemini_schema(v) for v in value if isinstance(v, dict)]
+            if variants:
+                out["anyOf"] = variants
+        else:
+            out[key] = value
+    kind = out.get("type")
+    if isinstance(kind, list):
+        non_null = [str(v) for v in kind if str(v).lower() != "null"]
+        if len(non_null) != len(kind):
+            out["nullable"] = True
+        if non_null:
+            out["type"] = non_null[0]
+        else:
+            out.pop("type", None)
+    if out.get("type") == "object" and "properties" not in out:
+        out["properties"] = {}
+    if out.get("type") == "array" and "items" not in out:
+        out["items"] = {"type": "object"}
+    return out
+
+
+def _gemini_tool_schemas(tools: Sequence[ToolSpec]) -> list[dict[str, Any]]:
+    schemas: list[dict[str, Any]] = []
+    for tool in tools:
+        parameters = _gemini_schema(tool.parameters or {"type": "object", "properties": {}})
+        if parameters.get("type") != "object":
+            parameters = {"type": "object", "properties": {}}
+        schemas.append(
+            {
+                "name": tool.name,
+                "description": tool.description,
+                "parameters": parameters,
             }
         )
     return schemas
@@ -475,7 +562,10 @@ def _gemini_contents(messages: Sequence[LLMMessage]) -> list[dict[str, Any]]:
             if m.content.strip():
                 parts.append({"text": m.content})
             for tc in m.tool_calls:
-                parts.append({"functionCall": {"name": tc.name, "args": tc.arguments or {}}})
+                part: dict[str, Any] = {"functionCall": {"name": tc.name, "args": tc.arguments or {}}}
+                if tc.thought_signature:
+                    part["thoughtSignature"] = tc.thought_signature
+                parts.append(part)
             push("model", parts)
         elif m.role == "tool":
             push(
@@ -515,7 +605,7 @@ async def _gemini_turn(
     if system:
         payload["systemInstruction"] = {"parts": [{"text": system}]}
     if tools:
-        payload["tools"] = [{"functionDeclarations": _tool_schemas(tools)}]
+        payload["tools"] = [{"functionDeclarations": _gemini_tool_schemas(tools)}]
 
     retried = False
     while True:
@@ -524,6 +614,7 @@ async def _gemini_turn(
         calls: list[ToolCall] = []
         input_tokens: int | None = None
         output_tokens: int | None = None
+        pending_signature = ""
         try:
             async for ev in sse_json(url, headers=headers, payload=payload, base_url=provider.base_url):
                 if "error" in ev:
@@ -533,6 +624,9 @@ async def _gemini_turn(
                     raise ProviderError(f"Gemini error: {status}" + (f": {detail}" if detail else ""))
                 for cand in ev.get("candidates") or []:
                     for part in (cand.get("content") or {}).get("parts") or []:
+                        part_signature = str(
+                            part.get("thoughtSignature") or part.get("thought_signature") or ""
+                        )
                         text = part.get("text")
                         if text and not part.get("thought"):
                             text_parts.append(text)
@@ -545,8 +639,12 @@ async def _gemini_turn(
                                     id=f"call_g_{len(calls) + 1}",
                                     name=str(call["name"]),
                                     arguments=call.get("args") if isinstance(call.get("args"), dict) else {},
+                                    thought_signature=part_signature or pending_signature,
                                 )
                             )
+                            pending_signature = ""
+                        elif part_signature:
+                            pending_signature = part_signature
                 usage = ev.get("usageMetadata")
                 if isinstance(usage, dict):
                     input_tokens = usage.get("promptTokenCount")

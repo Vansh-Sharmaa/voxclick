@@ -98,7 +98,8 @@ def test_gemini_native_function_call_loop(tmp_path, monkeypatch):
                                     "functionCall": {
                                         "name": "write_file",
                                         "args": {"path": "output/gem.txt", "content": "from gemini"},
-                                    }
+                                    },
+                                    "thoughtSignature": "sig-123",
                                 },
                             ]
                         }
@@ -146,6 +147,52 @@ def test_gemini_native_function_call_loop(tmp_path, monkeypatch):
         if "functionResponse" in part
     ]
     assert responses and responses[0]["name"] == "write_file"
+    model_calls = [
+        part
+        for content in second_contents
+        if content.get("role") == "model"
+        for part in content.get("parts", [])
+        if "functionCall" in part
+    ]
+    assert model_calls and model_calls[0]["thoughtSignature"] == "sig-123"
+
+
+def test_gemini_tool_schemas_strip_unsupported_json_schema_keywords():
+    from voxclick.types import ToolSpec
+
+    spec = ToolSpec(
+        name="create_xlsx",
+        description="Create a workbook",
+        parameters={
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "additionalProperties": True,
+            "properties": {
+                "path": {"type": "string", "default": "output.xlsx"},
+                "rows": {"type": ["array", "null"]},
+                "sheets": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "additionalProperties": True,
+                        "properties": {"name": {"type": "string"}},
+                    },
+                },
+                "meta": {"type": "object", "additionalProperties": False},
+            },
+            "required": ["path", ""],
+        },
+    )
+    [schema] = llm._gemini_tool_schemas([spec])
+    params = schema["parameters"]
+    assert params["type"] == "object"
+    assert "additionalProperties" not in params
+    assert "$schema" not in params
+    assert "default" not in params["properties"]["path"]
+    assert params["properties"]["rows"] == {"type": "array", "nullable": True, "items": {"type": "object"}}
+    assert params["properties"]["sheets"]["items"]["properties"] == {"name": {"type": "string"}}
+    assert params["properties"]["meta"] == {"type": "object", "properties": {}}
+    assert params["required"] == ["path"]
 
 
 def test_openai_responses_native_function_call_loop(tmp_path, monkeypatch):

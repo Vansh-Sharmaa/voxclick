@@ -334,6 +334,23 @@ public sealed class AppState : INotifyPropertyChanged
         _suppressReconnect = true;
         LoadSettings();
         _suppressReconnect = false;
+
+        BrainCli.EnvironmentProvider = BuildBrainCliEnvironment;
+    }
+
+    private IReadOnlyDictionary<string, string> BuildBrainCliEnvironment()
+    {
+        var endpoint = CurrentModelEndpoint();
+        return BrainCli.BuildEnvironment(
+            endpoint,
+            Provider,
+            KeyAccountsForBrain,
+            account => CredentialManager.Read(account),
+            LiteMode,
+            LearnSkillsAuto,
+            FallbackProviders,
+            OfflineProvider,
+            FastModel);
     }
 
     /// <summary>User-defined spoken phrases bound to scripts / multi-app launches.</summary>
@@ -3891,6 +3908,7 @@ public sealed class AppState : INotifyPropertyChanged
     /// </summary>
     private void RecordLocalCommand(string userText, string action, bool ok, string? detail = null)
     {
+        NotifyLocalCommandToUi(userText, action, ok, detail);
         if (!_storyMemoryEnabled) return;
         var goal = (userText ?? string.Empty).Trim();
         var act = (action ?? string.Empty).Trim();
@@ -3922,6 +3940,27 @@ public sealed class AppState : INotifyPropertyChanged
             Failed = ok ? string.Empty : act,
             Status = status,
         });
+    }
+
+    /// <summary>
+    /// Local commands finish without a brain reply, so tell the chat surfaces
+    /// the outcome; otherwise a prompt typed in the notch stays on "Thinking…".
+    /// </summary>
+    private static void NotifyLocalCommandToUi(string userText, string action, bool ok, string? detail)
+    {
+        var what = (string.IsNullOrWhiteSpace(action) ? userText : action)?.Trim() ?? "";
+        if (what.Length == 0 && string.IsNullOrWhiteSpace(detail)) return;
+        string text;
+        if (ok)
+        {
+            text = string.IsNullOrWhiteSpace(detail) ? $"Done — {what}" : $"Done — {detail!.Trim()}";
+        }
+        else
+        {
+            var why = string.IsNullOrWhiteSpace(detail) ? what : detail!.Trim();
+            text = string.IsNullOrWhiteSpace(why) ? "That didn't work." : $"Failed — {why}";
+        }
+        ForwardToWorkspace("VoxClick", text);
     }
 
     /// <summary>Runs a local command in the background and records how it ended.</summary>
@@ -7681,15 +7720,15 @@ public sealed class AppState : INotifyPropertyChanged
     {
         try
         {
+            if (UI.StudioWindow.HasWebBundle())
+            {
+                UI.StudioWindow.EnsureShown(this);
+                return;
+            }
             if (UI.NotchWebWindow.Instance is { } notch)
             {
                 notch.SetOpen(true);
                 notch.Activate();
-                return;
-            }
-            if (UI.StudioWindow.HasWebBundle())
-            {
-                UI.StudioWindow.EnsureShown(this);
                 return;
             }
             var win = UI.WorkspaceWindow.EnsureShown();

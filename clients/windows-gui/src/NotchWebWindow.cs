@@ -398,9 +398,17 @@ public sealed class NotchWebWindow : Window
                 case "open_artifact":
                 {
                     var path = root.TryGetProperty("path", out var p) ? p.GetString() ?? "" : "";
+                    var title = root.TryGetProperty("title", out var pt) ? pt.GetString() ?? "" : "";
                     if (!string.IsNullOrWhiteSpace(path) && (File.Exists(path) || Directory.Exists(path)))
                     {
-                        try { Process.Start(new ProcessStartInfo(path) { UseShellExecute = true }); } catch { }
+                        if (File.Exists(path) && StudioWindow.HasWebBundle())
+                        {
+                            StudioWindow.OpenArtifact(_state, path, string.IsNullOrWhiteSpace(title) ? null : title);
+                        }
+                        else
+                        {
+                            try { Process.Start(new ProcessStartInfo(path) { UseShellExecute = true }); } catch { }
+                        }
                     }
                     break;
                 }
