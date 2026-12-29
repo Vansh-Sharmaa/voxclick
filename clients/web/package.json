@@ -12,8 +12,10 @@
     "@remixicon/react": "^4.6.0",
     "clsx": "^2.1.1",
     "lucide-react": "^0.511.0",
+    "motion": "^15.0.3",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
+    "react-use-measure": "^2.1.7",
     "tailwind-merge": "^3.3.0"
   },
   "devDependencies": {

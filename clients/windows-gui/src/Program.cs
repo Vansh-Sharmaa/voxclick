@@ -144,7 +144,14 @@ internal sealed class Program
                         var overlayManager = host.Services.GetRequiredService<OverlayManager>();
                         overlayManager.Initialize(appState);
                         appState.AttachOverlay(overlayManager);
-                        try { _ = new NotchDockWindow(appState); } catch (Exception ex) { StartupLog.Write("notch-dock", ex); }
+                        if (UI.StudioWindow.HasWebBundle())
+                        {
+                            try { UI.NotchWebWindow.EnsureShown(appState); } catch (Exception ex) { StartupLog.Write("notch-web", ex); }
+                        }
+                        else
+                        {
+                            try { _ = new NotchDockWindow(appState); } catch (Exception ex) { StartupLog.Write("notch-dock", ex); }
+                        }
                     }
 
                     step = "onboarding";

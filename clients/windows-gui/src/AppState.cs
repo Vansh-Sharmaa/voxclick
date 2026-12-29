@@ -7681,6 +7681,7 @@ public sealed class AppState : INotifyPropertyChanged
     {
         if (string.IsNullOrWhiteSpace(goal)) return;
         VectorNotchWindow.SetToolStatus("autonomous_job", goal, isError: false, done: false);
+        UI.NotchWebWindow.Instance?.PushTool("job", "autonomous_job", goal, "running");
         var args = new List<string> { "job", "run", goal };
         if (attachments != null)
         {
@@ -7704,6 +7705,7 @@ public sealed class AppState : INotifyPropertyChanged
                 _dispatcher.TryEnqueue(() =>
                 {
                     VectorNotchWindow.SetToolStatus("autonomous_job", "Completed", isError: false, done: true);
+                    UI.NotchWebWindow.Instance?.PushTool("job", "autonomous_job", "Completed", "success");
                     if (UI.StudioWindow.Instance is { } studio)
                     {
                         studio.PushResultCard(root);
@@ -7743,6 +7745,7 @@ public sealed class AppState : INotifyPropertyChanged
         try
         {
             UI.StudioWindow.Instance?.PushMessage(role, text);
+            UI.NotchWebWindow.Instance?.PushMessage(role, text);
             UI.WorkspaceWindow.Instance?.AppendMessage(role, text);
         }
         catch
