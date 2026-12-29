@@ -245,9 +245,9 @@ export default function NotchApp() {
                 signal: 3,
               },
               {
-                id: "jobs-excel",
-                label: "Find 5 remote AI jobs & export Excel",
-                reason: "Runs an autonomous background job and generates a spreadsheet.",
+                id: "research-export",
+                label: "Research topic & export report",
+                reason: "Searches the web, gathers sources, and creates a structured file.",
                 signal: 2,
               },
             ]}
@@ -293,10 +293,10 @@ export default function NotchApp() {
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
-                  onClick={() => submitNotchPrompt("/job Find 5 remote AI jobs and export Excel")}
+                  onClick={() => postToHost("ask_screen")}
                   className="rounded-full border border-white/10 bg-zinc-800 px-2.5 py-1 text-[11px] text-zinc-200 hover:text-white"
                 >
-                  Sample Job
+                  Ask Screen
                 </button>
               </div>
             </div>

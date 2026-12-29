@@ -78,7 +78,7 @@ export default function App() {
       id: "welcome",
       role: "VoxClick",
       text: "Talk, it clicks. Ask me anything, drop a PDF/Excel, or type /job to run an autonomous background workflow.",
-      nextActions: ["Morning Briefing", "Find 5 remote AI jobs & export Excel", "Explain Binary Search in 3D"],
+      nextActions: ["Morning Briefing", "Research a topic & export report", "Explain Binary Search in 3D"],
     },
   ]);
 
