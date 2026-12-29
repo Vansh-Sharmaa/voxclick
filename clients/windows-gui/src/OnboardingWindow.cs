@@ -120,12 +120,22 @@ public sealed partial class OnboardingWindow : Window
         {
             Orientation = Orientation.Horizontal,
             Spacing = 10,
-            HorizontalAlignment = HorizontalAlignment.Center,
-            Margin = new Thickness(16, 0, 16, 6),
+            VerticalAlignment = VerticalAlignment.Center,
         };
         companionBar.Children.Add(facePill);
         companionBar.Children.Add(_companionHint);
-        headerStack.Children.Add(companionBar);
+        var companionCard = new Border
+        {
+            Background = UiKit.Brush("AppSurfaceBrush"),
+            BorderBrush = UiKit.Brush("AppBorderSubtleBrush"),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(UiTokens.RadiusPill),
+            Padding = new Thickness(10, 6, 14, 6),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Margin = new Thickness(16, 0, 16, 6),
+            Child = companionBar,
+        };
+        headerStack.Children.Add(companionCard);
 
         Grid.SetRow(headerStack, 0);
         root.Children.Add(headerStack);

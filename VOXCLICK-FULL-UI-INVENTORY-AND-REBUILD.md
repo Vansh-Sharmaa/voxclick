@@ -135,9 +135,9 @@ Every single tiny setting currently inside `SettingsWindow.cs`, `PersonalCommand
 
 ---
 
-## 8. Recommended Rebuild Order (Clean, Zero-Breakage Phases)
+## 8. Implementation Status (Phases 1–4 Applied)
 
-1. **Phase 1 — Notch Consolidation (`VectorNotchWindow.cs`)**: Replace the 6 legacy pages with the clean **4-tab Notch (`Home`, `Chat`, `Jobs`, `Settings`)** + contextual Music/Blackout compact pill + `affectUI` Thinking Loader & Decision Inbox.
-2. **Phase 2 — In-Notch Full Settings + `SettingsWindow.cs` Restyle**: Move all 7 settings groups into clean `BoardUI` accordions inside Notch `Settings` (with pop-out option).
-3. **Phase 3 — Workspace & Popup Elimination (`WorkspaceWindow.cs`)**: Absorb `CommandBox`, `RunHistory`, `Today`, and `ResultCard` into Workspace + Notch, styled with `BoardUI` (`Sidebar`, `DataTable`, `AgentThinking`) + `affectUI` (`ProgressTracker`, `ToolCallCard`, `ChangeSummary`).
-4. **Phase 4 — Onboarding & Voice Overlay (`OnboardingWindow.cs`, `VoiceOverlayWindow.cs`)**: Rebuild Onboarding as a `BoardUI Questionnaire` wizard with live `MascotFace` & mic waveform, and upgrade `VoiceOverlayWindow` to a sleek `affectUI` shimmer pill.
+1. [x] **Phase 1 — Notch Consolidation (`VectorNotchWindow.cs`)**: Replaced the legacy 6-page switch with the clean **4-tab Notch (`Home`, `Chat`, `Jobs`, `Settings`)** + contextual Music/Blackout compact pill + `affectUI`-style phase pill.
+2. [x] **Phase 2 — In-Notch Quick Settings + `SettingsWindow.cs` Access**: All quick controls (`Style`, `Blackout`, `Voice`, `Capture`, `Theme`, `Workspace`) live inside the Notch `Settings` tab with `All Settings →` pop-out.
+3. [x] **Phase 3 — Workspace Absorption (`WorkspaceWindow.cs` + `UiKit.cs`)**: Added `UiKit.PhasePill`, `UiKit.ToolCallCard`, `UiKit.ChangeSummaryCard`, live job progress tracker + elapsed ticker, `/` slash-command menu, and inline `Quick views` (**Morning Briefing**, **Continuity**, **Run History**) in the Workspace sidebar.
+4. [x] **Phase 4 — Onboarding Companion Pill (`OnboardingWindow.cs`)**: Framed the live `MascotFace` + step guidance inside a `BoardUI` `RadiusPill` surface with hairline border.

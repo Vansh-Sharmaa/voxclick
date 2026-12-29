@@ -1027,9 +1027,88 @@ public sealed class WorkspaceWindow : Window
     public void RefreshSidebar()
     {
         _sidebarItems.Children.Clear();
+        try { AddQuickViews(); } catch { }
         try { AddRecentConversations(); } catch { }
         try { AddJobWorkspaces(); } catch { }
         try { AddLessonBundles(); } catch { }
+    }
+
+    private void AddQuickViews()
+    {
+        AddSectionHeader("Quick views");
+        _sidebarItems.Children.Add(CreateSidebarButton("Morning Briefing", () => ShowInlineCliCardAsync("Morning Briefing", "briefing")));
+        _sidebarItems.Children.Add(CreateSidebarButton("Continuity", () => ShowInlineCliCardAsync("Continuity", "memory", "continuity")));
+        _sidebarItems.Children.Add(CreateSidebarButton("Run History", ShowInlineRunHistory));
+    }
+
+    private async void ShowInlineCliCardAsync(string title, params string[] cliArgs)
+    {
+        try
+        {
+            var res = await BrainCli.RunAsync(cliArgs).ConfigureAwait(false);
+            var text = res.ExitCode == 0 && !string.IsNullOrWhiteSpace(res.Stdout)
+                ? res.Stdout.Trim()
+                : (string.IsNullOrWhiteSpace(res.Stderr) ? $"No {title.ToLowerInvariant()} data available." : res.Stderr.Trim());
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                var body = new StackPanel { Spacing = 6 };
+                body.Children.Add(UiKit.PhasePill(title, res.ExitCode == 0 ? UiStatusTone.Success : UiStatusTone.Neutral));
+                body.Children.Add(UiKit.Text(text, UiTextStyle.Body, wrap: true));
+                _messages.Children.Add(new Border
+                {
+                    Background = UiKit.Brush("AppSurfaceRaisedBrush"),
+                    BorderBrush = UiKit.Brush("AppBorderSubtleBrush"),
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(UiTokens.RadiusLarge),
+                    Padding = new Thickness(14, 12, 14, 12),
+                    HorizontalAlignment = HorizontalAlignment.Left,
+                    MaxWidth = 640,
+                    Child = body,
+                });
+                ScrollStreamToBottom();
+            });
+        }
+        catch (Exception ex)
+        {
+            DispatcherQueue.TryEnqueue(() => AppendMessage("VoxClick", $"{title} unavailable: {ex.Message}"));
+        }
+    }
+
+    private void ShowInlineRunHistory()
+    {
+        var body = new StackPanel { Spacing = 6 };
+        body.Children.Add(UiKit.PhasePill("Recent Runs", UiStatusTone.Neutral));
+        var added = 0;
+        try
+        {
+            var history = new RunHistoryStore().Load();
+            foreach (var run in history.Runs.Take(6))
+            {
+                var title = string.IsNullOrWhiteSpace(run.Title) ? run.RunId : run.Title;
+                var detail = string.IsNullOrWhiteSpace(run.Task) ? title : run.Task;
+                var tone = string.Equals(run.State, "error", StringComparison.OrdinalIgnoreCase)
+                    ? UiStatusTone.Error
+                    : UiStatusTone.Success;
+                body.Children.Add(UiKit.ToolCallCard(title, detail, tone, run.State));
+                added++;
+            }
+        }
+        catch { }
+        if (added == 0)
+            body.Children.Add(UiKit.Text("No runs recorded yet.", UiTextStyle.Meta));
+
+        _messages.Children.Add(new Border
+        {
+            Background = UiKit.Brush("AppSurfaceRaisedBrush"),
+            BorderBrush = UiKit.Brush("AppBorderSubtleBrush"),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(UiTokens.RadiusLarge),
+            Padding = new Thickness(14, 12, 14, 12),
+            HorizontalAlignment = HorizontalAlignment.Left,
+            MaxWidth = 640,
+            Child = body,
+        });
+        ScrollStreamToBottom();
     }
 
     private void AddRecentConversations()
