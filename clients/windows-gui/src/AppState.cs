@@ -234,6 +234,10 @@ public sealed class AppState : INotifyPropertyChanged
     private string _lessonStagePort = "";
     private bool _lessonActive;
     private CancellationTokenSource? _lessonPollCts;
+    private CancellationTokenSource? _activeJobCts;
+    private bool _activeJobPaused;
+    private string? _activeJobId;
+    private volatile string _activeJobWorkspace = "";
     private readonly Queue<(string Id, string Summary, double Countdown, string? ScopeKey, string? ScopeLabel)> _pendingConfirms = new();
     private OverlayManager? _overlay;
     private MediaPlayer? _testPlayer;
@@ -532,6 +536,7 @@ public sealed class AppState : INotifyPropertyChanged
     public void OnVoiceTurnStarted()
     {
         try { _wakeListener?.Pause(); } catch { }
+        NotifyListening(true);
         // Speculative context prep (Phase 3) & warm live session (Phase 5)
         // in parallel while the user is still speaking. Capture the frame and
         // the UIA tree together so the first vision step can reuse both (0 ms)
@@ -578,9 +583,21 @@ public sealed class AppState : INotifyPropertyChanged
         });
     }
 
+    private static void NotifyListening(bool active, double level = 0.6)
+    {
+        try
+        {
+            var json = JsonSerializer.Serialize(new { type = "listening", active, level });
+            UI.NotchWebWindow.Instance?.DispatchRawJson(json);
+            UI.StudioWindow.Instance?.DispatchRawJson(json);
+        }
+        catch { }
+    }
+
     /// <summary>After a voice turn: resume wake listening or re-warm the hot path.</summary>
     public void OnVoiceTurnEnded()
     {
+        NotifyListening(false);
         if (_shutdown) return;
         if (_handsFree)
         {
@@ -879,6 +896,14 @@ public sealed class AppState : INotifyPropertyChanged
     {
         get => _cuesOn;
         set { if (SetProperty(ref _cuesOn, value)) _settingsManager.Set("cuesOn", value); }
+    }
+
+    private bool _autoCollapse = true;
+    /// <summary>Collapse the Notch automatically when a response or job finishes.</summary>
+    public bool AutoCollapse
+    {
+        get => _autoCollapse;
+        set { if (SetProperty(ref _autoCollapse, value)) _settingsManager.Set("autoCollapse", value); }
     }
 
     public bool HandsFree
@@ -4356,7 +4381,17 @@ public sealed class AppState : INotifyPropertyChanged
     public void PlayCue(string cueName)
     {
         if (!CuesOn) return;
-        CueBank.TryPlayCue(cueName);
+        var bank = CueBank;
+        if (bank.TryPlayCue(cueName)) return;
+        var sfx = cueName.Trim().ToLowerInvariant() switch
+        {
+            "done" => "ding",
+            "error" => "nope",
+            "stopped" => "tuck",
+            "listening" => "sparkle",
+            _ => cueName,
+        };
+        bank.TryPlaySfx(sfx);
     }
 
     private void CompleteBrainTask(string? assistantText, bool failed, string? status = null)
@@ -7682,13 +7717,165 @@ public sealed class AppState : INotifyPropertyChanged
         RunAutonomousJobAsync(goal, attachments);
     }
 
-    /// <summary>Runs a universal autonomous deliverable job in an isolated JobWorkspace.</summary>
-    public async void RunAutonomousJobAsync(string goal, IReadOnlyList<string>? attachments = null)
+    /// <summary>
+    /// Routes a prompt through the engine's model router (chat/desktop/job/schedule)
+    /// and dispatches to the appropriate execution path. Explicit /job prefixes always
+    /// run an autonomous job; Dry run and Guide modes stay in the conversational path.
+    /// </summary>
+    public async Task RoutePromptAsync(string text, string mode, IReadOnlyList<string>? attachments = null)
     {
-        if (string.IsNullOrWhiteSpace(goal)) return;
-        VectorNotchWindow.SetToolStatus("autonomous_job", goal, isError: false, done: false);
-        UI.NotchWebWindow.Instance?.PushTool("job", "autonomous_job", goal, "running");
-        var args = new List<string> { "job", "run", goal };
+        var clean = (text ?? "").Trim();
+        if (clean.Length == 0)
+        {
+            return;
+        }
+
+        var isExplicitJob = string.Equals(mode, "Job", StringComparison.OrdinalIgnoreCase)
+            || clean.StartsWith("/job ", StringComparison.OrdinalIgnoreCase)
+            || clean.StartsWith("job:", StringComparison.OrdinalIgnoreCase);
+        if (isExplicitJob)
+        {
+            var cleanGoal = clean.StartsWith("/job ", StringComparison.OrdinalIgnoreCase)
+                ? clean[5..].Trim()
+                : (clean.StartsWith("job:", StringComparison.OrdinalIgnoreCase) ? clean[4..].Trim() : clean);
+            UI.NotchWebWindow.Instance?.PushPhase("Spawning autonomous agent…");
+            RunAutonomousJobAsync(cleanGoal, attachments);
+            return;
+        }
+
+        var allowAutoAgent = !string.Equals(mode, "Dry run", StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(mode, "Guide", StringComparison.OrdinalIgnoreCase);
+        if (!allowAutoAgent)
+        {
+            _dispatcher.TryEnqueue(() => Ask(clean));
+            return;
+        }
+
+        BrainCli.Result? routeRes = null;
+        try
+        {
+            routeRes = await BrainCli.RunAsync("route", clean, "--json").ConfigureAwait(false);
+        }
+        catch
+        {
+            routeRes = null;
+        }
+
+        if (routeRes is { ExitCode: 0 } && !string.IsNullOrWhiteSpace(routeRes.Stdout))
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(routeRes.Stdout);
+                var root = doc.RootElement;
+                string Prop(string name) =>
+                    root.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String
+                        ? value.GetString() ?? ""
+                        : "";
+                var intent = Prop("intent");
+                var execution = Prop("execution");
+                var goal = Prop("goal");
+                var title = Prop("title");
+                var source = Prop("source");
+                var reason = Prop("reason");
+
+                var routeJson = JsonSerializer.Serialize(new
+                {
+                    type = "route",
+                    intent,
+                    execution,
+                    title,
+                    goal,
+                    source,
+                    reason,
+                });
+                UI.NotchWebWindow.Instance?.DispatchRawJson(routeJson);
+                UI.StudioWindow.Instance?.DispatchRawJson(routeJson);
+
+                if (string.Equals(execution, "job", StringComparison.OrdinalIgnoreCase))
+                {
+                    var cleanGoal = string.IsNullOrWhiteSpace(goal) ? clean : goal.Trim();
+                    UI.NotchWebWindow.Instance?.PushPhase("Spawning autonomous agent…");
+                    UI.StudioWindow.Instance?.PushPhase("Spawning autonomous agent…");
+                    _dispatcher.TryEnqueue(() => RunAutonomousJobAsync(cleanGoal, attachments));
+                }
+                else
+                {
+                    _dispatcher.TryEnqueue(() => Ask(clean));
+                }
+                return;
+            }
+            catch
+            {
+                // Fall through to the conversational path below.
+            }
+        }
+
+        _dispatcher.TryEnqueue(() => Ask(clean));
+    }
+
+    /// <summary>Cancels (or pauses) the currently running autonomous job.</summary>
+    public void CancelActiveJob(bool pause = false)
+    {
+        _activeJobPaused = pause;
+        try { _activeJobCts?.Cancel(); } catch { }
+    }
+
+    /// <summary>Queues a mid-run steering note consumed by the agent loop on its next step.</summary>
+    public bool SteerActiveJob(string note)
+    {
+        var text = (note ?? "").Trim();
+        if (text.Length == 0) return false;
+        var ws = _activeJobWorkspace;
+        var jobId = _activeJobId;
+        if (_activeJobCts == null || string.IsNullOrWhiteSpace(jobId) || string.IsNullOrWhiteSpace(ws)) return false;
+        try
+        {
+            var dir = Path.Combine(ws, ".clicky");
+            Directory.CreateDirectory(dir);
+            var line = JsonSerializer.Serialize(new
+            {
+                text = text.Length > 2000 ? text[..2000] : text,
+                ts = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                job_id = jobId,
+            });
+            File.AppendAllText(Path.Combine(dir, "steer.jsonl"), line + Environment.NewLine);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>Resumes an autonomous job from its workspace checkpoint (also clears a pending wait).</summary>
+    public void ResumeAutonomousJob(string jobId)
+    {
+        if (string.IsNullOrWhiteSpace(jobId)) return;
+        _dispatcher.TryEnqueue(() => RunAutonomousJobAsync("", resumeJobId: jobId.Trim()));
+    }
+
+    /// <summary>Runs a universal autonomous deliverable job in an isolated JobWorkspace.</summary>
+    public async void RunAutonomousJobAsync(string goal, IReadOnlyList<string>? attachments = null, string? resumeJobId = null)
+    {
+        var resuming = !string.IsNullOrWhiteSpace(resumeJobId);
+        if (!resuming && string.IsNullOrWhiteSpace(goal)) return;
+        var displayGoal = string.IsNullOrWhiteSpace(goal) ? "Resume job" : goal;
+
+        try { _activeJobCts?.Cancel(); } catch { }
+        var cts = new CancellationTokenSource();
+        _activeJobCts = cts;
+        _activeJobPaused = false;
+        _activeJobId = resumeJobId;
+        _activeJobWorkspace = "";
+
+        VectorNotchWindow.SetToolStatus("autonomous_job", displayGoal, isError: false, done: false);
+        UI.NotchWebWindow.Instance?.PushTool("job", "autonomous_job", displayGoal, "running");
+        var args = new List<string> { "job", "run", resuming ? "" : goal };
+        if (resuming)
+        {
+            args.Add("--resume");
+            args.Add(resumeJobId!.Trim());
+        }
         if (attachments != null)
         {
             foreach (var path in attachments)
@@ -7700,14 +7887,123 @@ public sealed class AppState : INotifyPropertyChanged
                 }
             }
         }
-        args.Add("--json");
+        args.Add("--events");
+
+        JsonElement? resultRoot = null;
+        string? streamError = null;
+        string streamJobId = resumeJobId ?? "";
+        string streamJobTitle = displayGoal;
+        string streamWorkspace = "";
+
+        void HandleLine(string line)
+        {
+            if (string.IsNullOrWhiteSpace(line)) return;
+            try
+            {
+                using var lineDoc = JsonDocument.Parse(line);
+                var ev = lineDoc.RootElement;
+                if (ev.ValueKind != JsonValueKind.Object) return;
+                var type = ev.TryGetProperty("type", out var tv) && tv.ValueKind == JsonValueKind.String
+                    ? tv.GetString() ?? ""
+                    : "";
+                if (type == "result")
+                {
+                    resultRoot = ev.Clone();
+                    return;
+                }
+                if (type == "job")
+                {
+                    if (ev.TryGetProperty("id", out var jid) && jid.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(jid.GetString()))
+                    {
+                        streamJobId = jid.GetString()!;
+                        _activeJobId = streamJobId;
+                    }
+                    if (ev.TryGetProperty("title", out var jt) && jt.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(jt.GetString()))
+                        streamJobTitle = jt.GetString()!;
+                    if (ev.TryGetProperty("workspace", out var jw) && jw.ValueKind == JsonValueKind.String)
+                    {
+                        streamWorkspace = jw.GetString() ?? "";
+                        _activeJobWorkspace = streamWorkspace;
+                    }
+                    if (ev.TryGetProperty("status", out var js) && js.ValueKind == JsonValueKind.String)
+                    {
+                        var jsVal = js.GetString() ?? "";
+                        if (!string.Equals(jsVal, "active", StringComparison.OrdinalIgnoreCase)
+                            && !string.Equals(jsVal, "running", StringComparison.OrdinalIgnoreCase)
+                            && !string.Equals(jsVal, "planning", StringComparison.OrdinalIgnoreCase))
+                        {
+                            _activeJobId = null;
+                        }
+                    }
+                }
+                if (type == "error")
+                {
+                    streamError = ev.TryGetProperty("message", out var em) && em.ValueKind == JsonValueKind.String
+                        ? em.GetString()
+                        : (ev.TryGetProperty("error", out var ee) && ee.ValueKind == JsonValueKind.String ? ee.GetString() : "Job failed.");
+                }
+                UI.NotchWebWindow.Instance?.DispatchRawJson(line);
+                UI.StudioWindow.Instance?.DispatchRawJson(line);
+            }
+            catch
+            {
+                // Ignore non-JSON output lines.
+            }
+        }
+
         try
         {
-            var res = await BrainCli.RunAsync(args.ToArray()).ConfigureAwait(false);
-            if (res.ExitCode == 0 && !string.IsNullOrWhiteSpace(res.Stdout))
+            var res = await BrainCli.RunStreamAsync(args.ToArray(), HandleLine, cts.Token).ConfigureAwait(false);
+            var wasCancelled = cts.IsCancellationRequested;
+            var wasPaused = _activeJobPaused;
+            if (ReferenceEquals(_activeJobCts, cts))
             {
-                using var doc = System.Text.Json.JsonDocument.Parse(res.Stdout);
-                var root = doc.RootElement.Clone();
+                _activeJobCts = null;
+                _activeJobPaused = false;
+            }
+            if (wasCancelled)
+            {
+                var status = wasPaused ? "paused" : "cancelled";
+                var jobId = string.IsNullOrWhiteSpace(streamJobId) ? (resumeJobId ?? "") : streamJobId;
+                var title = streamJobTitle;
+                var workspace = streamWorkspace;
+                _dispatcher.TryEnqueue(() =>
+                {
+                    VectorNotchWindow.SetToolStatus("autonomous_job", wasPaused ? "Paused" : "Stopped", isError: false, done: true);
+                    UI.NotchWebWindow.Instance?.PushTool("job", "autonomous_job", wasPaused ? "Paused" : "Stopped", "success");
+                    var jobJson = JsonSerializer.Serialize(new
+                    {
+                        type = "job",
+                        id = jobId,
+                        title,
+                        status,
+                        workspace,
+                        report = "",
+                    });
+                    var doneJson = JsonSerializer.Serialize(new { type = "done", job_id = jobId, status });
+                    UI.NotchWebWindow.Instance?.DispatchRawJson(jobJson);
+                    UI.NotchWebWindow.Instance?.DispatchRawJson(doneJson);
+                    UI.StudioWindow.Instance?.DispatchRawJson(jobJson);
+                    UI.StudioWindow.Instance?.DispatchRawJson(doneJson);
+                    UI.NotchWebWindow.Instance?.PushHostState();
+                    PlayCue("stopped");
+                });
+                return;
+            }
+            if (res == null)
+            {
+                _dispatcher.TryEnqueue(() =>
+                {
+                    VectorNotchWindow.SetToolStatus("autonomous_job", "Brain CLI unavailable", isError: true, done: true);
+                    UI.NotchWebWindow.Instance?.PushTool("job", "autonomous_job", "Brain CLI unavailable", "error");
+                    UI.NotchWebWindow.Instance?.PushMessage("VoxClick", "Job error: brain CLI unavailable.");
+                    PlayCue("error");
+                });
+                return;
+            }
+            if (res.ExitCode == 0 && resultRoot.HasValue)
+            {
+                var root = resultRoot.Value;
                 _dispatcher.TryEnqueue(() =>
                 {
                     VectorNotchWindow.SetToolStatus("autonomous_job", "Completed", isError: false, done: true);
@@ -7729,26 +8025,39 @@ public sealed class AppState : INotifyPropertyChanged
                     {
                         UI.ResultCardWindow.ShowOrUpdate(root);
                     }
+                    PlayCue("done");
                 });
                 return;
             }
-            var err = string.IsNullOrWhiteSpace(res.Stderr) ? "Autonomous job failed." : res.Stderr.Trim();
+            var err = !string.IsNullOrWhiteSpace(streamError)
+                ? streamError!
+                : (string.IsNullOrWhiteSpace(res.Stderr) ? "Autonomous job failed." : res.Stderr.Trim());
             _dispatcher.TryEnqueue(() =>
             {
                 VectorNotchWindow.SetToolStatus("autonomous_job", err, isError: true, done: true);
                 UI.NotchWebWindow.Instance?.PushTool("job", "autonomous_job", err, "error");
-                UI.NotchWebWindow.Instance?.PushMessage("VoxClick", err);
+                if (string.IsNullOrWhiteSpace(streamError))
+                {
+                    UI.NotchWebWindow.Instance?.PushMessage("VoxClick", err);
+                }
                 UI.WorkspaceWindow.Instance?.FailActiveJob(err);
+                PlayCue("error");
             });
         }
         catch (Exception ex)
         {
+            if (ReferenceEquals(_activeJobCts, cts))
+            {
+                _activeJobCts = null;
+                _activeJobPaused = false;
+            }
             _dispatcher.TryEnqueue(() =>
             {
                 VectorNotchWindow.SetToolStatus("autonomous_job", ex.Message, isError: true, done: true);
                 UI.NotchWebWindow.Instance?.PushTool("job", "autonomous_job", ex.Message, "error");
                 UI.NotchWebWindow.Instance?.PushMessage("VoxClick", $"Job error: {ex.Message}");
                 UI.WorkspaceWindow.Instance?.FailActiveJob($"Job error: {ex.Message}");
+                PlayCue("error");
             });
         }
     }
@@ -8424,6 +8733,14 @@ public sealed class AppState : INotifyPropertyChanged
             _lessonActive = mode == "lesson" && !string.IsNullOrEmpty(_lessonToken);
             var uri = new Uri(url);
             _lessonStagePort = uri.IsLoopback ? uri.Port.ToString() : "";
+            UI.StudioWindow.Instance?.DispatchRawJson(JsonSerializer.Serialize(new
+            {
+                type = "lesson",
+                url,
+                title,
+                mode,
+                active = true,
+            }));
             try
             {
                 _dispatcher.TryEnqueue(() => UI.LessonStageWindow.ShowOrUpdate(url, title));
@@ -8450,10 +8767,12 @@ public sealed class AppState : INotifyPropertyChanged
                 StopSpeaking();
                 _lessonActive = false;
                 StopLessonUiPoll();
+                UI.StudioWindow.Instance?.DispatchRawJson(JsonSerializer.Serialize(new { type = "lesson", action = "close", active = false }));
                 _dispatcher.TryEnqueue(() => UI.LessonStageWindow.CloseActive());
                 SetVoiceStatus("3D lesson closed");
                 return;
             }
+            UI.StudioWindow.Instance?.DispatchRawJson(JsonSerializer.Serialize(new { type = "lesson", action, say, title, active = true }));
             if (action == "pause" || action == "pace")
             {
                 if (action == "pause") StopSpeaking();
@@ -8718,6 +9037,21 @@ public sealed class AppState : INotifyPropertyChanged
             {
                 NoteBrainProgress(label, string.Equals(current.Status, "failed", StringComparison.OrdinalIgnoreCase));
             }
+            var toolStatus = string.Equals(current.Status, "failed", StringComparison.OrdinalIgnoreCase)
+                ? "error"
+                : (string.Equals(current.Status, "running", StringComparison.OrdinalIgnoreCase) || string.IsNullOrWhiteSpace(current.Status)
+                    ? "running"
+                    : "success");
+            var toolName = !string.IsNullOrWhiteSpace(current.AppName)
+                ? current.AppName
+                : (!string.IsNullOrWhiteSpace(current.Via) ? current.Via : "action");
+            UI.StudioWindow.Instance?.PushTool(
+                current.Key,
+                toolName,
+                string.IsNullOrWhiteSpace(label) ? toolName : label,
+                toolStatus,
+                current.Error,
+                current.DurationMs);
         });
     }
 
@@ -9450,6 +9784,7 @@ public sealed class AppState : INotifyPropertyChanged
         VoiceLanguage = _settingsManager.Get("voiceLanguage", "");
         VoiceOn = _settingsManager.GetBool("voiceOn", false);
         CuesOn = _settingsManager.GetBool("cuesOn", true);
+        AutoCollapse = _settingsManager.GetBool("autoCollapse", true);
         _handsFree = _settingsManager.GetBool("handsfree", false);
         _hotMic = _settingsManager.GetBool("hotMic", true);
         VoiceEngine = _settingsManager.Get("voiceEngine", "system");

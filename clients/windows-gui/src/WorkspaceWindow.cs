@@ -24,7 +24,7 @@ public sealed class WorkspaceWindow : Window
     public event Action<string>? PromptSubmitted;
     public event Action<string, IReadOnlyList<string>>? JobSubmitted;
 
-    private sealed class WorkspaceLayout
+    internal sealed class WorkspaceLayout
     {
         public double SidebarWidth { get; set; } = 240;
         public double DocumentWidth { get; set; } = 520;
@@ -1139,7 +1139,7 @@ public sealed class WorkspaceWindow : Window
         AddSectionHeader("Job workspaces");
         var start = _sidebarItems.Children.Count;
 
-        var jobsDir = Path.Combine(AppPaths.DataDirectory, "jobs");
+        var jobsDir = AppPaths.JobsDirectory;
         if (!Directory.Exists(jobsDir))
         {
             _sidebarItems.Children.Add(UiKit.Text("No job workspaces yet.", UiTextStyle.Meta));
@@ -1178,7 +1178,7 @@ public sealed class WorkspaceWindow : Window
         AddSectionHeader("Lesson bundles");
         var start = _sidebarItems.Children.Count;
 
-        var lessonsDir = Path.Combine(AppPaths.DataDirectory, "lessons");
+        var lessonsDir = AppPaths.LessonsDirectory;
         if (!Directory.Exists(lessonsDir))
         {
             _sidebarItems.Children.Add(UiKit.Text("No saved lessons yet.", UiTextStyle.Meta));
@@ -1251,55 +1251,71 @@ public sealed class WorkspaceWindow : Window
 
     // --- Layout persistence ---------------------------------------------
 
-    private void LoadLayout()
+    internal static WorkspaceLayout? ReadLayout(string path)
     {
         try
         {
-            if (!File.Exists(_layoutPath)) return;
+            if (!File.Exists(path)) return null;
             var options = new JsonSerializerOptions { PropertyNameCaseInsensitive = true };
-            var layout = JsonSerializer.Deserialize<WorkspaceLayout>(File.ReadAllText(_layoutPath), options);
-            if (layout == null) return;
-
-            _sidebarWidth = Clamp(layout.SidebarWidth, MinSidebarWidth, MaxSidebarWidth);
-            _documentWidth = Clamp(layout.DocumentWidth, MinDocumentWidth, MaxDocumentWidth);
-            _sidebarOpen = layout.SidebarOpen;
-            _rightPaneOpen = layout.RightPaneOpen;
+            return JsonSerializer.Deserialize<WorkspaceLayout>(File.ReadAllText(path), options);
         }
         catch
         {
             // Corrupt or unreadable layout files fall back to defaults.
+            return null;
         }
+    }
+
+    internal static WorkspaceLayout SanitizeLayout(WorkspaceLayout layout)
+    {
+        layout.SidebarWidth = Clamp(layout.SidebarWidth, MinSidebarWidth, MaxSidebarWidth);
+        layout.DocumentWidth = Clamp(layout.DocumentWidth, MinDocumentWidth, MaxDocumentWidth);
+        return layout;
+    }
+
+    private void LoadLayout()
+    {
+        var layout = ReadLayout(_layoutPath);
+        if (layout == null) return;
+        SanitizeLayout(layout);
+
+        _sidebarWidth = layout.SidebarWidth;
+        _documentWidth = layout.DocumentWidth;
+        _sidebarOpen = layout.SidebarOpen;
+        _rightPaneOpen = layout.RightPaneOpen;
     }
 
     private void ScheduleSaveLayout()
     {
-        var sidebarWidth = _sidebarWidth;
-        var documentWidth = _documentWidth;
-        var sidebarOpen = _sidebarOpen;
-        var rightPaneOpen = _rightPaneOpen;
+        var layout = new WorkspaceLayout
+        {
+            SidebarWidth = _sidebarWidth,
+            DocumentWidth = _documentWidth,
+            SidebarOpen = _sidebarOpen,
+            RightPaneOpen = _rightPaneOpen,
+        };
         var path = _layoutPath;
-        _ = Task.Run(() => WriteLayout(path, sidebarWidth, documentWidth, sidebarOpen, rightPaneOpen));
+        _ = Task.Run(() => WriteLayout(path, layout));
     }
 
     private void SaveLayoutNow()
     {
-        WriteLayout(_layoutPath, _sidebarWidth, _documentWidth, _sidebarOpen, _rightPaneOpen);
+        WriteLayout(_layoutPath, new WorkspaceLayout
+        {
+            SidebarWidth = _sidebarWidth,
+            DocumentWidth = _documentWidth,
+            SidebarOpen = _sidebarOpen,
+            RightPaneOpen = _rightPaneOpen,
+        });
     }
 
-    private static void WriteLayout(string path, double sidebarWidth, double documentWidth, bool sidebarOpen, bool rightPaneOpen)
+    internal static void WriteLayout(string path, WorkspaceLayout layout)
     {
         try
         {
             var dir = Path.GetDirectoryName(path);
             if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
 
-            var layout = new WorkspaceLayout
-            {
-                SidebarWidth = sidebarWidth,
-                DocumentWidth = documentWidth,
-                SidebarOpen = sidebarOpen,
-                RightPaneOpen = rightPaneOpen,
-            };
             var json = JsonSerializer.Serialize(layout, new JsonSerializerOptions
             {
                 WriteIndented = true,

@@ -75,7 +75,7 @@ def test_the_root_page_shows_every_panel(page):
     status, kind, body = _get(base + "/")
     assert status == 200 and kind.startswith("text/html")
     text = body.decode()
-    for panel in ("Due", "Commitments", "Approvals", "Turns", "Quality"):
+    for panel in ("Due", "Commitments", "Approvals", "Turns", "Quality", "Performance"):
         assert panel in text
     # The page acts on nothing: no script fetches anything.
     assert "fetch(" not in text
@@ -86,9 +86,14 @@ def test_views_json_is_the_same_shape_the_cli_prints(page):
     status, kind, body = _get(base + "/views.json")
     assert status == 200 and kind.startswith("application/json")
     view = json.loads(body)
-    assert set(view) == {"now", "due", "commitments", "recovery", "turns", "approvals", "quality"}
+    assert set(view) == {"now", "due", "commitments", "recovery", "turns", "approvals", "quality", "performance"}
     assert view["due"] == [] and view["turns"] == []
     assert set(view["quality"]) == {"overall", "passed", "total", "ok", "suites"}
+    perf = view["performance"]
+    assert set(perf) == {"ok", "metrics"}
+    assert {m["key"] for m in perf["metrics"]} == {
+        "startup", "ui_paint", "first_token", "turn_latency", "tool_latency", "job_completion",
+    }
 
 
 def test_any_other_path_is_404(page):

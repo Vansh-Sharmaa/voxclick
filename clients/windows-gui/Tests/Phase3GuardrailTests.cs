@@ -494,8 +494,10 @@ public class NativeInputTests
                 return 1;
             };
 
-            // Each character stops on its first failure: eight one-event retries, then give up.
-            NativeInput.SendText("abcdef").Should().BeFalse();
+            // A combo sends ten events (four modifiers down, key down/up, four up);
+            // accepting one event per attempt still leaves the batch incomplete
+            // after the eight-attempt cap, so SendKey must fail.
+            NativeInput.SendKey("ctrl+alt+shift+win+a").Should().BeFalse();
             calls.Should().Be(8);
         }
         finally { ResetSeams(); }

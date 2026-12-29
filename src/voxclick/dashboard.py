@@ -24,6 +24,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 from . import quality as quality_module
+from .perf import performance
 from .telemetry import iter_run
 from .today import snapshot
 from .turns import TurnLog
@@ -109,6 +110,7 @@ def views(cfg) -> dict[str, Any]:
         "turns": turns(cfg),
         "approvals": approvals(cfg),
         "quality": quality(now),
+        "performance": performance(cfg),
     }
 
 
@@ -151,6 +153,9 @@ parts.push('<h2>Approvals</h2>' + (view.approvals.length ? table(['summary','ans
 parts.push('<h2>Turns</h2>' + (view.turns.length ? table(['heard','route','status','ms'], view.turns.map(r => [esc(r.heard), esc(r.route), esc(r.status || (r.phase === 'start' ? 'started' : '')), esc(r.ms)])) : '<p>no turns recorded</p>'));
 const q = view.quality;
 parts.push('<h2>Quality <span class="' + (q.ok ? 'ok' : 'bad') + '">' + esc((q.overall * 100).toFixed(1)) + '%</span></h2>' + table(['suite','passed','floor','ok'], q.suites.map(s => [esc(s.name), esc(s.passed + '/' + s.total), esc((s.floor * 100).toFixed(0) + '%'), s.ok ? '<span class="ok">ok</span>' : '<span class="bad">fail</span>'])));
+const p = view.performance;
+const ms = (v) => v == null ? '-' : esc(v.toFixed(0) + ' ms');
+parts.push('<h2>Performance <span class="' + (p.ok ? 'ok' : 'bad') + '">' + (p.ok ? 'within budget' : 'over budget') + '</span></h2>' + table(['metric','p50','p95','budget p95','samples','status'], p.metrics.map(m => [esc(m.label), ms(m.p50), ms(m.p95), esc(m.budget_p95 + ' ms'), esc(m.samples), m.ok ? '<span class="ok">ok</span>' : '<span class="bad">over</span>'])));
 document.getElementById('view').innerHTML = parts.join('');
 </script>"""
 

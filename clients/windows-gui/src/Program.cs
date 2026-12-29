@@ -18,6 +18,7 @@ internal sealed class Program
     static int Main(string[] args)
     {
         StartupLog.Write("main");
+        var startupTrace = LatencyTrace.Begin("startup");
         try
         {
             // A hand-written entry point replaces the one the XAML compiler generates,
@@ -113,11 +114,13 @@ internal sealed class Program
                         : replyLanguage);
                     var app = new App();
                     app.Initialize(host.Services);
+                    startupTrace.Mark("app");
 
                     step = "state";
                     StartupLog.Write(step);
                     appState = host.Services.GetRequiredService<AppState>();
                     appState.Initialize(parsedArgs);
+                    startupTrace.Mark("state");
                     // The command box renders its own inline approval card;
                     // showing ConfirmWindow too would double every prompt.
                     var inlineConfirm = !skip.Contains("ui") && !parsedArgs.Background;
@@ -136,6 +139,7 @@ internal sealed class Program
                                 ConfirmWindow.Show(appState, id, summary, countdown);
                         }
                     }
+                    startupTrace.Mark("tray");
 
                     step = "overlay";
                     StartupLog.Write(step);
@@ -153,6 +157,7 @@ internal sealed class Program
                             try { _ = new NotchDockWindow(appState); } catch (Exception ex) { StartupLog.Write("notch-dock", ex); }
                         }
                     }
+                    startupTrace.Mark("overlay");
 
                     step = "onboarding";
                     StartupLog.Write(step);
@@ -162,6 +167,7 @@ internal sealed class Program
                         onboarding.Initialize(appState);
                         onboarding.ShowIfNeeded();
                     }
+                    startupTrace.Mark("onboarding");
 
                     step = "connect";
                     StartupLog.Write(step);
@@ -169,6 +175,7 @@ internal sealed class Program
                     {
                         appState.Connect();
                     }
+                    startupTrace.Mark("connect");
 
                     if (!skip.Contains("ui") && !parsedArgs.Background)
                     {
@@ -182,6 +189,8 @@ internal sealed class Program
 
                     step = "running";
                     StartupLog.Write(step);
+                    startupTrace.Mark("running");
+                    startupTrace.Log("startup");
                 }
                 catch (Exception ex)
                 {

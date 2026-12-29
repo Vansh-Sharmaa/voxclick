@@ -308,6 +308,88 @@ def build_pipeline(
         for spec in extra_specs():
             registry.register(spec, replace=True)
 
+        import os as _os
+
+        from .artifacts import ArtifactTools, artifact_specs
+        from .browser_pack import BrowserTools, browser_specs
+        from .code_pack import CodePack, code_specs
+        from .desktop_pack import DesktopTools, desktop_specs
+        from .web_pack import WebTools, web_specs
+
+        code_root = (
+            getattr(files, "root", None)
+            or getattr(shell, "root", None)
+            or (Path(root).expanduser().resolve() if root else Path(_os.getcwd()).resolve())
+        )
+        pack_code = CodePack(code_root, shell=shell)
+        for spec in code_specs(pack_code):
+            registry.register(spec, replace=True)
+        pack_artifacts = ArtifactTools(code_root)
+        for spec in artifact_specs(pack_artifacts):
+            registry.register(spec, replace=True)
+        pack_web = WebTools(
+            code_root,
+            allow_private_urls=bool(getattr(belt, "allow_private_urls", False)),
+            transport=getattr(belt, "transport", None),
+        )
+        for spec in web_specs(pack_web):
+            registry.register(spec, replace=True)
+        pack_browser = BrowserTools(code_root)
+        for spec in browser_specs(pack_browser):
+            registry.register(spec, replace=True)
+        pack_desktop = DesktopTools(code_root)
+        for spec in desktop_specs(pack_desktop):
+            registry.register(spec, replace=True)
+
+        async def _tool_search(args: dict[str, Any], _ctx: ToolContext) -> dict[str, Any]:
+            query = str(args.get("query") or "").strip().lower()
+            terms = [t for t in query.split() if t]
+            limit = max(1, min(int(args.get("limit") or 12), 50))
+            scored: list[tuple[int, ToolSpec]] = []
+            for name in registry.names():
+                spec = registry.get(name)
+                if spec is None or spec.name == "tool_search":
+                    continue
+                haystack = (spec.name + " " + spec.description).lower()
+                if not terms:
+                    score = 1
+                else:
+                    score = sum(1 for term in terms if term in haystack)
+                    if spec.name.lower() in query:
+                        score += 3
+                if score:
+                    scored.append((score, spec))
+            scored.sort(key=lambda pair: (-pair[0], pair[1].name))
+            tools = [
+                {
+                    "name": spec.name,
+                    "description": spec.description,
+                    "mutating": spec.mutating,
+                    "parameters": list((spec.parameters.get("properties") or {}).keys()),
+                }
+                for _, spec in scored[:limit]
+            ]
+            return {"query": query, "tools": tools, "total": len(scored)}
+
+        registry.register(
+            ToolSpec(
+                name="tool_search",
+                description="Search the available tool registry by keyword to discover the right tool and its arguments.",
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "query": {"type": "string", "description": "Keywords such as 'pdf', 'git', 'spreadsheet', 'download'."},
+                        "limit": {"type": "integer", "description": "Maximum tools to return."},
+                    },
+                    "required": ["query"],
+                },
+                handler=_tool_search,
+                source="builtin",
+                parallel_safe=True,
+            ),
+            replace=True,
+        )
+
     # Register local RAG `docs_ask` tool (local-only, never uploads) when tools are enabled.
     if want_power or any(x is not None for x in (belt, shell, files, mcp)):
         async def _docs_ask_handler(args: dict[str, Any], _ctx: ToolContext) -> str:

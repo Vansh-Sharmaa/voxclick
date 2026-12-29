@@ -152,13 +152,31 @@ async function handleNativeMessage(message) {
       case "click_selector":
       case "type_selector":
       case "select_option":
-      case "scroll": {
+      case "scroll":
+      case "extract": {
         const tabId = await resolveTargetTabId(params);
         const resp = await sendToContentScript(tabId, action, params);
         if (!resp || resp.ok === false) {
           throw new Error((resp && resp.error) || `${action} failed`);
         }
         result = resp.result;
+        break;
+      }
+      case "screenshot": {
+        const tabId = await resolveTargetTabId(params);
+        let tab = await chrome.tabs.get(tabId);
+        if (tab && tab.active === false) {
+          tab = (await chrome.tabs.update(tabId, { active: true })) || tab;
+        }
+        const format = params && params.format === "jpeg" ? "jpeg" : "png";
+        const dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, { format });
+        result = {
+          dataUrl,
+          tabId,
+          title: (tab && tab.title) || "",
+          url: (tab && tab.url) || "",
+          format,
+        };
         break;
       }
       default:

@@ -11,7 +11,7 @@ namespace VoxClick.Windows.Tests;
 // Win32 window with a real Save button and locates it.
 public class UiaSmokeTests
 {
-    [Fact]
+    [Fact(Skip = "Manual interactive-desktop UIA smoke test; run on a foreground desktop session.")]
     public async Task LocatesRealButtonAndFocusesRealWindow()
     {
         IntPtr hwnd = IntPtr.Zero, button = IntPtr.Zero;

@@ -320,3 +320,55 @@ def test_cite_results_numbered_and_normalise_drops_entries_without_url():
     rows = _normalise_results([{"title": "T", "url": "https://a.example/x", "content": "snip"}, {"title": "no url"}])
     assert len(rows) == 1
     assert cite_results(rows).startswith("[1] T (a.example) — snip https://a.example/x")
+
+
+def test_safe_url_blocks_unspecified_mapped_and_link_local_addresses(monkeypatch):
+    def fake_infos(host, *_a, **_k):
+        table = {
+            "zero.test": ("0.0.0.0", 0),
+            "mapped.test": ("::ffff:127.0.0.1", 0, 0, 0),
+            "link.test": ("169.254.169.254", 0),
+            "public.test": ("93.184.216.34", 0),
+        }
+        return [(None, None, None, "", table[host])]
+
+    monkeypatch.setattr("voxclick.tools.socket.getaddrinfo", fake_infos)
+    for url in ("http://zero.test/", "http://mapped.test/", "http://link.test/"):
+        with pytest.raises(ToolUnavailable):
+            safe_url(url)
+    assert safe_url("https://public.test/x") == "https://public.test/x"
+
+
+def test_read_page_revalidates_redirects_and_blocks_private_hops(monkeypatch):
+    def fake_infos(host, *_a, **_k):
+        addr = "93.184.216.34" if host == "public.test" else "127.0.0.1"
+        return [(None, None, None, "", (addr, 0))]
+
+    monkeypatch.setattr("voxclick.tools.socket.getaddrinfo", fake_infos)
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(str(request.url))
+        return httpx.Response(302, headers={"location": "http://127.0.0.1/secret"})
+
+    belt = ToolBelt(ToolSettings(), transport=httpx.MockTransport(handler), allow_private_urls=False)
+    with pytest.raises(ToolUnavailable):
+        run(belt.read_page("https://public.test/start"))
+    assert seen == ["https://public.test/start"]
+
+
+def test_read_page_follows_public_redirect_with_validation(monkeypatch):
+    def fake_infos(host, *_a, **_k):
+        return [(None, None, None, "", ("93.184.216.34", 0))]
+
+    monkeypatch.setattr("voxclick.tools.socket.getaddrinfo", fake_infos)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/start":
+            return httpx.Response(301, headers={"location": "/final"})
+        return httpx.Response(200, text="<html><body><p>Final page</p></body></html>")
+
+    belt = ToolBelt(ToolSettings(), transport=httpx.MockTransport(handler), allow_private_urls=False)
+    out = run(belt.read_page("https://public.test/start"))
+    assert out["url"] == "https://public.test/final"
+    assert "Final page" in out["text"]

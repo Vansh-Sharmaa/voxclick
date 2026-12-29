@@ -214,6 +214,187 @@
     };
   }
 
+  function extractPage(params) {
+    const p = params || {};
+    const mode = String(p.mode || "all").toLowerCase();
+    const maxItems = typeof p.maxItems === "number" && p.maxItems > 0 ? Math.min(p.maxItems, 300) : 80;
+    const maxLength = typeof p.maxLength === "number" && p.maxLength > 0 ? p.maxLength : 12000;
+    const scope = p.selector ? document.querySelector(p.selector) : document;
+    if (!scope) {
+      throw new Error(`element not found for selector: ${p.selector}`);
+    }
+    const clean = (value, limit) => String(value || "").replace(/\s+/g, " ").trim().slice(0, limit || 200);
+    const absUrl = (raw) => {
+      try {
+        return new URL(raw, location.href).href;
+      } catch (_err) {
+        return String(raw || "");
+      }
+    };
+
+    if (mode === "probe") {
+      const el = p.selector ? document.querySelector(p.selector) : null;
+      return {
+        exists: Boolean(el),
+        selector: String(p.selector || ""),
+        tag: el ? el.tagName.toLowerCase() : "",
+        text: el ? clean(el.innerText || el.value || "", 300) : "",
+      };
+    }
+
+    const meta = () => {
+      const og = {};
+      for (const node of document.querySelectorAll("meta[property^='og:'], meta[name^='twitter:']")) {
+        const key = node.getAttribute("property") || node.getAttribute("name");
+        if (key && !og[key]) og[key] = clean(node.getAttribute("content") || "", 300);
+      }
+      const canonical = document.querySelector("link[rel='canonical']");
+      const description = document.querySelector("meta[name='description']");
+      return {
+        title: document.title || "",
+        url: location.href,
+        description: description ? clean(description.getAttribute("content") || "", 500) : "",
+        canonical: canonical ? absUrl(canonical.getAttribute("href") || "") : "",
+        openGraph: og,
+      };
+    };
+
+    const headings = () => {
+      const out = [];
+      for (const el of scope.querySelectorAll("h1, h2, h3, h4, h5, h6")) {
+        if (out.length >= maxItems) break;
+        const text = clean(el.innerText || "", 200);
+        if (text) out.push({ level: Number(el.tagName.slice(1)), text });
+      }
+      return out;
+    };
+
+    const links = () => {
+      const out = [];
+      const seen = new Set();
+      for (const el of scope.querySelectorAll("a[href]")) {
+        if (out.length >= maxItems) break;
+        const href = absUrl(el.getAttribute("href") || "");
+        if (!href || seen.has(href)) continue;
+        seen.add(href);
+        out.push({ href, text: clean(el.innerText || el.getAttribute("aria-label") || "", 160) });
+      }
+      return out;
+    };
+
+    const images = () => {
+      const out = [];
+      for (const el of scope.querySelectorAll("img")) {
+        if (out.length >= maxItems) break;
+        const src = absUrl(el.currentSrc || el.getAttribute("src") || el.getAttribute("data-src") || "");
+        if (!src) continue;
+        out.push({
+          src,
+          alt: clean(el.getAttribute("alt") || "", 160),
+          width: el.naturalWidth || 0,
+          height: el.naturalHeight || 0,
+        });
+      }
+      return out;
+    };
+
+    const tables = () => {
+      const out = [];
+      for (const table of scope.querySelectorAll("table")) {
+        if (out.length >= 10) break;
+        const headers = [];
+        const firstRow = table.querySelector("tr");
+        if (firstRow) {
+          for (const cell of Array.from(firstRow.children).slice(0, 30)) {
+            headers.push(clean(cell.innerText || cell.textContent || "", 120));
+          }
+        }
+        const rows = [];
+        for (const tr of table.querySelectorAll("tr")) {
+          if (rows.length >= Math.min(maxItems, 120)) break;
+          const cells = [];
+          for (const td of Array.from(tr.children).slice(0, 30)) {
+            cells.push(clean(td.innerText || td.textContent || "", 180));
+          }
+          if (cells.some((c) => c)) rows.push(cells);
+        }
+        const caption = table.caption ? clean(table.caption.innerText || "", 160) : "";
+        out.push({ caption, headers, rows });
+      }
+      return out;
+    };
+
+    const forms = () => {
+      const out = [];
+      const inputs = scope.querySelectorAll("input, textarea, select");
+      for (const el of inputs) {
+        if (out.length >= maxItems) break;
+        const tag = el.tagName.toLowerCase();
+        const type = (el.getAttribute("type") || (tag === "input" ? "text" : tag)).toLowerCase();
+        const isPassword = type === "password";
+        const field = {
+          tag,
+          type,
+          name: el.getAttribute("name") || "",
+          id: el.id || "",
+          placeholder: clean(el.getAttribute("placeholder") || "", 120),
+          ariaLabel: clean(el.getAttribute("aria-label") || "", 120),
+          required: Boolean(el.required),
+          selector: buildSelectorHint(el),
+          value: type === "checkbox" || type === "radio" ? String(Boolean(el.checked)) : isPassword ? "" : clean(el.value || "", 160),
+        };
+        if (tag === "select") {
+          field.options = Array.from(el.options)
+            .slice(0, 40)
+            .map((opt) => ({ value: opt.value, label: clean(opt.text || "", 100) }));
+        }
+        const form = el.form || el.closest("form");
+        if (form && !field.formAction) {
+          field.formAction = clean(form.getAttribute("action") || "", 200);
+          field.formMethod = clean(form.getAttribute("method") || "get", 10);
+        }
+        out.push(field);
+      }
+      const formNodes = scope.querySelectorAll("form");
+      const formSummaries = [];
+      for (const form of formNodes) {
+        if (formSummaries.length >= 20) break;
+        formSummaries.push({
+          action: absUrl(form.getAttribute("action") || ""),
+          method: clean(form.getAttribute("method") || "get", 10),
+          fields: form.querySelectorAll("input, textarea, select").length,
+        });
+      }
+      return { fields: out, forms: formSummaries };
+    };
+
+    const text = () => {
+      const raw = ((scope === document ? document.body && document.body.innerText : scope.innerText) || "").trim();
+      return { text: raw.slice(0, maxLength), textTruncated: raw.length > maxLength };
+    };
+
+    const base = meta();
+    if (mode === "text") return { ...base, ...text() };
+    if (mode === "meta") return base;
+    if (mode === "headings") return { ...base, headings: headings() };
+    if (mode === "links") return { ...base, links: links() };
+    if (mode === "images") return { ...base, images: images() };
+    if (mode === "tables") return { ...base, tables: tables() };
+    if (mode === "forms") return { ...base, ...forms() };
+    if (mode === "all") {
+      return {
+        ...base,
+        headings: headings(),
+        links: links(),
+        images: images(),
+        tables: tables(),
+        ...forms(),
+        ...text(),
+      };
+    }
+    throw new Error(`unsupported extract mode: ${mode}`);
+  }
+
   chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     if (!message || typeof message !== "object") return false;
     try {
@@ -233,6 +414,9 @@
           break;
         case "scroll":
           result = scrollPage(message.params);
+          break;
+        case "extract":
+          result = extractPage(message.params);
           break;
         default:
           sendResponse({ ok: false, error: `unknown action: ${String(message.action)}` });

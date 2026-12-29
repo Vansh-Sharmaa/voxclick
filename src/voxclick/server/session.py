@@ -3887,11 +3887,15 @@ class Session:
         last_status = "done"
         last_error = ""
         run_id = ""
+        routine_handle = None
         try:
             waited = 0.0
             while self.turn_busy() and waited < 60.0:
                 await asyncio.sleep(2.0)
                 waited += 2.0
+            from ..routine_runner import start_routine_run
+
+            routine_handle = start_routine_run(self.cfg, item)
             desc = await self.start(text, user=False)
             task_id = None
             state = None
@@ -3928,6 +3932,20 @@ class Session:
             with suppress(Exception):
                 await self.emit("error", code="scheduled_task", message=f"Scheduled task failed: {exc}")
         finally:
+            if routine_handle is not None:
+                with suppress(Exception):
+                    from ..routine_runner import finish_routine_run
+
+                    finish_routine_run(
+                        routine_handle,
+                        status=last_status,
+                        answer=(
+                            f"Routine {item.text}: {last_status}"
+                            + (f" ({last_error})" if last_error else "")
+                        ),
+                        error=last_error,
+                        run_id=run_id,
+                    )
             with suppress(Exception):
                 self.schedules.record_result(
                     item.id,

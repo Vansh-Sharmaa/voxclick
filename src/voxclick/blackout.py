@@ -43,6 +43,8 @@ NETWORK_TOOL_NAMES: frozenset[str] = frozenset({
     "browser_screenshot",
     "web_fetch",
     "rag_web",
+    "crawl",
+    "download_file",
 })
 
 NETWORK_TOOL_PREFIXES: tuple[str, ...] = (

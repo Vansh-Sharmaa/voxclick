@@ -47,9 +47,13 @@ public sealed class NotchWebWindow : Window
     private AppWindow? _appWindow;
     private IntPtr _hwnd;
     private bool _ready;
+    private bool _paintLogged;
+    private readonly LatencyTrace _paintTrace;
     private int _curW = 340;
     private int _curH = 58;
     private int _resizeSeq;
+    private readonly List<string> _pendingAttachments = new();
+    private readonly object _attachmentGate = new();
 
     public NotchWebWindow(AppState state)
     {
@@ -66,6 +70,7 @@ public sealed class NotchWebWindow : Window
         root.Children.Add(_webView);
         Content = root;
 
+        _paintTrace = LatencyTrace.Begin("notch-paint");
         ConfigureNotchWindow();
 
         Closed += (_, _) =>
@@ -149,6 +154,7 @@ public sealed class NotchWebWindow : Window
         try
         {
             await _webView.EnsureCoreWebView2Async();
+            _paintTrace.Mark("webview");
             var core = _webView.CoreWebView2;
             core.Settings.AreDefaultContextMenusEnabled = false;
             core.Settings.IsStatusBarEnabled = false;
@@ -182,6 +188,12 @@ public sealed class NotchWebWindow : Window
             {
                 case "notch_ready":
                     _ready = true;
+                    if (!_paintLogged)
+                    {
+                        _paintLogged = true;
+                        _paintTrace.Mark("notch-ready");
+                        _paintTrace.Log("notch-paint");
+                    }
                     PushHostState();
                     break;
 
@@ -190,6 +202,7 @@ public sealed class NotchWebWindow : Window
                     var isOpen = root.TryGetProperty("open", out var o) && o.GetBoolean();
                     var isExpanded = root.TryGetProperty("expanded", out var ex) && ex.GetBoolean();
                     var hasDecision = root.TryGetProperty("hasDecision", out var d) && d.GetBoolean();
+                    var hasPeek = root.TryGetProperty("hasPeek", out var hp) && hp.GetBoolean();
                     var sideOpen = root.TryGetProperty("sideOpen", out var so) && so.GetBoolean();
                     var seq = ++_resizeSeq;
 
@@ -202,6 +215,10 @@ public sealed class NotchWebWindow : Window
                         ResizeAndCenter(580, sideOpen ? 480 : 420);
                     }
                     else if (hasDecision)
+                    {
+                        ResizeAndCenter(450, 260);
+                    }
+                    else if (hasPeek)
                     {
                         ResizeAndCenter(450, 220);
                     }
@@ -251,24 +268,104 @@ public sealed class NotchWebWindow : Window
                     var text = root.TryGetProperty("text", out var t) ? t.GetString() ?? "" : "";
                     var mode = root.TryGetProperty("mode", out var m) ? m.GetString() ?? "Command" : "Command";
                     if (string.IsNullOrWhiteSpace(text)) break;
-                    var isExplicitJob = string.Equals(mode, "Job", StringComparison.OrdinalIgnoreCase)
-                        || text.StartsWith("/job ", StringComparison.OrdinalIgnoreCase)
-                        || text.StartsWith("job:", StringComparison.OrdinalIgnoreCase);
-                    var allowAutoAgent = !string.Equals(mode, "Dry run", StringComparison.OrdinalIgnoreCase)
-                        && !string.Equals(mode, "Guide", StringComparison.OrdinalIgnoreCase);
+                    List<string>? attachments = null;
+                    lock (_attachmentGate)
+                    {
+                        if (_pendingAttachments.Count > 0)
+                        {
+                            attachments = _pendingAttachments.ToList();
+                            _pendingAttachments.Clear();
+                        }
+                    }
+                    _ = _state.RoutePromptAsync(text, mode, attachments);
+                    break;
+                }
 
-                    if (isExplicitJob || (allowAutoAgent && LooksLikeAutonomousAgentTask(text)))
+                case "attach_upload":
+                {
+                    var name = root.TryGetProperty("name", out var an) ? an.GetString() ?? "" : "";
+                    var data = root.TryGetProperty("dataBase64", out var ad) ? ad.GetString() ?? "" : "";
+                    if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(data)) break;
+                    var comma = data.IndexOf(',');
+                    if (data.StartsWith("data:", StringComparison.OrdinalIgnoreCase) && comma >= 0)
+                        data = data[(comma + 1)..];
+                    if (data.Length > 36_000_000) break;
+                    try
                     {
-                        var cleanGoal = text.StartsWith("/job ", StringComparison.OrdinalIgnoreCase)
-                            ? text[5..].Trim()
-                            : (text.StartsWith("job:", StringComparison.OrdinalIgnoreCase) ? text[4..].Trim() : text.Trim());
-                        PushPhase("Spawning autonomous agent…");
-                        _state.RunAutonomousJobAsync(cleanGoal);
+                        var bytes = Convert.FromBase64String(data);
+                        if (bytes.Length == 0 || bytes.Length > 25 * 1024 * 1024) break;
+                        var safe = SanitizeFileName(Path.GetFileName(name));
+                        if (string.IsNullOrWhiteSpace(safe)) safe = "attachment.bin";
+                        var dir = Path.Combine(AppPaths.DataDirectory, "attachments");
+                        Directory.CreateDirectory(dir);
+                        var path = Path.Combine(dir, $"{DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}-{safe}");
+                        File.WriteAllBytes(path, bytes);
+                        lock (_attachmentGate) { _pendingAttachments.Add(path); }
+                        DispatchEvent(new { type = "attachment", name = safe, path });
                     }
-                    else
+                    catch { }
+                    break;
+                }
+
+                case "attach_remove":
+                {
+                    var name = root.TryGetProperty("name", out var rn) ? rn.GetString() ?? "" : "";
+                    var safe = SanitizeFileName(Path.GetFileName(name));
+                    if (string.IsNullOrWhiteSpace(safe)) break;
+                    lock (_attachmentGate)
                     {
-                        DispatcherQueue.TryEnqueue(() => _state.Ask(text));
+                        var idx = _pendingAttachments.FindLastIndex(p => p.EndsWith(safe, StringComparison.OrdinalIgnoreCase));
+                        if (idx >= 0)
+                        {
+                            try { File.Delete(_pendingAttachments[idx]); } catch { }
+                            _pendingAttachments.RemoveAt(idx);
+                        }
                     }
+                    break;
+                }
+
+                case "attach_clear":
+                {
+                    lock (_attachmentGate)
+                    {
+                        foreach (var path in _pendingAttachments)
+                        {
+                            try { File.Delete(path); } catch { }
+                        }
+                        _pendingAttachments.Clear();
+                    }
+                    break;
+                }
+
+                case "job_pause":
+                    _state.CancelActiveJob(pause: true);
+                    break;
+
+                case "job_stop":
+                    _state.CancelActiveJob(pause: false);
+                    break;
+
+                case "job_resume":
+                {
+                    var id = root.TryGetProperty("id", out var jr) ? jr.GetString() ?? "" : "";
+                    _state.ResumeAutonomousJob(id);
+                    break;
+                }
+
+                case "play_cue":
+                {
+                    var cue = root.TryGetProperty("name", out var cn) ? cn.GetString() ?? "" : "";
+                    if (cue is "listening" or "done" or "error" or "stopped" or "whoosh" or "tuck")
+                        _state.PlayCue(cue);
+                    break;
+                }
+
+                case "approval_respond":
+                {
+                    var id = root.TryGetProperty("id", out var ar) ? ar.GetString() ?? "" : "";
+                    var decision = root.TryGetProperty("decision", out var dr) ? dr.GetString() ?? "" : "";
+                    if (!string.IsNullOrWhiteSpace(id))
+                        DispatchEvent(new { type = "approval_resolved", id, decision });
                     break;
                 }
 
@@ -281,6 +378,10 @@ public sealed class NotchWebWindow : Window
                         _state.VoiceOn = vv.GetBoolean();
                     else if (key == "voiceStyle" && root.TryGetProperty("value", out var sv))
                         _state.VoiceStyle = sv.GetString() ?? "";
+                    else if (key == "cuesOn" && root.TryGetProperty("value", out var cv))
+                        _state.CuesOn = cv.GetBoolean();
+                    else if (key == "autoCollapse" && root.TryGetProperty("value", out var acv))
+                        _state.AutoCollapse = acv.GetBoolean();
                     PushHostState();
                     StudioWindow.Instance?.PushHostState();
                     break;
@@ -332,6 +433,22 @@ public sealed class NotchWebWindow : Window
         catch { }
     }
 
+    private static string SanitizeFileName(string name)
+    {
+        var raw = (name ?? "").Trim();
+        if (raw.Length == 0) return "";
+        var invalid = Path.GetInvalidFileNameChars();
+        var cleaned = new string(raw.Where(c => !invalid.Contains(c)).ToArray()).Trim('.', ' ');
+        if (cleaned.Length == 0) return "";
+        if (cleaned.Length > 80)
+        {
+            var ext = Path.GetExtension(cleaned);
+            if (ext.Length > 12) ext = "";
+            cleaned = cleaned[..(80 - ext.Length)] + ext;
+        }
+        return cleaned;
+    }
+
     private static void SendMediaKey(byte vk)
     {
         try
@@ -347,20 +464,97 @@ public sealed class NotchWebWindow : Window
         var jobs = new List<object>();
         try
         {
-            var jobsDir = Path.Combine(AppPaths.DataDirectory, "jobs");
+            var jobsDir = AppPaths.JobsDirectory;
             if (Directory.Exists(jobsDir))
             {
                 foreach (var dir in new DirectoryInfo(jobsDir).GetDirectories().OrderByDescending(d => d.LastWriteTimeUtc).Take(8))
                 {
                     var report = Path.Combine(dir.FullName, "report.md");
+                    var waitingPath = Path.Combine(dir.FullName, "waiting.json");
+                    var reportExists = File.Exists(report);
+                    var waiting = File.Exists(waitingPath);
+                    var status = waiting ? "waiting" : "active";
+                    if (!waiting)
+                    {
+                        try
+                        {
+                            var eventsPath = Path.Combine(dir.FullName, "events.jsonl");
+                            if (File.Exists(eventsPath))
+                            {
+                                var lastLine = File.ReadLines(eventsPath).LastOrDefault(l => !string.IsNullOrWhiteSpace(l));
+                                if (!string.IsNullOrWhiteSpace(lastLine))
+                                {
+                                    using var edoc = JsonDocument.Parse(lastLine);
+                                    var er = edoc.RootElement;
+                                    var etype = er.TryGetProperty("type", out var et) && et.ValueKind == JsonValueKind.String ? et.GetString() ?? "" : "";
+                                    if (etype is "finalized" or "job_finished" or "job_failed" or "status")
+                                    {
+                                        var raw = er.TryGetProperty("status", out var es) && es.ValueKind == JsonValueKind.String ? es.GetString() ?? "" : "";
+                                        status = raw switch
+                                        {
+                                            "completed" or "done" => "done",
+                                            "waiting" => "waiting",
+                                            "failed" or "error" => "failed",
+                                            "cancelled" => "cancelled",
+                                            "paused" => "paused",
+                                            _ => etype == "job_failed" ? "failed" : "active",
+                                        };
+                                    }
+                                }
+                            }
+                            if (status == "active" && reportExists)
+                            {
+                                var rtext = File.ReadAllText(report);
+                                if (rtext.Contains("## Finalized · completed") || rtext.Contains("**Status**: `completed`"))
+                                    status = "done";
+                                else if (rtext.Contains("## Finalized · failed"))
+                                    status = "failed";
+                            }
+                        }
+                        catch { }
+                    }
+                    var jobId = dir.Name.Contains('-') ? dir.Name[(dir.Name.LastIndexOf('-') + 1)..] : dir.Name;
+                    var title = dir.Name;
+                    if (reportExists)
+                    {
+                        try
+                        {
+                            var first = File.ReadLines(report).FirstOrDefault() ?? "";
+                            var cleaned = first.TrimStart('#').Trim();
+                            if (!string.IsNullOrWhiteSpace(cleaned)) title = cleaned;
+                        }
+                        catch { }
+                    }
+                    var waitingStep = "";
+                    if (waiting)
+                    {
+                        try
+                        {
+                            using var wdoc = JsonDocument.Parse(File.ReadAllText(waitingPath));
+                            if (wdoc.RootElement.TryGetProperty("step", out var ws) && ws.ValueKind == JsonValueKind.String)
+                                waitingStep = ws.GetString() ?? "";
+                        }
+                        catch { }
+                    }
+                    var stepCount = 0;
+                    try
+                    {
+                        var stepsPath = Path.Combine(dir.FullName, "steps.jsonl");
+                        if (File.Exists(stepsPath))
+                            stepCount = File.ReadLines(stepsPath).Count(l => !string.IsNullOrWhiteSpace(l));
+                    }
+                    catch { }
                     jobs.Add(new
                     {
-                        id = dir.Name,
-                        title = dir.Name,
-                        status = File.Exists(report) ? "done" : "active",
+                        id = jobId,
+                        title,
+                        status,
                         updatedAt = dir.LastWriteTime.ToString("g"),
-                        reportPath = File.Exists(report) ? report : "",
+                        reportPath = reportExists ? report : "",
                         folderPath = dir.FullName,
+                        step = stepCount,
+                        waiting,
+                        waitingStep,
                     });
                 }
             }
@@ -380,6 +574,8 @@ public sealed class NotchWebWindow : Window
                 coreMode = "Command",
                 activeApp = "Desktop",
                 jobs,
+                cuesOn = _state.CuesOn,
+                autoCollapse = _state.AutoCollapse,
             },
         });
     }
@@ -390,21 +586,58 @@ public sealed class NotchWebWindow : Window
     public void PushResultCard(JsonElement data)
     {
         string answer = "";
+        string status = "";
+        string jobId = "";
+        string title = "";
+        string workspace = "";
+        string report = "";
         var artifacts = new List<string>();
+        var nextActions = new List<string>();
+        JsonElement? waiting = null;
         try
         {
             if (data.TryGetProperty("answer", out var a) && a.ValueKind == JsonValueKind.String)
                 answer = a.GetString() ?? "";
+            if (data.TryGetProperty("status", out var s) && s.ValueKind == JsonValueKind.String)
+                status = s.GetString() ?? "";
+            if (data.TryGetProperty("job_id", out var j) && j.ValueKind == JsonValueKind.String)
+                jobId = j.GetString() ?? "";
+            if (data.TryGetProperty("title", out var ti) && ti.ValueKind == JsonValueKind.String)
+                title = ti.GetString() ?? "";
+            if (data.TryGetProperty("workspace", out var w) && w.ValueKind == JsonValueKind.String)
+                workspace = w.GetString() ?? "";
+            if (data.TryGetProperty("report", out var rp) && rp.ValueKind == JsonValueKind.String)
+                report = rp.GetString() ?? "";
             if (data.TryGetProperty("artifacts", out var art) && art.ValueKind == JsonValueKind.Array)
                 foreach (var it in art.EnumerateArray())
                 {
-                    var s = it.ValueKind == JsonValueKind.String ? it.GetString() : it.ToString();
-                    if (!string.IsNullOrWhiteSpace(s)) artifacts.Add(s!);
+                    var str = it.ValueKind == JsonValueKind.String ? it.GetString() : it.ToString();
+                    if (!string.IsNullOrWhiteSpace(str)) artifacts.Add(str!);
                 }
+            if (data.TryGetProperty("next_actions", out var na) && na.ValueKind == JsonValueKind.Array)
+                foreach (var it in na.EnumerateArray())
+                {
+                    var str = it.ValueKind == JsonValueKind.String ? it.GetString() : it.ToString();
+                    if (!string.IsNullOrWhiteSpace(str)) nextActions.Add(str!);
+                }
+            if (data.TryGetProperty("waiting", out var wt) && wt.ValueKind == JsonValueKind.Object)
+                waiting = wt.Clone();
         }
         catch { }
 
-        DispatchEvent(new { type = "result", answer, artifacts });
+        DispatchEvent(new
+        {
+            type = "result",
+            answer,
+            artifacts,
+            nextActions,
+            status,
+            waiting,
+            job_id = jobId,
+            title,
+            workspace,
+            report,
+        });
         PushHostState();
     }
 
@@ -424,13 +657,6 @@ public sealed class NotchWebWindow : Window
         }
     }
 
-    private static readonly System.Text.RegularExpressions.Regex AutoAgentRegex = new(
-        @"\b(?:excel|xlsx|csv|spreadsheet|pdf\s+report|word\s+doc|docx|generate\s+report|create\s+(?:a\s+)?report|export\s+(?:to|as)|research|investigate|deep\s+dive|compile\s+(?:a\s+)?list|find\s+top\s+\d+|gather\s+info|compare\s+.*\s+and\s+)\b",
-        System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled);
-
-    private static bool LooksLikeAutonomousAgentTask(string text) =>
-        !string.IsNullOrWhiteSpace(text) && AutoAgentRegex.IsMatch(text);
-
     public void PushPhase(string phase, bool done = false) =>
         DispatchEvent(new { type = "phase", phase, done });
 
@@ -443,10 +669,17 @@ public sealed class NotchWebWindow : Window
             DispatchEvent(new { type = "message", role, text });
     }
 
-    private void DispatchEvent(object payload)
+    public void DispatchRawJson(string json)
     {
-        if (!_ready) return;
-        var json = JsonSerializer.Serialize(payload);
+        if (!_ready || string.IsNullOrWhiteSpace(json)) return;
+        DispatchEventJson(json);
+    }
+
+    private void DispatchEvent(object payload) =>
+        DispatchEventJson(JsonSerializer.Serialize(payload));
+
+    private void DispatchEventJson(string json)
+    {
         DispatcherQueue.TryEnqueue(async () =>
         {
             try

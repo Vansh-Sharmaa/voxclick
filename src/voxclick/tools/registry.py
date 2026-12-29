@@ -28,6 +28,12 @@ class ToolSpec:
     # The output is data from outside (web, mail, files, command output):
     # callers fence it as <untrusted-data> before a model reads it.
     untrusted: bool = False
+    # Agent-runtime metadata: low/medium/high risk, whether it is safe to
+    # execute concurrently with other tools in one model turn, and an optional
+    # per-tool timeout override.
+    risk: str = "low"
+    parallel_safe: bool = True
+    timeout_s: float | None = None
 
 
 @dataclass

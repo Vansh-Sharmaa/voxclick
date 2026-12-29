@@ -382,6 +382,9 @@ class Config:
     # the primary provider's vendor. Risky verbs and multi-step requests
     # always stay on the primary model (server/session.py).
     fast_model: str = ""
+    # Optional per-job USD cost ceiling (0 = unlimited). When pricing is known
+    # for the active model, the agent loop stops once estimated cost exceeds it.
+    cost_budget_usd: float = 0.0
     done_threshold: float = 0.5
     early_done_threshold: float = 0.8
     replan_check: str = "auto"
@@ -761,6 +764,11 @@ def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None
             "(check VOXCLICK_BROWSER or the config file)"
         )
     cfg.browser = browser_mode
+    if cfg.cost_budget_usd < 0:
+        raise ConfigError(
+            "cost_budget_usd must be 0 (unlimited) or a positive number "
+            "(check VOXCLICK_COST_BUDGET_USD or the config file)"
+        )
     if not 0 <= cfg.phone_port <= 65535:
         raise ConfigError(
             f"phone_port must be 0 (Wi-Fi off) or a port number, not {cfg.phone_port!r} "

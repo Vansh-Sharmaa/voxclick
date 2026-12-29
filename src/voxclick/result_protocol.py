@@ -279,6 +279,32 @@ def _write_waiting(workspace, wait_for: dict[str, Any]) -> None:
     _atomic_write_text(_waiting_path(workspace), json.dumps(payload, ensure_ascii=False, indent=2))
 
 
+def record_wait(workspace, wait_for: dict[str, Any]) -> dict[str, Any]:
+    """Persist a WAIT_FOR requested by a tool (e.g. ``wait_for_user``)."""
+    if not isinstance(wait_for, dict):
+        raise ValueError("wait_for must be an object")
+    cleaned = dict(wait_for)
+    if not str(cleaned.get("step") or "").strip():
+        fallback = str(cleaned.get("reason") or cleaned.get("page") or cleaned.get("url") or "").strip()
+        cleaned["step"] = fallback or "Waiting for user"
+    _write_waiting(workspace, cleaned)
+    workspace.update_status("waiting")
+    workspace.log_event("waiting", str(cleaned.get("step") or ""), wait_for=cleaned)
+    return cleaned
+
+
+def clear_waiting(workspace) -> bool:
+    """Remove a pending WAIT_FOR (used when the user manually resumes)."""
+    path = _waiting_path(workspace)
+    if not path.is_file():
+        return False
+    try:
+        path.unlink()
+    except OSError:
+        return False
+    return True
+
+
 def waiting(workspace) -> dict[str, Any] | None:
     """Return the pending WAIT_FOR for this workspace, or None."""
     path = _waiting_path(workspace)

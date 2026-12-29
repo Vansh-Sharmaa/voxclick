@@ -1869,11 +1869,16 @@ def build_parser() -> argparse.ArgumentParser:
         leaf.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="machine-readable output")
     mt.set_defaults(func=cmd_meeting)
 
-    db = sub.add_parser("dashboard", help="read-only loopback page: today, turns, approvals, quality")
+    db = sub.add_parser("dashboard", help="read-only loopback page: today, turns, approvals, quality, performance")
     db.add_argument("--host", default="127.0.0.1", help="bind address (loopback only by default)")
     db.add_argument("--port", type=int, default=0, help="0 picks a free port (the URL is printed)")
     db.add_argument("--config", help="TOML config path")
     db.set_defaults(func=cmd_dashboard)
+
+    pf = sub.add_parser("perf", help="performance budget dashboard: startup, first token, turns, tools, jobs")
+    pf.add_argument("--json", action="store_true", help="machine-readable output")
+    pf.add_argument("--config", help="TOML config path")
+    pf.set_defaults(func=cmd_perf)
 
     us = sub.add_parser("usage", help="token usage and estimated cost (local-only)")
     us.add_argument("--session", help="filter to a specific session id")
@@ -1904,6 +1909,7 @@ def build_parser() -> argparse.ArgumentParser:
         leaf.add_argument("id", type=int)
         if name == "run":
             leaf.add_argument("--dry-run", action="store_true", help="run in dry-run mode")
+    rtsub.add_parser("recover", help="recover routine runs interrupted by a restart")
     for leaf in rtsub.choices.values():
         leaf.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="machine-readable output")
         leaf.add_argument("--config", default=argparse.SUPPRESS, help="TOML config path")
@@ -2077,8 +2083,17 @@ def build_parser() -> argparse.ArgumentParser:
     jrun = jsub.add_parser("run", help="run an autonomous deliverable job inside an isolated workspace")
     jrun.add_argument("goal")
     jrun.add_argument("--attach", action="append", default=[], help="attached file path (PDF/CSV/XLSX/MD)")
+    jrun.add_argument("--resume", metavar="JOB_ID", default="", help="resume a job from its checkpoint")
+    jrun.add_argument("--events", action="store_true", help="stream JSONL events (phase/tool/token/result/done) to stdout")
     jrun.add_argument("--json", action="store_true")
     jb.set_defaults(func=cmd_job)
+
+    rt = sub.add_parser("route", help="classify a prompt into chat/desktop/job/schedule with the model router")
+    common(rt)
+    rt.add_argument("text", help="prompt text to classify")
+    rt.add_argument("--provider", help="override provider spec for routing")
+    rt.add_argument("--json", action="store_true", default=True, help="print a JSON route decision")
+    rt.set_defaults(func=cmd_route)
 
     dc = sub.add_parser("document", help="read a whole PDF, Word, Excel, PowerPoint or text file (redacted)")
     dc.add_argument("path")
@@ -2223,6 +2238,15 @@ def cmd_routines(args) -> int:
         d["last_run"] = format_when(item.last_run_at) if item.last_run_at else "never"
         return d
 
+    if sub == "recover":
+        from .routine_runner import recover_routine_jobs
+
+        recovered = recover_routine_jobs(cfg)
+        if as_json:
+            print(json.dumps({"recovered": recovered}, indent=2))
+        else:
+            print(f"Recovered {len(recovered)} interrupted routine job(s)." if recovered else "No interrupted routine runs.")
+        return 0
     if sub == "list":
         rows = [dump(r) for r in store.routines(include_done=True)]
         if as_json:
@@ -3392,6 +3416,19 @@ def cmd_quality(args) -> int:
     return 0 if view["ok"] else 1
 
 
+def cmd_perf(args) -> int:
+    """Performance budget dashboard, read-only from local logs."""
+    from . import perf as perf_view
+
+    cfg = _config_from_args(args)
+    view = perf_view.performance(cfg)
+    if args.json:
+        print(json.dumps(view, indent=1))
+    else:
+        print("\n".join(perf_view.format_lines(view)))
+    return 0 if view["ok"] else 1
+
+
 def cmd_dashboard(args) -> int:
     """The read-only web page: serve GET over the same stores `today`,
     `turns` and `quality` read. Nothing on it acts or writes."""
@@ -3719,7 +3756,7 @@ def cmd_plugins(args):
 
 def cmd_explain3d(args) -> int:
     from . import explain3d
-    from .explain_lesson import LessonBook, LessonParser, lesson_book
+    from .explain_lesson import LessonParser, lesson_book
 
     if getattr(args, "lesson", False):
         book = lesson_book()
@@ -3834,17 +3871,43 @@ def cmd_voice_id(args) -> int:
     return 0
 
 
+def cmd_route(args) -> int:
+    """Classify a prompt into chat/desktop/job/schedule with the model router."""
+    from .agent.router import route_request_sync
+
+    cfg = _config_from_args(args)
+    provider = None
+    spec = getattr(args, "provider", None)
+    if spec:
+        from .providers import get_provider
+
+        provider = get_provider(spec, cfg)
+    decision = route_request_sync(args.text, cfg=cfg, provider=provider)
+    print(json.dumps(decision.to_dict(), ensure_ascii=False))
+    return 0
+
+
 def cmd_job(args) -> int:
     """Job workspaces: list, show, record structured agent output, resume waits."""
     from .job_workspace import JobWorkspace
-    from .result_protocol import parse_output, record_output, resume_check, waiting
+    from .result_protocol import record_output, resume_check, waiting
 
     cfg = _config_from_args(args)
     action = getattr(args, "job_action", None) or "list"
     if action == "run":
+        from .agent.events import EventEmitter, JsonlEventSink
         from .autonomous_job import run_autonomous_job_sync
 
-        res = run_autonomous_job_sync(args.goal, cfg=cfg, attachments=list(getattr(args, "attach", []) or []))
+        emitter = EventEmitter(JsonlEventSink(sys.stdout)) if getattr(args, "events", False) else None
+        res = run_autonomous_job_sync(
+            args.goal,
+            cfg=cfg,
+            attachments=list(getattr(args, "attach", []) or []),
+            emitter=emitter,
+            resume_job_id=(getattr(args, "resume", "") or None),
+        )
+        if getattr(args, "events", False):
+            return 0
         if getattr(args, "json", False):
             print(json.dumps(res, ensure_ascii=False, indent=2))
         else:

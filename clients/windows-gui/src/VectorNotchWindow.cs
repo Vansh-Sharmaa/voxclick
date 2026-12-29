@@ -937,7 +937,7 @@ internal static class VectorNotchWindow
             if (_jobsLoading) return;
             _jobsLoading = true;
         }
-        var jobsDir = Path.Combine(AppPaths.DataDirectory, "jobs");
+        var jobsDir = AppPaths.JobsDirectory;
         Task.Run(() =>
         {
             var loaded = new List<JobWorkspaceEntry>();

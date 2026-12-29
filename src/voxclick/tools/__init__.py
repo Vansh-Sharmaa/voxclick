@@ -28,7 +28,7 @@ from email.header import decode_header, make_header
 from email.message import EmailMessage
 from email.utils import parsedate_to_datetime
 from typing import Any, Awaitable, Callable
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, urljoin, urlsplit
 
 import httpx
 
@@ -125,7 +125,9 @@ def safe_url(url: str, *, allow_private: bool = False, resolve: bool = True) -> 
                 ip = ipaddress.ip_address(info[4][0])
             except ValueError:
                 continue
-            if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
+            if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+                ip = ip.ipv4_mapped
+            if not ip.is_global:
                 raise ToolUnavailable("That link points inside your own network, so I will not open it.")
     return raw
 
@@ -691,11 +693,11 @@ class ToolBelt:
     def from_env(cls, **kwargs: Any) -> ToolBelt:
         return cls(ToolSettings.from_env(), **kwargs)
 
-    def _client(self, timeout: float | None = None) -> httpx.AsyncClient:
+    def _client(self, timeout: float | None = None, *, follow_redirects: bool = True) -> httpx.AsyncClient:
         return httpx.AsyncClient(
             timeout=timeout or self.settings.timeout_s,
             transport=self.transport,
-            follow_redirects=True,
+            follow_redirects=follow_redirects,
             headers={"User-Agent": "VoxClick/1.0 (assistant tools)"},
         )
 
@@ -797,24 +799,53 @@ class ToolBelt:
             allow_private=self.allow_private_urls,
             resolve=not self.allow_private_urls,
         )
+        max_bytes = 2_000_000
+        final_url = target
+        raw = b""
         try:
-            async with self._client(30) as client:
-                response = await client.get(target)
-            if response.status_code >= 400:
-                raise ToolUnavailable(f"Couldn't open that page ({response.status_code}).")
-            text = _strip_html(response.text)
+            async with self._client(30, follow_redirects=False) as client:
+                for _ in range(6):
+                    async with client.stream("GET", target) as response:
+                        if response.status_code in (301, 302, 303, 307, 308):
+                            location = response.headers.get("location")
+                            if not location:
+                                raise ToolUnavailable(f"Couldn't open that page ({response.status_code}).")
+                            target = safe_url(
+                                urljoin(target, location),
+                                allow_private=self.allow_private_urls,
+                                resolve=not self.allow_private_urls,
+                            )
+                            continue
+                        if response.status_code >= 400:
+                            raise ToolUnavailable(f"Couldn't open that page ({response.status_code}).")
+                        chunks: list[bytes] = []
+                        total = 0
+                        async for chunk in response.aiter_bytes():
+                            remaining = max_bytes - total
+                            if remaining <= 0:
+                                break
+                            piece = chunk[:remaining]
+                            chunks.append(piece)
+                            total += len(piece)
+                        raw = b"".join(chunks)
+                        final_url = str(response.url)
+                        encoding = response.encoding or "utf-8"
+                        text = _strip_html(raw.decode(encoding, errors="replace"))
+                        break
+                else:
+                    raise ToolUnavailable("That page redirected too many times.")
         except ToolUnavailable:
             raise
-        except httpx.HTTPError as exc:
+        except (httpx.HTTPError, LookupError) as exc:
             raise ToolUnavailable(f"Couldn't open that page ({type(exc).__name__}).") from exc
         if not text:
             raise ToolUnavailable("That page had no readable text.")
         return {
             "provider": "web",
-            "url": str(response.url),
-            "source": _domain(str(response.url)),
+            "url": final_url,
+            "source": _domain(final_url),
             "text": _clip(text, PAGE_CHARS),
-            "results": [{"title": _domain(str(response.url)), "url": str(response.url), "snippet": _clip(text, SNIPPET_CHARS)}],
+            "results": [{"title": _domain(final_url), "url": final_url, "snippet": _clip(text, SNIPPET_CHARS)}],
         }
 
     async def weather(self, location: str) -> dict[str, Any]:

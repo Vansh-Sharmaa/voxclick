@@ -109,6 +109,26 @@ text provider and defaults for the others. To test just one model, use
 `VoxClick doctor --ping --ping-spec gemini:YOUR_MODEL_ID`. A ping that returns no text within
 20 tokens is inconclusive about model access and appears as a failed check.
 
+## Agent jobs and performance budgets
+
+Longer requests run as durable jobs under the data dir's `jobs/` folder: each job has a `report.md`,
+artifacts, `steps.jsonl`, `events.jsonl`, checkpoints and a result card. Interrupted jobs resume from
+their checkpoint, and a job that returns `WAIT_FOR` resumes when the browser reaches the expected page.
+
+Every turn, tool call and job records local timing data. The read-only performance dashboard compares
+p50/p95 against budgets for startup, UI paint, first token, turn latency, tool latency and job
+completion (sources: `turns.jsonl`, `runs/*.jsonl` `turn_done.ttft_ms`, `jobs/*/events.jsonl`, and the
+Windows `startup-error.log` `LatencyTrace` summaries):
+
+```bash
+VoxClick perf            # table, exit 1 if any p95 is over budget
+VoxClick perf --json     # machine-readable
+VoxClick dashboard       # loopback page also includes the Performance panel
+```
+
+`scripts/smoke_runtime.ps1` launches the Windows app, checks the startup and notch-paint traces, and
+prints the manual workspace/artifact/result-card checklist.
+
 ## How it works
 
 <p align="center">

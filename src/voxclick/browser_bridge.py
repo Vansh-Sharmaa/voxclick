@@ -36,6 +36,8 @@ SUPPORTED_ACTIONS = (
     "type_selector",
     "select_option",
     "scroll",
+    "extract",
+    "screenshot",
     "ping",
 )
 
