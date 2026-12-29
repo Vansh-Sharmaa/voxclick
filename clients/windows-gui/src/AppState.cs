@@ -7646,6 +7646,12 @@ public sealed class AppState : INotifyPropertyChanged
     {
         try
         {
+            if (UI.NotchWebWindow.Instance is { } notch)
+            {
+                notch.SetOpen(true);
+                notch.Activate();
+                return;
+            }
             if (UI.StudioWindow.HasWebBundle())
             {
                 UI.StudioWindow.EnsureShown(this);
@@ -7706,6 +7712,10 @@ public sealed class AppState : INotifyPropertyChanged
                 {
                     VectorNotchWindow.SetToolStatus("autonomous_job", "Completed", isError: false, done: true);
                     UI.NotchWebWindow.Instance?.PushTool("job", "autonomous_job", "Completed", "success");
+                    if (UI.NotchWebWindow.Instance is { } notch)
+                    {
+                        notch.PushResultCard(root);
+                    }
                     if (UI.StudioWindow.Instance is { } studio)
                     {
                         studio.PushResultCard(root);
@@ -7715,7 +7725,7 @@ public sealed class AppState : INotifyPropertyChanged
                         ws.AddResultCard(root);
                         ws.RefreshSidebar();
                     }
-                    else if (UI.StudioWindow.Instance == null)
+                    else if (UI.StudioWindow.Instance == null && UI.NotchWebWindow.Instance == null)
                     {
                         UI.ResultCardWindow.ShowOrUpdate(root);
                     }

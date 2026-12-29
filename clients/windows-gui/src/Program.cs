@@ -172,9 +172,9 @@ internal sealed class Program
 
                     if (!skip.Contains("ui") && !parsedArgs.Background)
                     {
-                        if (UI.StudioWindow.HasWebBundle())
-                            app.GetOrCreateWindow("studio", () => new UI.StudioWindow(appState));
-                        else
+                        // Unified Notch mode: NotchWebWindow hosts the entire workspace,
+                        // so only fall back to CommandBoxWindow when the web bundle is absent.
+                        if (!UI.StudioWindow.HasWebBundle())
                             app.GetOrCreateWindow("commandBox", () => new CommandBoxWindow(appState));
                     }
 

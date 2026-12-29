@@ -4,13 +4,14 @@ import { ReactNode } from "react";
 import { motion } from "motion/react";
 import { cn } from "@/lib/utils";
 
-export type IslandSize = "compact" | "medium" | "long" | "large";
+export type IslandSize = "compact" | "medium" | "long" | "large" | "workspace";
 
 const SIZE_STYLES: Record<IslandSize, { width: number; radius: number }> = {
   compact: { width: 170, radius: 999 },
   medium: { width: 310, radius: 999 },
   long: { width: 420, radius: 22 },
-  large: { width: 520, radius: 24 },
+  large: { width: 540, radius: 24 },
+  workspace: { width: 780, radius: 26 },
 };
 
 export function DynamicIsland({

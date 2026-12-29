@@ -187,13 +187,23 @@ public sealed class NotchWebWindow : Window
                 case "notch_resize":
                 {
                     var isOpen = root.TryGetProperty("open", out var o) && o.GetBoolean();
+                    var isExpanded = root.TryGetProperty("expanded", out var ex) && ex.GetBoolean();
                     var hasDecision = root.TryGetProperty("hasDecision", out var d) && d.GetBoolean();
                     var sideOpen = root.TryGetProperty("sideOpen", out var so) && so.GetBoolean();
-                    if (isOpen) ResizeAndCenter(560, sideOpen ? 460 : 390);
+                    if (isOpen && isExpanded) ResizeAndCenter(820, 560);
+                    else if (isOpen) ResizeAndCenter(580, sideOpen ? 480 : 410);
                     else if (hasDecision) ResizeAndCenter(450, 220);
                     else ResizeAndCenter(340, 58);
                     break;
                 }
+
+                case "fetch_briefing":
+                    _ = FetchCliAndDispatchAsync("briefing", "briefing");
+                    break;
+
+                case "fetch_continuity":
+                    _ = FetchCliAndDispatchAsync("continuity", "memory", "continuity");
+                    break;
 
                 case "open_studio":
                     DispatcherQueue.TryEnqueue(() => StudioWindow.EnsureShown(_state));
@@ -330,6 +340,46 @@ public sealed class NotchWebWindow : Window
                 jobs,
             },
         });
+    }
+
+    public void SetOpen(bool open) =>
+        DispatchEvent(new { open });
+
+    public void PushResultCard(JsonElement data)
+    {
+        string answer = "";
+        var artifacts = new List<string>();
+        try
+        {
+            if (data.TryGetProperty("answer", out var a) && a.ValueKind == JsonValueKind.String)
+                answer = a.GetString() ?? "";
+            if (data.TryGetProperty("artifacts", out var art) && art.ValueKind == JsonValueKind.Array)
+                foreach (var it in art.EnumerateArray())
+                {
+                    var s = it.ValueKind == JsonValueKind.String ? it.GetString() : it.ToString();
+                    if (!string.IsNullOrWhiteSpace(s)) artifacts.Add(s!);
+                }
+        }
+        catch { }
+
+        DispatchEvent(new { type = "result", answer, artifacts });
+        PushHostState();
+    }
+
+    private async Task FetchCliAndDispatchAsync(string eventType, params string[] cliArgs)
+    {
+        try
+        {
+            var res = await BrainCli.RunAsync(cliArgs).ConfigureAwait(false);
+            var text = res.ExitCode == 0 && !string.IsNullOrWhiteSpace(res.Stdout)
+                ? res.Stdout.Trim()
+                : (string.IsNullOrWhiteSpace(res.Stderr) ? "No data available." : res.Stderr.Trim());
+            DispatchEvent(new { type = eventType, text });
+        }
+        catch (Exception ex)
+        {
+            DispatchEvent(new { type = eventType, text = ex.Message });
+        }
     }
 
     public void PushTool(string id, string name, string summary, string status) =>
