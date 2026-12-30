@@ -412,6 +412,24 @@ public sealed class OverlayManager : IDisposable
     {
         if (string.IsNullOrWhiteSpace(text) || _paused) return;
 
+        // Unified Notch mode: route answers into NotchWebWindow instead of
+        // spawning a competing top-center VoiceOverlayWindow, except when the
+        // user explicitly chose cursor-anchored replies.
+        if (NotchWebWindow.Instance is { } notch)
+        {
+            var trimmed = text.Trim();
+            var cursorPlacement = string.Equals(NotchTaskStore.Load().ReplyPlacement, "Cursor", StringComparison.OrdinalIgnoreCase);
+            if (cursorPlacement)
+            {
+                notch.PushMessage("VoxClick", trimmed);
+            }
+            else
+            {
+                notch.PushAnswer("VoxClick", trimmed);
+                return;
+            }
+        }
+
         var dispatcher = _overlayWindow?.DispatcherQueue ?? _answerHud?.DispatcherQueue;
         if (dispatcher != null && !dispatcher.HasThreadAccess)
         {

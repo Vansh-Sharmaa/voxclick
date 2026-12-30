@@ -23,10 +23,20 @@ namespace VoxClick.Windows.UI;
 public sealed class NotchWebWindow : Window
 {
     private const string VirtualHost = "studio.voxclick.local";
+    private const int GwlStyle = -16;
+    private const long WsBorder = 0x00800000;
+    private const long WsThickFrame = 0x00040000;
+    private const long WsCaption = 0x00C00000;
     private const int GwlExStyle = -20;
-    private const int WsExToolWindow = 0x00000080;
-    private const int WsExNoActivate = 0x08000000;
-    private const uint WdaExcludeFromCapture = 0x00000011;
+    private const long WsExWindowEdge = 0x00000100;
+    private const long WsExClientEdge = 0x00000200;
+    private const long WsExToolWindow = 0x00000080;
+    private const long WsExNoActivate = 0x08000000;
+    private const uint SwpNoSize = 0x0001;
+    private const uint SwpNoMove = 0x0002;
+    private const uint SwpNoZOrder = 0x0004;
+    private const uint SwpNoActivate = 0x0010;
+    private const uint SwpFrameChanged = 0x0020;
 
     [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")]
     private static extern IntPtr GetWindowLongPtr(IntPtr hWnd, int nIndex);
@@ -35,7 +45,13 @@ public sealed class NotchWebWindow : Window
     private static extern IntPtr SetWindowLongPtr(IntPtr hWnd, int nIndex, IntPtr dwNewLong);
 
     [DllImport("user32.dll")]
-    private static extern bool SetWindowDisplayAffinity(IntPtr hWnd, uint dwAffinity);
+    private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetDpiForWindow(IntPtr hWnd);
+
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
 
     [DllImport("user32.dll")]
     private static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
@@ -44,7 +60,9 @@ public sealed class NotchWebWindow : Window
 
     private readonly AppState _state;
     private readonly WebView2 _webView = new();
+    private readonly WebHostBridge _bridge;
     private AppWindow? _appWindow;
+    private Microsoft.UI.Dispatching.DispatcherQueueTimer? _edgeTimer;
     private IntPtr _hwnd;
     private bool _ready;
     private bool _paintLogged;
@@ -59,8 +77,10 @@ public sealed class NotchWebWindow : Window
     {
         _state = state;
         Instance = this;
+        _bridge = new WebHostBridge(state, DispatcherQueue, DispatchEvent);
 
         Title = "VoxClick Notch";
+        SystemBackdrop = null;
         _webView.DefaultBackgroundColor = global::Windows.UI.Color.FromArgb(0, 0, 0, 0);
 
         var root = new Grid
@@ -72,14 +92,39 @@ public sealed class NotchWebWindow : Window
 
         _paintTrace = LatencyTrace.Begin("notch-paint");
         ConfigureNotchWindow();
+        Activated += (_, _) => { StripWindowEdges(); ApplyBorderlessPresenter(); };
+        SizeChanged += (_, _) => StripWindowEdges();
+        // WinUI re-applies WS_EX_WINDOWEDGE when the presenter refreshes after
+        // show/activation, so keep the transparent edge-free style enforced.
+        _edgeTimer = DispatcherQueue.CreateTimer();
+        _edgeTimer.Interval = TimeSpan.FromMilliseconds(400);
+        _edgeTimer.Tick += (_, _) => StripWindowEdges();
+        _edgeTimer.Start();
+        _state.ConfirmRequested += OnConfirmRequested;
 
         Closed += (_, _) =>
         {
+            _edgeTimer?.Stop();
+            _state.ConfirmRequested -= OnConfirmRequested;
             if (ReferenceEquals(Instance, this)) Instance = null;
             try { _webView.Close(); } catch { }
         };
 
         _ = InitializeAsync();
+    }
+
+    private void OnConfirmRequested(string id, string summary, double countdown)
+    {
+        DispatchEvent(new
+        {
+            type = "approval",
+            id,
+            title = "Approval needed",
+            tool = "action",
+            detail = summary,
+            risk = "medium",
+            countdown,
+        });
     }
 
     public static NotchWebWindow EnsureShown(AppState state)
@@ -107,12 +152,141 @@ public sealed class NotchWebWindow : Window
             presenter.SetBorderAndTitleBar(false, false);
         }
 
-        var exStyle = GetWindowLongPtr(_hwnd, GwlExStyle).ToInt64();
-        exStyle |= WsExToolWindow | WsExNoActivate;
+        var style = GetWindowLongPtr(_hwnd, GwlStyle).ToInt64();
+        style &= ~(WsBorder | WsThickFrame | WsCaption);
+        SetWindowLongPtr(_hwnd, GwlStyle, new IntPtr(style));
+
+        var exStyle = ComputeNotchExStyle(GetWindowLongPtr(_hwnd, GwlExStyle).ToInt64(), interactive: false);
         SetWindowLongPtr(_hwnd, GwlExStyle, new IntPtr(exStyle));
-        try { SetWindowDisplayAffinity(_hwnd, WdaExcludeFromCapture); } catch { }
+        // WinUI's presenter enforces WS_BORDER / WS_EX_WINDOWEDGE; tell DWM not
+        // to draw its 1px light frame or round the outer HWND corners.
+        var noBorder = unchecked((int)0xFFFFFFFE);
+        DwmSetWindowAttribute(_hwnd, 34, ref noBorder, sizeof(int));
+        var noRound = 1; // DWMWCP_DONOTROUND
+        DwmSetWindowAttribute(_hwnd, 33, ref noRound, sizeof(int));
+        SetWindowPos(_hwnd, IntPtr.Zero, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoZOrder | SwpNoActivate | SwpFrameChanged);
+        CaptureExclusion.Apply(_hwnd);
 
         ResizeAndCenter(_curW, _curH);
+    }
+
+    internal static long ComputeNotchExStyle(long currentExStyle, bool interactive)
+    {
+        // Strip WinUI's raised/client edges: they draw a bright 1px white frame
+        // around the transparent notch capsule on Windows 11.
+        var style = (currentExStyle & ~(WsExWindowEdge | WsExClientEdge)) | WsExToolWindow;
+        return interactive
+            ? (style & ~WsExNoActivate)
+            : (style | WsExNoActivate);
+    }
+
+    internal static RectInt32 ComputeNotchWindowBounds(
+        int? requestedWidth,
+        int? requestedHeight,
+        RectInt32 workArea,
+        bool isOpen,
+        bool isExpanded,
+        bool hasDecision,
+        bool hasPeek,
+        bool sideOpen,
+        double dpiScale = 1.0)
+    {
+        int fallbackW;
+        int fallbackH;
+        if (isOpen && isExpanded)
+        {
+            fallbackW = 992;
+            fallbackH = 580;
+        }
+        else if (isOpen)
+        {
+            fallbackW = 576;
+            fallbackH = sideOpen ? 510 : 450;
+        }
+        else if (hasDecision)
+        {
+            fallbackW = 468;
+            fallbackH = 260;
+        }
+        else if (hasPeek)
+        {
+            fallbackW = 450;
+            fallbackH = 220;
+        }
+        else
+        {
+            fallbackW = 350;
+            fallbackH = 56;
+        }
+
+        // ResizeObserver reports CSS pixels; AppWindow.MoveAndResize takes
+        // physical pixels. Without the DPI conversion the WebView2 viewport is
+        // 1/scale too small at 125%/150% and clips the island on both sides.
+        var scale = Math.Clamp(dpiScale, 0.5, 3.0);
+        const int shadowPadW = 32;
+        const int shadowPadH = 20;
+        var w = requestedWidth is > 100
+            ? (int)Math.Ceiling(requestedWidth.Value * scale) + shadowPadW
+            : (int)Math.Ceiling(fallbackW * scale);
+        var h = requestedHeight is > 32
+            ? (int)Math.Ceiling(requestedHeight.Value * scale) + shadowPadH
+            : (int)Math.Ceiling(fallbackH * scale);
+
+        w = Math.Clamp(w, 220, Math.Max(220, workArea.Width - 16));
+        h = Math.Clamp(h, 48, Math.Max(48, workArea.Height - 16));
+
+        var x = workArea.X + Math.Max(0, (workArea.Width - w) / 2);
+        var y = workArea.Y + 4;
+        return new RectInt32(x, y, w, h);
+    }
+
+    private double DpiScale => _hwnd == IntPtr.Zero ? 1.0 : GetDpiForWindow(_hwnd) / 96.0;
+
+    private void ApplyBorderlessPresenter()
+    {
+        try
+        {
+            if (_appWindow?.Presenter is OverlappedPresenter presenter)
+            {
+                presenter.SetBorderAndTitleBar(false, false);
+            }
+        }
+        catch { }
+    }
+
+    private void StripWindowEdges()
+    {
+        if (_hwnd == IntPtr.Zero) return;
+        try
+        {
+            var current = GetWindowLongPtr(_hwnd, GwlExStyle).ToInt64();
+            var next = ComputeNotchExStyle(current, (current & WsExNoActivate) == 0);
+            if (next != current)
+            {
+                SetWindowLongPtr(_hwnd, GwlExStyle, new IntPtr(next));
+            }
+        }
+        catch { }
+    }
+
+    private void SetInteractiveActivation(bool interactive)
+    {
+        if (_hwnd == IntPtr.Zero) return;
+        try
+        {
+            var current = GetWindowLongPtr(_hwnd, GwlExStyle).ToInt64();
+            var wasInteractive = (current & WsExNoActivate) == 0;
+            var next = ComputeNotchExStyle(current, interactive);
+            if (next != current)
+            {
+                SetWindowLongPtr(_hwnd, GwlExStyle, new IntPtr(next));
+            }
+            if (interactive && !wasInteractive)
+            {
+                Activate();
+            }
+        }
+        catch { }
     }
 
     private void ResizeAndCenter(int width, int height)
@@ -123,9 +297,8 @@ public sealed class NotchWebWindow : Window
         try
         {
             var area = DisplayArea.GetFromWindowId(_appWindow.Id, DisplayAreaFallback.Primary).WorkArea;
-            var x = area.X + Math.Max(0, (area.Width - width) / 2);
-            var y = area.Y + 4;
-            _appWindow.MoveAndResize(new RectInt32(x, y, width, height));
+            var bounds = ComputeNotchWindowBounds(width, height, area, false, false, false, false, false, DpiScale);
+            _appWindow.MoveAndResize(bounds);
         }
         catch { }
     }
@@ -204,23 +377,21 @@ public sealed class NotchWebWindow : Window
                     var hasDecision = root.TryGetProperty("hasDecision", out var d) && d.GetBoolean();
                     var hasPeek = root.TryGetProperty("hasPeek", out var hp) && hp.GetBoolean();
                     var sideOpen = root.TryGetProperty("sideOpen", out var so) && so.GetBoolean();
+                    int? reqW = root.TryGetProperty("width", out var wv) && wv.TryGetInt32(out var wi) ? wi : null;
+                    int? reqH = root.TryGetProperty("height", out var hv) && hv.TryGetInt32(out var hi) ? hi : null;
                     var seq = ++_resizeSeq;
 
-                    if (isOpen && isExpanded)
+                    if (isOpen || hasDecision || hasPeek)
                     {
-                        ResizeAndCenter(820, 560);
-                    }
-                    else if (isOpen)
-                    {
-                        ResizeAndCenter(580, sideOpen ? 480 : 420);
-                    }
-                    else if (hasDecision)
-                    {
-                        ResizeAndCenter(450, 260);
-                    }
-                    else if (hasPeek)
-                    {
-                        ResizeAndCenter(450, 220);
+                        SetInteractiveActivation(isOpen || hasDecision);
+                        if (_appWindow != null)
+                        {
+                            var area = DisplayArea.GetFromWindowId(_appWindow.Id, DisplayAreaFallback.Primary).WorkArea;
+                            var bounds = ComputeNotchWindowBounds(reqW, reqH, area, isOpen, isExpanded, hasDecision, hasPeek, sideOpen, DpiScale);
+                            _curW = bounds.Width;
+                            _curH = bounds.Height;
+                            _appWindow.MoveAndResize(bounds);
+                        }
                     }
                     else
                     {
@@ -230,7 +401,22 @@ public sealed class NotchWebWindow : Window
                             await Task.Delay(280).ConfigureAwait(false);
                             DispatcherQueue.TryEnqueue(() =>
                             {
-                                if (seq == _resizeSeq) ResizeAndCenter(340, 58);
+                                if (seq == _resizeSeq)
+                                {
+                                    SetInteractiveActivation(false);
+                                    if (_appWindow != null)
+                                    {
+                                        var area = DisplayArea.GetFromWindowId(_appWindow.Id, DisplayAreaFallback.Primary).WorkArea;
+                                        var bounds = ComputeNotchWindowBounds(reqW, reqH, area, false, false, false, false, false, DpiScale);
+                                        _curW = bounds.Width;
+                                        _curH = bounds.Height;
+                                        _appWindow.MoveAndResize(bounds);
+                                    }
+                                    else
+                                    {
+                                        ResizeAndCenter(340, 58);
+                                    }
+                                }
                             });
                         });
                     }
@@ -364,26 +550,30 @@ public sealed class NotchWebWindow : Window
                 {
                     var id = root.TryGetProperty("id", out var ar) ? ar.GetString() ?? "" : "";
                     var decision = root.TryGetProperty("decision", out var dr) ? dr.GetString() ?? "" : "";
-                    if (!string.IsNullOrWhiteSpace(id))
-                        DispatchEvent(new { type = "approval_resolved", id, decision });
+                    if (string.IsNullOrWhiteSpace(id)) break;
+                    var accept = !string.Equals(decision, "deny", StringComparison.OrdinalIgnoreCase);
+                    var always = string.Equals(decision, "always", StringComparison.OrdinalIgnoreCase);
+                    DispatcherQueue.TryEnqueue(() => _state.AnswerConfirm(id, accept, always));
+                    DispatchEvent(new { type = "approval_resolved", id, decision = string.IsNullOrWhiteSpace(decision) ? (accept ? "allow" : "deny") : decision });
                     break;
                 }
 
-                case "update_setting":
+                case "decision_reply":
                 {
-                    var key = root.TryGetProperty("key", out var k) ? k.GetString() ?? "" : "";
-                    if (key == "blackout" && root.TryGetProperty("value", out var bv))
-                        _state.Blackout = bv.GetBoolean();
-                    else if (key == "voiceOn" && root.TryGetProperty("value", out var vv))
-                        _state.VoiceOn = vv.GetBoolean();
-                    else if (key == "voiceStyle" && root.TryGetProperty("value", out var sv))
-                        _state.VoiceStyle = sv.GetString() ?? "";
-                    else if (key == "cuesOn" && root.TryGetProperty("value", out var cv))
-                        _state.CuesOn = cv.GetBoolean();
-                    else if (key == "autoCollapse" && root.TryGetProperty("value", out var acv))
-                        _state.AutoCollapse = acv.GetBoolean();
-                    PushHostState();
-                    StudioWindow.Instance?.PushHostState();
+                    var id = root.TryGetProperty("id", out var di) ? di.GetString() ?? "" : "";
+                    var answer = root.TryGetProperty("answer", out var da) ? da.GetString() ?? "" : "";
+                    if (!string.IsNullOrWhiteSpace(answer))
+                    {
+                        DispatcherQueue.TryEnqueue(() =>
+                        {
+                            if (!_state.SteerActiveJob(answer))
+                            {
+                                _state.Ask(answer);
+                            }
+                        });
+                    }
+                    if (!string.IsNullOrWhiteSpace(id))
+                        DispatchEvent(new { type = "decision_resolved", id, answer });
                     break;
                 }
 
@@ -401,13 +591,13 @@ public sealed class NotchWebWindow : Window
                     var title = root.TryGetProperty("title", out var pt) ? pt.GetString() ?? "" : "";
                     if (!string.IsNullOrWhiteSpace(path) && (File.Exists(path) || Directory.Exists(path)))
                     {
-                        if (File.Exists(path) && StudioWindow.HasWebBundle())
+                        if (File.Exists(path))
                         {
-                            StudioWindow.OpenArtifact(_state, path, string.IsNullOrWhiteSpace(title) ? null : title);
+                            _ = _bridge.ViewArtifactAsync(path, title);
                         }
                         else
                         {
-                            try { Process.Start(new ProcessStartInfo(path) { UseShellExecute = true }); } catch { }
+                            try { Process.Start(new ProcessStartInfo("explorer.exe", path) { UseShellExecute = true }); } catch { }
                         }
                     }
                     break;
@@ -420,7 +610,22 @@ public sealed class NotchWebWindow : Window
                 case "ask_screen":
                     DispatcherQueue.TryEnqueue(() =>
                     {
-                        try { _ = new AreaSnipOverlay((_, _) => { }); } catch { }
+                        try
+                        {
+                            _ = new AreaSnipOverlay((_, path) =>
+                            {
+                                if (string.IsNullOrWhiteSpace(path) || !File.Exists(path)) return;
+                                var name = Path.GetFileName(path);
+                                lock (_attachmentGate) { _pendingAttachments.Add(path); }
+                                DispatcherQueue.TryEnqueue(() =>
+                                {
+                                    DispatchEvent(new { type = "attachment", name, path });
+                                    SetOpen(true);
+                                    SetInteractiveActivation(true);
+                                });
+                            });
+                        }
+                        catch { }
                     });
                     break;
 
@@ -435,6 +640,10 @@ public sealed class NotchWebWindow : Window
 
                 case "media_next":
                     SendMediaKey(0xB0);
+                    break;
+
+                default:
+                    _bridge.TryHandleAction(action, root);
                     break;
             }
         }
@@ -467,126 +676,7 @@ public sealed class NotchWebWindow : Window
         catch { }
     }
 
-    public void PushHostState()
-    {
-        var jobs = new List<object>();
-        try
-        {
-            var jobsDir = AppPaths.JobsDirectory;
-            if (Directory.Exists(jobsDir))
-            {
-                foreach (var dir in new DirectoryInfo(jobsDir).GetDirectories().OrderByDescending(d => d.LastWriteTimeUtc).Take(8))
-                {
-                    var report = Path.Combine(dir.FullName, "report.md");
-                    var waitingPath = Path.Combine(dir.FullName, "waiting.json");
-                    var reportExists = File.Exists(report);
-                    var waiting = File.Exists(waitingPath);
-                    var status = waiting ? "waiting" : "active";
-                    if (!waiting)
-                    {
-                        try
-                        {
-                            var eventsPath = Path.Combine(dir.FullName, "events.jsonl");
-                            if (File.Exists(eventsPath))
-                            {
-                                var lastLine = File.ReadLines(eventsPath).LastOrDefault(l => !string.IsNullOrWhiteSpace(l));
-                                if (!string.IsNullOrWhiteSpace(lastLine))
-                                {
-                                    using var edoc = JsonDocument.Parse(lastLine);
-                                    var er = edoc.RootElement;
-                                    var etype = er.TryGetProperty("type", out var et) && et.ValueKind == JsonValueKind.String ? et.GetString() ?? "" : "";
-                                    if (etype is "finalized" or "job_finished" or "job_failed" or "status")
-                                    {
-                                        var raw = er.TryGetProperty("status", out var es) && es.ValueKind == JsonValueKind.String ? es.GetString() ?? "" : "";
-                                        status = raw switch
-                                        {
-                                            "completed" or "done" => "done",
-                                            "waiting" => "waiting",
-                                            "failed" or "error" => "failed",
-                                            "cancelled" => "cancelled",
-                                            "paused" => "paused",
-                                            _ => etype == "job_failed" ? "failed" : "active",
-                                        };
-                                    }
-                                }
-                            }
-                            if (status == "active" && reportExists)
-                            {
-                                var rtext = File.ReadAllText(report);
-                                if (rtext.Contains("## Finalized · completed") || rtext.Contains("**Status**: `completed`"))
-                                    status = "done";
-                                else if (rtext.Contains("## Finalized · failed"))
-                                    status = "failed";
-                            }
-                        }
-                        catch { }
-                    }
-                    var jobId = dir.Name.Contains('-') ? dir.Name[(dir.Name.LastIndexOf('-') + 1)..] : dir.Name;
-                    var title = dir.Name;
-                    if (reportExists)
-                    {
-                        try
-                        {
-                            var first = File.ReadLines(report).FirstOrDefault() ?? "";
-                            var cleaned = first.TrimStart('#').Trim();
-                            if (!string.IsNullOrWhiteSpace(cleaned)) title = cleaned;
-                        }
-                        catch { }
-                    }
-                    var waitingStep = "";
-                    if (waiting)
-                    {
-                        try
-                        {
-                            using var wdoc = JsonDocument.Parse(File.ReadAllText(waitingPath));
-                            if (wdoc.RootElement.TryGetProperty("step", out var ws) && ws.ValueKind == JsonValueKind.String)
-                                waitingStep = ws.GetString() ?? "";
-                        }
-                        catch { }
-                    }
-                    var stepCount = 0;
-                    try
-                    {
-                        var stepsPath = Path.Combine(dir.FullName, "steps.jsonl");
-                        if (File.Exists(stepsPath))
-                            stepCount = File.ReadLines(stepsPath).Count(l => !string.IsNullOrWhiteSpace(l));
-                    }
-                    catch { }
-                    jobs.Add(new
-                    {
-                        id = jobId,
-                        title,
-                        status,
-                        updatedAt = dir.LastWriteTime.ToString("g"),
-                        reportPath = reportExists ? report : "",
-                        folderPath = dir.FullName,
-                        step = stepCount,
-                        waiting,
-                        waitingStep,
-                    });
-                }
-            }
-        }
-        catch { }
-
-        DispatchEvent(new
-        {
-            type = "state",
-            payload = new
-            {
-                blackout = _state.Blackout,
-                voiceOn = _state.VoiceOn,
-                voiceStyle = _state.VoiceStyle ?? "",
-                captureMode = _state.CaptureMode ?? "default",
-                smartRouter = true,
-                coreMode = "Command",
-                activeApp = "Desktop",
-                jobs,
-                cuesOn = _state.CuesOn,
-                autoCollapse = _state.AutoCollapse,
-            },
-        });
-    }
+    public void PushHostState() => _bridge.PushHostState();
 
     public void SetOpen(bool open) =>
         DispatchEvent(new { open });
@@ -654,9 +744,13 @@ public sealed class NotchWebWindow : Window
         try
         {
             var res = await BrainCli.RunAsync(cliArgs).ConfigureAwait(false);
-            var text = res.ExitCode == 0 && !string.IsNullOrWhiteSpace(res.Stdout)
-                ? res.Stdout.Trim()
-                : (string.IsNullOrWhiteSpace(res.Stderr) ? "No data available." : res.Stderr.Trim());
+            var text = res == null
+                ? "Briefing unavailable — no local Python runner."
+                : res.ExitCode == 0 && !string.IsNullOrWhiteSpace(res.Stdout)
+                    ? res.Stdout.Trim()
+                    : !string.IsNullOrWhiteSpace(res.Stderr)
+                        ? res.Stderr.Trim()
+                        : $"Briefing unavailable (exit {res.ExitCode}).";
             DispatchEvent(new { type = eventType, text });
         }
         catch (Exception ex)
@@ -675,6 +769,14 @@ public sealed class NotchWebWindow : Window
     {
         if (!string.IsNullOrWhiteSpace(text))
             DispatchEvent(new { type = "message", role, text });
+    }
+
+    public void PushAnswer(string role, string text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return;
+        var trimmed = text.Trim();
+        DispatchEvent(new { type = "message", role, text = trimmed });
+        DispatchEvent(new { type = "peek", kind = "answer", detail = trimmed });
     }
 
     public void DispatchRawJson(string json)

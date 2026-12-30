@@ -371,6 +371,25 @@ public sealed class StudioWindow : Window
                     break;
                 }
 
+                case "decision_reply":
+                {
+                    var id = JsonString(root, "id");
+                    var answer = JsonString(root, "answer");
+                    if (!string.IsNullOrWhiteSpace(answer))
+                    {
+                        DispatcherQueue.TryEnqueue(() =>
+                        {
+                            if (!_state.SteerActiveJob(answer))
+                            {
+                                _state.Ask(answer);
+                            }
+                        });
+                    }
+                    if (!string.IsNullOrWhiteSpace(id))
+                        DispatchEvent(new { type = "decision_resolved", id, answer });
+                    break;
+                }
+
                 case "job_pause":
                     _state.CancelActiveJob(pause: true);
                     break;
@@ -700,6 +719,16 @@ public sealed class StudioWindow : Window
                 break;
             case "liteMode":
                 _state.LiteMode = BoolValue();
+                break;
+            case "launchAtLogin":
+                StartupRegistration.TrySetEnabled(BoolValue());
+                break;
+            case "systemVolume":
+                if (value.TryGetDouble(out var volPct))
+                    AudioEndpointControl.SetMasterVolume(Math.Clamp(volPct / 100.0, 0.0, 1.0));
+                break;
+            case "systemMuted":
+                AudioEndpointControl.SetMute(BoolValue());
                 break;
             case "learnSkillsAuto":
                 _state.LearnSkillsAuto = BoolValue();
@@ -1128,6 +1157,7 @@ public sealed class StudioWindow : Window
     public void PushHostState()
     {
         var jobs = LoadJobs();
+        var hasAudio = AudioEndpointControl.TryGetState(out var vol01, out var muted);
         DispatchEvent(new
         {
             type = "state",
@@ -1152,6 +1182,9 @@ public sealed class StudioWindow : Window
                 onboarded = _state.Onboarded,
                 userName = _state.UserName ?? "",
                 brainUrl = _state.BrainUrl ?? "",
+                launchAtLogin = StartupRegistration.IsEnabled(),
+                systemVolume = hasAudio ? (int)Math.Round(vol01 * 100) : 50,
+                systemMuted = hasAudio && muted,
             },
         });
     }

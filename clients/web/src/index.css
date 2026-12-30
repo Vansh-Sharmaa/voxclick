@@ -82,6 +82,12 @@ body,
   font-family: "Inter", "Segoe UI Variable Text", system-ui, -apple-system, sans-serif;
 }
 
+[data-view="notch"],
+[data-view="notch"] body,
+[data-view="notch"] #root {
+  background: transparent !important;
+}
+
 /* Clear keyboard focus states for all interactive elements */
 :where(button, a, input, textarea, select, [role="button"], [tabindex]):focus-visible {
   outline: 2px solid var(--accent);

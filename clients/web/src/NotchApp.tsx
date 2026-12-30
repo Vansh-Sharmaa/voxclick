@@ -1,169 +1,68 @@
 import {
   useEffect,
+  useMemo,
   useRef,
   useState,
   type ChangeEvent,
   type DragEvent,
   type PointerEvent as ReactPointerEvent,
 } from "react";
-import {
-  RiAddLine,
-  RiAlertLine,
-  RiApps2Line,
-  RiArrowRightLine,
-  RiAttachmentLine,
-  RiCheckLine,
-  RiCloseLine,
-  RiContractLeftRightLine,
-  RiExpandLeftRightLine,
-  RiFileLine,
-  RiInboxLine,
-  RiMicLine,
-  RiMusic2Line,
-  RiPauseLine,
-  RiPlayLine,
-  RiRefreshLine,
-  RiSettings3Line,
-  RiSkipForwardLine,
-  RiSparkling2Line,
-  RiStopLine,
-  RiTimeLine,
-  RiUploadCloud2Line,
-} from "@remixicon/react";
+import { RiCommandLine } from "@remixicon/react";
+import { MotionConfig } from "motion/react";
 import { DynamicIsland, type IslandSize } from "@/components/ui/dynamic-island";
-import { DirectionAwareTabs, type DirectionTab } from "@/components/ui/direction-aware-tabs";
-import { SidePanel } from "@/components/ui/side-panel";
-import { GooeyInput } from "@/components/ui/gooey-input";
-import { ThinkingLoader } from "@/components/affectui/thinking-loader-clean";
-import { ToolCallCard, type ToolCallStatus } from "@/components/affectui/tool-call-card-clean";
-import { DecisionInbox, type Decision } from "@/components/affectui/decision-inbox-clean";
-import { ProgressTracker } from "@/components/affectui/progress-tracker-clean";
-import { ChangeSummary } from "@/components/affectui/change-summary-clean";
-import { SmartRecommendation } from "@/components/affectui/smart-recommendation-clean";
-import { SegmentedControl } from "@/components/affectui/segmented-control-clean";
-import { Switch } from "@/components/affectui/switch-clean";
-import { AgentPlan } from "@/components/affectui/agent-plan-clean";
+import { DirectionAwareTabs } from "@/components/ui/direction-aware-tabs";
+import { CommandMenu, type CommandItem } from "@/components/ui/command-menu";
+import { type Decision } from "@/components/affectui/decision-inbox-clean";
 import { ApprovalCard, type ApprovalRequest } from "@/components/affectui/approval-card-clean";
-import { ArtifactChip } from "@/components/affectui/artifact-chip-clean";
-import { UsageMeter } from "@/components/affectui/usage-meter-clean";
-import { Markdown } from "@/components/ui/markdown";
+import { ScreenView } from "./studio/Screens";
+import { ViewerPane } from "./studio/Viewer";
+import type {
+  ActionFeedback,
+  DataMap,
+  JobDetailPayload,
+  LessonState,
+  PendingApproval,
+  SettingKey,
+  UiPrefs,
+  ViewerPayload,
+} from "./studio/types";
 import {
   postToHost,
   type StudioHostEvent,
   type StudioHostState,
   type StudioJobItem,
 } from "./bridge";
-
-type NotchMusic = {
-  playing: boolean;
-  title: string;
-  artist?: string;
-};
-
-type ChatEntry = {
-  id: string;
-  role: "You" | "VoxClick";
-  text: string;
-  artifacts?: string[];
-  streaming?: boolean;
-};
-
-type ArtifactRef = { path: string; kind?: string; title?: string };
-
-type NotchState =
-  | "idle"
-  | "listening"
-  | "thinking"
-  | "tool"
-  | "needs_approval"
-  | "streaming"
-  | "done"
-  | "error";
-
-type LiveJob = {
-  id: string;
-  title: string;
-  status: string;
-  step: number;
-  totalSteps: number;
-  startedAt: number;
-  workspace?: string;
-  reportPath?: string;
-  waitingStep?: string;
-};
-
-type Peek =
-  | { kind: "answer"; text: string; artifacts?: string[]; at: number }
-  | { kind: "waiting"; waitingStep: string; jobId?: string; at: number };
-
-type Toast = { title: string; path: string };
-
-type AttachedFile = { id: string; name: string };
-
-type PlanStep = { id: string; title: string; status: string };
-
-type ToolEntry = {
-  id: string;
-  name: string;
-  summary?: string;
-  status: ToolCallStatus;
-  startedAt: number;
-};
-
-const MODE_DESCRIPTIONS: Record<string, string> = {
-  "Dry run": "Shows what VoxClick would do without touching your screen.",
-  Background: "Runs tasks silently without stealing focus.",
-  Drive: "Full autonomous screen & keyboard control.",
-  Guide: "Draws step-by-step hints on screen without clicking.",
-};
-
-const ACTIVE_JOB_STATUSES = new Set(["active", "running", "planning", "resuming", "queued"]);
-const WAITING_JOB_STATUSES = new Set(["waiting"]);
-const DONE_JOB_STATUSES = new Set(["done", "completed"]);
-const FAILED_JOB_STATUSES = new Set(["failed", "error", "cancelled", "paused"]);
-
-const RESIZE_STORAGE_KEY = "voxclick.notch.chatWidth";
-const MIN_CHAT_WIDTH = 520;
-const MAX_CHAT_WIDTH = 780;
-
-function shortTitle(title: string): string {
-  const first = (title || "").trim().split(/\s+/)[0] || "job";
-  return first.toLowerCase().slice(0, 16);
-}
-
-function formatElapsed(ms: number): string {
-  const secs = Math.max(0, Math.floor(ms / 1000));
-  if (secs < 60) return `${secs}s`;
-  const mins = Math.floor(secs / 60);
-  return `${mins}m ${secs % 60}s`;
-}
-
-function baseName(path: string): string {
-  const parts = (path || "").split(/[\\/]/);
-  return parts[parts.length - 1] || path;
-}
-
-function jobStepLabel(job: LiveJob): string {
-  if (WAITING_JOB_STATUSES.has(job.status)) {
-    return job.waitingStep ? `waiting · ${job.waitingStep}` : "waiting for you";
-  }
-  if (job.totalSteps > 0) return `${job.step}/${job.totalSteps} steps`;
-  if (job.step > 0) return `${job.step} steps`;
-  return "starting";
-}
-
-function readFileBase64(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      const result = String(reader.result || "");
-      const comma = result.indexOf(",");
-      resolve(comma >= 0 ? result.slice(comma + 1) : result);
-    };
-    reader.onerror = () => reject(reader.error);
-    reader.readAsDataURL(file);
-  });
-}
+import {
+  ACCENT_HEX,
+  ACTIVE_JOB_STATUSES,
+  DEFAULT_PREFS,
+  DONE_JOB_STATUSES,
+  FAILED_JOB_STATUSES,
+  MAX_CHAT_WIDTH,
+  MIN_CHAT_WIDTH,
+  PREFS_KEY,
+  RESIZE_STORAGE_KEY,
+  WAITING_JOB_STATUSES,
+  WORKSPACE_DATA_KEYS,
+  WORKSPACE_NAV,
+  baseName,
+  jobStepLabel,
+  readFileBase64,
+  type ArtifactRef,
+  type AttachedFile,
+  type ChatEntry,
+  type LiveJob,
+  type NotchMusic,
+  type NotchState,
+  type Peek,
+  type PlanStep,
+  type Toast,
+  type ToolEntry,
+  type WorkspaceNavTarget,
+} from "./notch/types";
+import { NotchHeader } from "./notch/NotchHeader";
+import { NotchPeek } from "./notch/NotchPeek";
+import { buildNotchTabs } from "./notch/NotchTabs";
 
 export default function NotchApp() {
   const [open, setOpen] = useState(false);
@@ -210,13 +109,33 @@ export default function NotchApp() {
     } catch {
       // localStorage may be unavailable.
     }
-    return MAX_CHAT_WIDTH;
+    return 960;
   });
+  const [workspaceTarget, setWorkspaceTarget] = useState<WorkspaceNavTarget>("home");
+  const [dataMap, setDataMap] = useState<DataMap>({});
+  const [actionResult, setActionResult] = useState<ActionFeedback | null>(null);
+  const [viewer, setViewer] = useState<ViewerPayload | null>(null);
+  const [jobDetail, setJobDetail] = useState<(JobDetailPayload & { loading?: boolean; error?: string }) | null>(null);
+  const [lesson, setLesson] = useState<LessonState | null>(null);
+  const [viewerTab, setViewerTab] = useState<"document" | "job" | "lesson">("document");
+  const [viewerOpen, setViewerOpen] = useState(false);
+  const [commandOpen, setCommandOpen] = useState(false);
+  const [uiPrefs, setUiPrefs] = useState<UiPrefs>(() => {
+    try {
+      const raw = window.localStorage.getItem(PREFS_KEY);
+      if (raw) return { ...DEFAULT_PREFS, ...(JSON.parse(raw) as Partial<UiPrefs>) };
+    } catch {
+      // Ignore storage errors.
+    }
+    return DEFAULT_PREFS;
+  });
+
   const chatEndRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const streamBufferRef = useRef("");
   const openRef = useRef(open);
   const cuesOnRef = useRef(true);
+  const briefingLoadedRef = useRef(false);
 
   const [hostState, setHostState] = useState<StudioHostState>({
     blackout: false,
@@ -242,6 +161,33 @@ export default function NotchApp() {
     if (!cuesOnRef.current) return;
     postToHost("play_cue", { name });
   };
+
+  useEffect(() => {
+    const root = document.documentElement;
+    const effective =
+      uiPrefs.theme === "system"
+        ? (window.matchMedia?.("(prefers-color-scheme: light)").matches ? "light" : "dark")
+        : uiPrefs.theme;
+    root.setAttribute("data-theme", effective);
+    root.setAttribute("data-contrast", uiPrefs.highContrast ? "high" : "normal");
+    root.setAttribute("data-reduced-motion", uiPrefs.reducedMotion ? "true" : "false");
+    root.setAttribute("data-density", uiPrefs.density);
+    root.setAttribute("data-accent", uiPrefs.accent);
+    root.style.setProperty("--accent", ACCENT_HEX[uiPrefs.accent]);
+    try {
+      window.localStorage.setItem(PREFS_KEY, JSON.stringify(uiPrefs));
+    } catch {
+      // Ignore storage errors.
+    }
+  }, [uiPrefs]);
+
+  useEffect(() => {
+    if (!expanded || workspaceTarget === "home" || workspaceTarget === "chat") return;
+    const keys = WORKSPACE_DATA_KEYS[workspaceTarget] || [];
+    for (const key of keys) {
+      postToHost("fetch_data", { key });
+    }
+  }, [expanded, workspaceTarget]);
 
   useEffect(() => {
     const timer = window.setInterval(() => setNowTick(Date.now()), 1000);
@@ -409,12 +355,9 @@ export default function NotchApp() {
             };
           });
           if (e.status === "waiting" && !openRef.current) {
-            const stepText = e.title || "Waiting for you";
-            setPeek({ kind: "waiting", waitingStep: stepText, jobId: e.id, at: Date.now() });
+            setPeek({ kind: "waiting", waitingStep: e.title || "Waiting for you", jobId: e.id, at: Date.now() });
           }
-          if (ACTIVE_JOB_STATUSES.has(e.status)) {
-            setLastDoneAt(null);
-          } else if (WAITING_JOB_STATUSES.has(e.status)) {
+          if (ACTIVE_JOB_STATUSES.has(e.status) || WAITING_JOB_STATUSES.has(e.status)) {
             setLastDoneAt(null);
           } else if (DONE_JOB_STATUSES.has(e.status)) {
             setLastDoneAt(Date.now());
@@ -429,11 +372,12 @@ export default function NotchApp() {
         }
         case "approval": {
           const id = e.id || "approval";
+          const secs = typeof e.countdown === "number" && e.countdown > 0 ? e.countdown : 60;
           setApprovals((prev) => [
             ...prev.filter((a) => a.id !== id),
             { id, title: e.title, tool: e.tool, detail: e.detail, risk: e.risk },
           ]);
-          setApprovalDeadlines((prev) => ({ ...prev, [id]: Date.now() + 60_000 }));
+          setApprovalDeadlines((prev) => ({ ...prev, [id]: Date.now() + secs * 1000 }));
           break;
         }
         case "approval_resolved":
@@ -468,22 +412,14 @@ export default function NotchApp() {
           }
           break;
         case "model":
-          setUsage({
-            provider: e.provider,
-            inputTokens: e.input_tokens || 0,
-            outputTokens: e.output_tokens || 0,
-          });
+          setUsage({ provider: e.provider, inputTokens: e.input_tokens || 0, outputTokens: e.output_tokens || 0 });
           break;
         case "done":
           setPhase(null);
           setPhaseDone(true);
-          if (e.status === "failed" || e.status === "error") {
-            setLastErrorAt(Date.now());
-          } else if (e.status === "cancelled" || e.status === "paused") {
-            setLastDoneAt(null);
-          } else {
-            setLastDoneAt(Date.now());
-          }
+          if (e.status === "failed" || e.status === "error") setLastErrorAt(Date.now());
+          else if (e.status === "cancelled" || e.status === "paused") setLastDoneAt(null);
+          else setLastDoneAt(Date.now());
           break;
         case "error":
           setPhase(null);
@@ -491,11 +427,7 @@ export default function NotchApp() {
           setLastErrorText(e.message || e.error || "Something went wrong.");
           setMessages((prev) => [
             ...prev.filter((m) => !m.streaming).slice(-24),
-            {
-              id: `err-${Date.now()}`,
-              role: "VoxClick",
-              text: e.message || e.error || "Something went wrong.",
-            },
+            { id: `err-${Date.now()}`, role: "VoxClick", text: e.message || e.error || "Something went wrong." },
           ]);
           break;
         case "tool":
@@ -525,6 +457,56 @@ export default function NotchApp() {
           break;
         case "continuity":
           setContinuityText(e.text);
+          break;
+        case "attachment": {
+          const name = e.name || (e.path ? baseName(e.path) : "");
+          if (name) {
+            setAttached((prev) =>
+              prev.some((a) => a.name === name) ? prev : [...prev, { id: `${Date.now()}-${Math.random()}`, name }],
+            );
+          }
+          break;
+        }
+        case "data":
+          setDataMap((prev) => ({
+            ...prev,
+            [e.key]: { ok: Boolean(e.ok), payload: e.payload, error: e.error, fetchedAt: Date.now() },
+          }));
+          break;
+        case "action_result":
+          setActionResult({ ok: Boolean(e.ok), action: e.action, message: e.message, detail: e.detail, at: Date.now() });
+          break;
+        case "viewer":
+          setViewer(e as unknown as ViewerPayload);
+          setViewerTab("document");
+          setViewerOpen(true);
+          setOpen(true);
+          setExpanded(true);
+          break;
+        case "job_detail":
+          setJobDetail({
+            ...(e.payload && typeof e.payload === "object" ? (e.payload as JobDetailPayload) : {}),
+            loading: false,
+            error: e.ok ? undefined : e.error || "Could not load job.",
+          });
+          setViewerTab("job");
+          setViewerOpen(true);
+          setOpen(true);
+          setExpanded(true);
+          break;
+        case "lesson":
+          setLesson({
+            url: e.url,
+            title: e.title,
+            mode: e.mode,
+            action: e.action,
+            say: e.say,
+            active: e.active !== false,
+          });
+          setViewerTab("lesson");
+          setViewerOpen(true);
+          setOpen(true);
+          setExpanded(true);
           break;
         default: {
           const raw = ev as Record<string, unknown>;
@@ -569,7 +551,29 @@ export default function NotchApp() {
       ? liveJob
       : null;
   const hasPeek = !open && Boolean(peek || toast);
-  const activeCount = (liveJob && (ACTIVE_JOB_STATUSES.has(liveJob.status) || WAITING_JOB_STATUSES.has(liveJob.status)) ? 1 : 0);
+  const activeCount = liveJob && (ACTIVE_JOB_STATUSES.has(liveJob.status) || WAITING_JOB_STATUSES.has(liveJob.status)) ? 1 : 0;
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setOpen(true);
+        setCommandOpen((prev) => !prev);
+        return;
+      }
+      if (!open) return;
+      if (e.key === "Escape" && !e.defaultPrevented && !commandOpen) {
+        const activeTag = document.activeElement?.tagName;
+        if (activeTag === "INPUT" || activeTag === "TEXTAREA") return;
+        e.preventDefault();
+        setOpen(false);
+        setExpanded(false);
+        playCue("tuck");
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open, commandOpen]);
 
   useEffect(() => {
     postToHost("notch_resize", {
@@ -579,15 +583,17 @@ export default function NotchApp() {
       hasPeek,
       sideOpen,
       activeTab,
+      ...(open && expanded ? { width: expandedWidth, height: 550 } : {}),
     });
-  }, [open, expanded, hasApprovals, hasPeek, sideOpen, activeTab]);
+  }, [open, expanded, hasApprovals, hasPeek, sideOpen, activeTab, expandedWidth]);
 
   useEffect(() => {
     if (open) setPeek(null);
   }, [open]);
 
   useEffect(() => {
-    if (!open || activeTab !== 0) return;
+    if (!open || activeTab !== 0 || briefingLoadedRef.current) return;
+    briefingLoadedRef.current = true;
     postToHost("fetch_briefing");
     postToHost("fetch_continuity");
   }, [open, activeTab]);
@@ -599,8 +605,8 @@ export default function NotchApp() {
   }, [toast]);
 
   useEffect(() => {
-    chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages, tools, liveArtifacts]);
+    chatEndRef.current?.scrollIntoView({ behavior: uiPrefs.reducedMotion ? "auto" : "smooth" });
+  }, [messages, tools, liveArtifacts, uiPrefs.reducedMotion]);
 
   useEffect(() => {
     if (machine !== "done" || !open || expanded || hasApprovals) return;
@@ -660,21 +666,35 @@ export default function NotchApp() {
       setLiveJob(null);
     }
     setActiveTab(1);
+    if (expanded) setWorkspaceTarget("chat");
     postToHost("submit_prompt", { text: clean, mode: explicitJob ? "Job" : hostState.coreMode });
   };
 
   const startChatResize = (e: ReactPointerEvent<HTMLDivElement>) => {
     e.preventDefault();
-    const startX = e.clientX;
     const startWidth = expandedWidth;
+    const startX = e.screenX;
+    const target = e.currentTarget;
+    const pointerId = e.pointerId;
+    try {
+      target.setPointerCapture(pointerId);
+    } catch {
+      // Pointer capture can fail if the pointer is already gone.
+    }
     const onMove = (moveEvent: PointerEvent) => {
-      const rightEdge = window.innerWidth / 2 + startWidth / 2;
-      const width = Math.max(MIN_CHAT_WIDTH, Math.min(MAX_CHAT_WIDTH, Math.floor(rightEdge - moveEvent.clientX)));
+      const delta = moveEvent.screenX - startX;
+      const width = Math.max(MIN_CHAT_WIDTH, Math.min(MAX_CHAT_WIDTH, Math.round(startWidth + delta * 2)));
       setExpandedWidth(width);
     };
-    const onUp = () => {
+    const onUp = (upEvent: PointerEvent) => {
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+      try {
+        target.releasePointerCapture(upEvent.pointerId);
+      } catch {
+        // Ignore capture release failures.
+      }
       setExpandedWidth((finalWidth) => {
         try {
           window.localStorage.setItem(RESIZE_STORAGE_KEY, String(finalWidth));
@@ -686,6 +706,7 @@ export default function NotchApp() {
     };
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
   };
 
   const handleFiles = async (files: FileList | File[]) => {
@@ -705,18 +726,14 @@ export default function NotchApp() {
   };
 
   const onFileInput = (e: ChangeEvent<HTMLInputElement>) => {
-    if (e.target.files && e.target.files.length > 0) {
-      void handleFiles(e.target.files);
-    }
+    if (e.target.files && e.target.files.length > 0) void handleFiles(e.target.files);
     e.target.value = "";
   };
 
   const onDrop = (e: DragEvent<HTMLDivElement>) => {
     e.preventDefault();
     setDragOver(false);
-    if (e.dataTransfer?.files && e.dataTransfer.files.length > 0) {
-      void handleFiles(e.dataTransfer.files);
-    }
+    if (e.dataTransfer?.files && e.dataTransfer.files.length > 0) void handleFiles(e.dataTransfer.files);
   };
 
   const removeAttachment = (item: AttachedFile) => {
@@ -775,30 +792,6 @@ export default function NotchApp() {
     return FAILED_JOB_STATUSES.has(job.status);
   });
 
-  const attachedChips =
-    attached.length > 0 ? (
-      <div className="flex flex-wrap gap-1.5">
-        {attached.map((file) => (
-          <span
-            key={file.id}
-            className="inline-flex max-w-[180px] items-center gap-1 rounded-full border border-white/10 bg-zinc-800/80 px-2 py-0.5 text-[10px] text-zinc-200"
-          >
-            <RiFileLine size={11} className="shrink-0 text-blue-400" />
-            <span className="truncate">{file.name}</span>
-            <button
-              type="button"
-              onClick={() => removeAttachment(file)}
-              className="ml-0.5 rounded-full p-0.5 text-zinc-400 hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/60"
-              title={`Remove ${file.name}`}
-              aria-label={`Remove ${file.name}`}
-            >
-              <RiCloseLine size={10} />
-            </button>
-          </span>
-        ))}
-      </div>
-    ) : null;
-
   const approvalsBlock =
     approvals.length > 0 ? (
       <div className="space-y-1.5">
@@ -814,990 +807,309 @@ export default function NotchApp() {
       </div>
     ) : null;
 
-  const tabs: DirectionTab[] = [
-    {
-      id: 0,
-      label: "Home",
-      content: (
-        <div className="space-y-2.5 text-left">
-          <div className="rounded-xl border border-white/10 bg-zinc-900/80 px-3 py-2 space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <div className="min-w-0">
-                <div className="text-[11px] font-semibold text-zinc-100">
-                  {hostState.blackout ? "Private Blackout Active" : "VoxClick Ready"}
-                </div>
-                <div className="truncate text-[10px] text-zinc-400">{MODE_DESCRIPTIONS[execMode]}</div>
-              </div>
-              <div className="flex shrink-0 items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => postToHost("ask_screen")}
-                  className="inline-flex items-center gap-1 rounded-full border border-white/10 bg-zinc-800 px-2.5 py-1 text-[11px] text-zinc-200 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/60"
-                  title="Snip screen region"
-                  aria-label="Snip screen region"
-                >
-                  <RiApps2Line size={12} />
-                  <span>Snip</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setExpanded((v) => !v)}
-                  className="inline-flex items-center gap-1 rounded-full bg-blue-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-blue-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-300"
-                  title={expanded ? "Compact Notch" : "Expand Notch"}
-                  aria-label={expanded ? "Compact Notch" : "Expand Notch"}
-                >
-                  <span>{expanded ? "Compact" : "Expand"}</span>
-                </button>
-              </div>
-            </div>
-            <SegmentedControl
-              options={[
-                { value: "Dry run", label: "Dry run" },
-                { value: "Background", label: "Background" },
-                { value: "Drive", label: "Drive" },
-                { value: "Guide", label: "Guide" },
-              ]}
-              value={execMode}
-              onChange={(v) => {
-                setExecMode(v as "Dry run" | "Background" | "Drive" | "Guide");
-                postToHost("set_exec_mode", { mode: v });
-              }}
-            />
-          </div>
+  const tabs = buildNotchTabs({
+    hostState,
+    setHostState,
+    execMode,
+    setExecMode,
+    expanded,
+    setExpanded,
+    setWorkspaceTarget,
+    briefingText,
+    continuityText,
+    dragOver,
+    setDragOver,
+    onDrop,
+    fileInputRef,
+    onFileInput,
+    attached,
+    removeAttachment,
+    sideOpen,
+    setSideOpen,
+    music,
+    submitNotchPrompt,
+    phase,
+    phaseDone,
+    machine,
+    usage,
+    routeInfo,
+    approvalsBlock,
+    messages,
+    liveArtifacts,
+    tools,
+    chatEndRef,
+    jobsView,
+    jobFilter,
+    setJobFilter,
+    counts,
+    filteredJobs,
+    planSteps,
+    liveJob,
+    nowTick,
+    openOutput,
+    cuesOnRef,
+  });
 
-          <div className={`space-y-2 overflow-y-auto pr-0.5 ${expanded ? "max-h-[210px]" : "max-h-[132px]"}`}>
-            <div className="rounded-xl border border-white/10 bg-zinc-900/85 p-3">
-              <div className="mb-1 flex items-center justify-between">
-                <span className="text-[11px] font-semibold text-zinc-200">Morning Deck</span>
-                <button
-                  type="button"
-                  onClick={() => postToHost("fetch_briefing")}
-                  className="rounded px-1 text-[11px] text-blue-400 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/60"
-                  title="Refresh briefing"
-                  aria-label="Refresh morning briefing"
-                >
-                  Refresh
-                </button>
-              </div>
-              <Markdown text={briefingText} className="text-[11px] leading-relaxed text-zinc-300" />
-              <div className="mt-2 border-t border-white/10 pt-2">
-                <div className="mb-1 flex items-center justify-between">
-                  <span className="text-[10px] font-semibold uppercase tracking-wide text-zinc-400">Continuity</span>
-                  <button
-                    type="button"
-                    onClick={() => postToHost("fetch_continuity")}
-                    className="rounded px-1 text-[10px] text-blue-400 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/60"
-                    title="Refresh continuity"
-                    aria-label="Refresh continuity"
-                  >
-                    Refresh
-                  </button>
-                </div>
-                <Markdown text={continuityText} className="text-[11px] leading-relaxed text-zinc-300" />
-              </div>
-            </div>
-
-            <SmartRecommendation
-              title="Start here"
-              options={[
-                {
-                  id: "sum-screen",
-                  label: "Summarize what's on my screen",
-                  reason: "Captures current screen context and answers right here.",
-                  signal: 3,
-                },
-                {
-                  id: "research-export",
-                  label: "Research a topic and export a report",
-                  reason: "Searches, gathers sources, and saves a structured deliverable.",
-                  signal: 2,
-                },
-                {
-                  id: "spreadsheet",
-                  label: "Turn my notes into a structured spreadsheet",
-                  reason: "Plans the task, builds the sheet, and saves it to output.",
-                  signal: 1,
-                },
-              ]}
-              onAccept={(opt) => submitNotchPrompt(opt.label)}
-            />
-
-            <div
-              onDragOver={(e) => {
-                e.preventDefault();
-                setDragOver(true);
-              }}
-              onDragLeave={() => setDragOver(false)}
-              onDrop={onDrop}
-              className={`rounded-xl border border-dashed px-3 py-2 transition-colors ${
-                dragOver ? "border-blue-400/70 bg-blue-500/10" : "border-white/15 bg-zinc-900/60"
-              }`}
-            >
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex min-w-0 items-center gap-2">
-                  <RiUploadCloud2Line size={14} className="shrink-0 text-blue-400" />
-                  <div className="min-w-0">
-                    <div className="text-[11px] font-medium text-zinc-200">Drop shelf</div>
-                    <div className="truncate text-[10px] text-zinc-500">Drop files here or attach for the next job</div>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => fileInputRef.current?.click()}
-                  className="inline-flex shrink-0 items-center gap-1 rounded-full border border-white/10 bg-zinc-800 px-2.5 py-1 text-[11px] text-zinc-200 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/60"
-                  title="Attach files"
-                  aria-label="Attach files"
-                >
-                  <RiAttachmentLine size={12} />
-                  <span>Attach</span>
-                </button>
-              </div>
-              {attachedChips && <div className="mt-2">{attachedChips}</div>}
-            </div>
-          </div>
-
-          <SidePanel
-            panelOpen={sideOpen}
-            handlePanelOpen={() => setSideOpen((v) => !v)}
-            renderButton={(toggle) => (
-              <button
-                type="button"
-                onClick={toggle}
-                className="flex w-full items-center justify-between rounded-lg px-1 py-0.5 text-xs text-zinc-300 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/60"
-                title="Media controls"
-                aria-label="Toggle media and quick controls"
-              >
-                <span className="inline-flex min-w-0 items-center gap-2">
-                  <RiMusic2Line size={14} className="shrink-0 text-blue-400" />
-                  <span className="max-w-[280px] truncate">
-                    {music.title ? `${music.title}${music.artist ? ` · ${music.artist}` : ""}` : "Mini music & quick controls"}
-                  </span>
-                </span>
-                <span className="text-[11px] text-zinc-400">{sideOpen ? "Hide" : "Open"}</span>
-              </button>
-            )}
-          >
-            <div className="flex items-center justify-between gap-2 pt-1">
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => postToHost("media_play_pause")}
-                  className="flex h-7 w-7 items-center justify-center rounded-full border border-white/10 bg-zinc-800 text-zinc-200 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/60"
-                  title={music.playing ? "Pause" : "Play"}
-                  aria-label={music.playing ? "Pause media" : "Play media"}
-                >
-                  {music.playing ? <RiPauseLine size={14} /> : <RiPlayLine size={14} />}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => postToHost("media_next")}
-                  className="flex h-7 w-7 items-center justify-center rounded-full border border-white/10 bg-zinc-800 text-zinc-200 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/60"
-                  title="Next track"
-                  aria-label="Next track"
-                >
-                  <RiSkipForwardLine size={14} />
-                </button>
-              </div>
-              <button
-                type="button"
-                onClick={() => postToHost("ask_screen")}
-                className="rounded-full border border-white/10 bg-zinc-800 px-2.5 py-1 text-[11px] text-zinc-200 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/60"
-                title="Ask about the screen"
-                aria-label="Ask about the screen"
-              >
-                Ask Screen
-              </button>
-            </div>
-          </SidePanel>
-
-          <input ref={fileInputRef} type="file" multiple className="hidden" onChange={onFileInput} aria-hidden="true" tabIndex={-1} />
-          <GooeyInput
-            placeholder="Ask VoxClick or describe a deliverable…"
-            onVoice={() => postToHost("toggle_voice")}
-            onSubmit={submitNotchPrompt}
-          />
-        </div>
-      ),
-    },
-    {
-      id: 1,
-      label: "Chat",
-      content: (
-        <div className="space-y-2.5 text-left">
-          <div className="flex items-center justify-between gap-2 px-0.5">
-            <ThinkingLoader
-              phases={[phase || (machine === "error" ? "Error" : machine === "done" ? "Done" : "Ready")]}
-              done={!phase || phaseDone}
-              doneLabel={machine === "error" ? "Error" : "Ready"}
-              size="sm"
-              variant="plain"
-            />
-            <div className="flex min-w-0 items-center gap-1.5">
-              <UsageMeter
-                provider={usage.provider}
-                inputTokens={usage.inputTokens}
-                outputTokens={usage.outputTokens}
-                compact
-              />
-              <span className="truncate text-[10px] text-zinc-500">
-                {routeInfo ? `${routeInfo.intent} → ${routeInfo.execution}` : `Mode: ${hostState.coreMode}`}
-              </span>
-            </div>
-          </div>
-
-          {approvalsBlock}
-
-          <div className={`space-y-2 overflow-y-auto pr-1 ${expanded ? "max-h-[280px]" : "max-h-[145px]"}`}>
-            {messages.map((m) => (
-              <div
-                key={m.id}
-                className={`rounded-xl border px-3 py-2 text-xs leading-relaxed ${
-                  m.role === "You"
-                    ? "ml-10 border-blue-500/30 bg-blue-500/15 text-zinc-100"
-                    : "mr-6 border-white/10 bg-zinc-900/90 text-zinc-200"
-                }`}
-              >
-                <div className="mb-0.5 text-[10px] font-semibold text-zinc-400">
-                  {m.role}
-                  {m.streaming && <span className="ml-1.5 text-blue-400">streaming</span>}
-                </div>
-                {m.role === "VoxClick" ? (
-                  <Markdown text={m.text} streaming={m.streaming} />
-                ) : (
-                  <p className="whitespace-pre-wrap">{m.text}</p>
-                )}
-                {m.artifacts && m.artifacts.length > 0 && (
-                  <div className="mt-2 flex flex-wrap gap-1.5">
-                    {m.artifacts.map((art) => (
-                      <ArtifactChip
-                        key={art}
-                        path={art}
-                        compact
-                        onOpen={(path) => postToHost("open_artifact", { path })}
-                      />
-                    ))}
-                  </div>
-                )}
-              </div>
-            ))}
-            {liveArtifacts.length > 0 && (
-              <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-white/10 bg-zinc-900/70 px-2.5 py-2">
-                <span className="text-[10px] font-medium text-zinc-400">Created</span>
-                {liveArtifacts.map((art) => (
-                  <ArtifactChip
-                    key={art.path}
-                    path={art.path}
-                    kind={art.kind}
-                    title={art.title}
-                    compact
-                    onOpen={(path) => postToHost("open_artifact", { path })}
-                  />
-                ))}
-              </div>
-            )}
-            {tools.slice(-3).map((t) => (
-              <ToolCallCard
-                key={t.id}
-                name={t.name}
-                summary={t.summary}
-                status={t.status}
-                startedAt={t.startedAt}
-              />
-            ))}
-            <div ref={chatEndRef} />
-          </div>
-
-          {attachedChips && <div className="px-0.5">{attachedChips}</div>}
-          <GooeyInput
-            placeholder="Message Nixi or /job…"
-            onVoice={() => postToHost("toggle_voice")}
-            onSubmit={submitNotchPrompt}
-          />
-        </div>
-      ),
-    },
-    {
-      id: 2,
-      label: "Jobs",
-      content: (
-        <div className="space-y-2.5 text-left">
-          <div className="flex items-center justify-between gap-2 px-0.5">
-            <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-zinc-400">
-              <RiInboxLine size={13} className="text-blue-400" />
-              <span>Agent Inbox ({jobsView.length})</span>
-            </span>
-            <button
-              type="button"
-              onClick={() => postToHost("refresh_jobs")}
-              className="inline-flex items-center gap-1 rounded px-1 text-[11px] text-zinc-400 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/60"
-              title="Refresh jobs"
-              aria-label="Refresh jobs"
-            >
-              <RiRefreshLine size={12} />
-              <span>Refresh</span>
-            </button>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-1">
-            {(
-              [
-                { id: "all", label: `All ${jobsView.length}` },
-                { id: "active", label: `Active ${counts.active}` },
-                { id: "waiting", label: `Needs you ${counts.waiting}` },
-                { id: "done", label: `Done ${counts.done}` },
-                { id: "failed", label: `Stopped ${counts.failed}` },
-              ] as const
-            ).map((chip) => (
-              <button
-                key={chip.id}
-                type="button"
-                onClick={() => setJobFilter(chip.id)}
-                aria-pressed={jobFilter === chip.id}
-                className={`rounded-full border px-2 py-0.5 text-[10px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/60 ${
-                  jobFilter === chip.id
-                    ? "border-blue-400/60 bg-blue-500/20 text-blue-200"
-                    : "border-white/10 bg-zinc-900/70 text-zinc-400 hover:text-zinc-200"
-                }`}
-              >
-                {chip.label}
-              </button>
-            ))}
-          </div>
-
-          {expanded && (
-            <div className="grid grid-cols-2 gap-2.5">
-              {planSteps.length > 0 ? (
-                <div className="col-span-2">
-                  <AgentPlan
-                    title="Agent Plan"
-                    steps={planSteps}
-                    compact
-                    startedAt={liveJob?.startedAt}
-                  />
-                </div>
-              ) : (
-                <ProgressTracker
-                  title="Live Pipeline"
-                  steps={
-                    tools.length > 0
-                      ? tools.slice(-4).map((t) => ({ id: t.id, label: t.summary || t.name, done: t.status === "success" }))
-                      : [{ id: "idle", label: "Ready for autonomous job", done: true }]
-                  }
-                />
-              )}
-              <div className={planSteps.length > 0 ? "col-span-2" : ""}>
-                <ChangeSummary
-                  title="Inbox Status"
-                  period="Live"
-                  changes={[
-                    { label: "Active jobs", change: `${counts.active} running`, tone: counts.active > 0 ? "good" : "neutral" },
-                    { label: "Needs you", change: `${counts.waiting} waiting`, tone: counts.waiting > 0 ? "neutral" : "good" },
-                    { label: "Completed", change: `${counts.done} saved`, tone: "good" },
-                  ]}
-                />
-              </div>
-            </div>
-          )}
-
-          {filteredJobs.length === 0 ? (
-            <div className="rounded-xl border border-white/10 bg-zinc-900/75 p-3 text-xs text-zinc-400">
-              No jobs in this view. Type a deliverable in Chat or press <span className="font-mono text-zinc-200">/job …</span>.
-            </div>
-          ) : (
-            <div className={`space-y-1.5 overflow-y-auto pr-0.5 ${expanded ? "max-h-[210px]" : "max-h-[170px]"}`}>
-              {filteredJobs.slice(0, expanded ? 10 : 5).map((job) => {
-                const isActive = ACTIVE_JOB_STATUSES.has(job.status);
-                const isWaiting = WAITING_JOB_STATUSES.has(job.status) || Boolean(job.waiting);
-                const liveMatch = liveJob && (liveJob.id === job.id || !liveJob.id);
-                const elapsed = liveMatch && isActive ? formatElapsed(nowTick - liveJob.startedAt) : "";
-                const total = job.totalSteps || (liveMatch ? liveJob.totalSteps : 0);
-                const step = job.step || 0;
-                const stepText = total > 0 ? `${step}/${total} steps` : step > 0 ? `${step} steps` : "";
-                return (
-                  <div key={job.id} className="rounded-xl border border-white/10 bg-zinc-900/85 px-3 py-2">
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0 flex-1">
-                        <div className="truncate text-xs font-medium text-zinc-100">{job.title}</div>
-                        <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] text-zinc-400">
-                          <span
-                            className={
-                              isWaiting
-                                ? "text-amber-300"
-                                : isActive
-                                  ? "text-blue-300"
-                                  : DONE_JOB_STATUSES.has(job.status)
-                                    ? "text-emerald-300"
-                                    : "text-rose-300"
-                            }
-                          >
-                            {job.status}
-                          </span>
-                          {stepText && <span>{stepText}</span>}
-                          {isActive && elapsed && (
-                            <span className="inline-flex items-center gap-1 font-mono">
-                              <RiTimeLine size={10} />
-                              {elapsed}
-                            </span>
-                          )}
-                          {!isActive && job.updatedAt && <span>{job.updatedAt}</span>}
-                        </div>
-                        {isWaiting && (liveMatch ? liveJob.waitingStep : job.waitingStep) && (
-                          <div className="mt-1 truncate text-[10px] text-amber-200/90">
-                            Waiting on: {liveMatch ? liveJob.waitingStep : job.waitingStep}
-                          </div>
-                        )}
-                      </div>
-                      <div className="flex shrink-0 items-center gap-1">
-                        {isActive && (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => postToHost("job_pause", { id: job.id })}
-                              className="flex h-6 w-6 items-center justify-center rounded-full border border-white/10 bg-zinc-800 text-zinc-200 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/60"
-                              title="Pause job"
-                              aria-label={`Pause ${job.title}`}
-                            >
-                              <RiPauseLine size={12} />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => postToHost("job_stop", { id: job.id })}
-                              className="flex h-6 w-6 items-center justify-center rounded-full border border-white/10 bg-zinc-800 text-zinc-200 hover:text-rose-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/60"
-                              title="Stop job"
-                              aria-label={`Stop ${job.title}`}
-                            >
-                              <RiStopLine size={12} />
-                            </button>
-                          </>
-                        )}
-                        {isWaiting && (
-                          <button
-                            type="button"
-                            onClick={() => postToHost("job_resume", { id: job.id })}
-                            className="rounded-full border border-amber-400/40 bg-amber-500/15 px-2.5 py-1 text-[10px] font-medium text-amber-200 hover:bg-amber-500/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/60"
-                            title="Resume job"
-                            aria-label={`Resume ${job.title}`}
-                          >
-                            Resume
-                          </button>
-                        )}
-                        {(job.reportPath || job.folderPath) && (
-                          <button
-                            type="button"
-                            onClick={() => openOutput(job)}
-                            className="rounded-full border border-white/10 bg-zinc-800 px-2.5 py-1 text-[10px] text-zinc-200 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/60"
-                            title="Open output"
-                            aria-label={`Open output for ${job.title}`}
-                          >
-                            Open
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
-      ),
-    },
-    {
-      id: 3,
-      label: "Settings",
-      content: (
-        <div className="space-y-2 text-left">
-          <div className="flex items-center justify-between rounded-xl border border-white/10 bg-zinc-900/85 px-3 py-2">
-            <div>
-              <div className="text-xs font-medium text-zinc-100">Blackout Privacy</div>
-              <div className="text-[10px] text-zinc-400">Local STT/LLM only</div>
-            </div>
-            <Switch
-              checked={hostState.blackout}
-              onChange={(e) => {
-                const v = e.target.checked;
-                setHostState((s) => ({ ...s, blackout: v }));
-                postToHost("update_setting", { key: "blackout", value: v });
-              }}
-            />
-          </div>
-
-          <div className="flex items-center justify-between rounded-xl border border-white/10 bg-zinc-900/85 px-3 py-2">
-            <div>
-              <div className="text-xs font-medium text-zinc-100">Voice Replies</div>
-              <div className="text-[10px] text-zinc-400">Speak confirmations</div>
-            </div>
-            <Switch
-              checked={hostState.voiceOn}
-              onChange={(e) => {
-                const v = e.target.checked;
-                setHostState((s) => ({ ...s, voiceOn: v }));
-                postToHost("update_setting", { key: "voiceOn", value: v });
-              }}
-            />
-          </div>
-
-          <div className="flex items-center justify-between rounded-xl border border-white/10 bg-zinc-900/85 px-3 py-2">
-            <div>
-              <div className="text-xs font-medium text-zinc-100">Cues &amp; Haptics</div>
-              <div className="text-[10px] text-zinc-400">Sound feedback for listen, done, error</div>
-            </div>
-            <Switch
-              checked={hostState.cuesOn !== false}
-              onChange={(e) => {
-                const v = e.target.checked;
-                cuesOnRef.current = v;
-                setHostState((s) => ({ ...s, cuesOn: v }));
-                postToHost("update_setting", { key: "cuesOn", value: v });
-              }}
-            />
-          </div>
-
-          <div className="flex items-center justify-between rounded-xl border border-white/10 bg-zinc-900/85 px-3 py-2">
-            <div>
-              <div className="text-xs font-medium text-zinc-100">Auto-collapse</div>
-              <div className="text-[10px] text-zinc-400">Tuck the Notch away when a task finishes</div>
-            </div>
-            <Switch
-              checked={hostState.autoCollapse !== false}
-              onChange={(e) => {
-                const v = e.target.checked;
-                setHostState((s) => ({ ...s, autoCollapse: v }));
-                postToHost("update_setting", { key: "autoCollapse", value: v });
-              }}
-            />
-          </div>
-
-          <div className="flex items-center justify-between rounded-xl border border-white/10 bg-zinc-900/85 px-3 py-2">
-            <span className="text-xs font-medium text-zinc-200">Style</span>
-            <SegmentedControl
-              options={[
-                { value: "nixi", label: "Nixi" },
-                { value: "operator", label: "Operator" },
-                { value: "calm", label: "Calm" },
-                { value: "witty", label: "Witty" },
-              ]}
-              value={hostState.voiceStyle || "nixi"}
-              onChange={(v) => {
-                setHostState((s) => ({ ...s, voiceStyle: v }));
-                postToHost("update_setting", { key: "voiceStyle", value: v });
-              }}
-            />
-          </div>
-
-          <div className="grid grid-cols-2 gap-2">
-            <button
-              type="button"
-              onClick={() => postToHost("open_studio")}
-              className="flex items-center justify-center gap-1.5 rounded-xl border border-blue-500/40 bg-blue-600/20 py-1.5 text-xs font-medium text-blue-200 hover:bg-blue-600/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400/60"
-              title="Open Studio workspace"
-              aria-label="Open Studio workspace"
-            >
-              <RiSparkling2Line size={13} />
-              <span>Open Studio</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => postToHost("open_native_settings")}
-              className="flex items-center justify-center gap-1.5 rounded-xl border border-white/10 bg-zinc-900 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/60"
-              title="Open all settings"
-              aria-label="Open all settings"
-            >
-              <RiSettings3Line size={13} className="text-blue-400" />
-              <span>All settings</span>
-            </button>
-          </div>
-        </div>
-      ),
-    },
-  ];
+  const commandItems = useMemo<CommandItem[]>(
+    () => [
+      ...WORKSPACE_NAV.map((item) => ({
+        id: `nav-${item.id}`,
+        label: `Go to ${item.label}`,
+        group: "Navigation",
+        run: () => {
+          setOpen(true);
+          setExpanded(true);
+          setWorkspaceTarget(item.id);
+          if (item.id === "home") setActiveTab(0);
+          if (item.id === "chat") setActiveTab(1);
+        },
+      })),
+      { id: "act-snip", label: "Ask Screen / Snip Region", group: "Actions", run: () => postToHost("ask_screen") },
+      {
+        id: "act-voice",
+        label: hostState.voiceOn ? "Mute Voice Replies" : "Enable Voice Replies",
+        group: "Actions",
+        run: () => postToHost("toggle_voice"),
+      },
+      {
+        id: "act-blackout",
+        label: hostState.blackout ? "Disable Private Blackout" : "Enable Private Blackout",
+        group: "Actions",
+        run: () => postToHost("update_setting", { key: "blackout", value: !hostState.blackout }),
+      },
+      {
+        id: "act-compact",
+        label: expanded ? "Switch to Compact Notch" : "Expand Unified Workspace",
+        group: "View",
+        run: () => setExpanded((v) => !v),
+      },
+      {
+        id: "act-studio",
+        label: "Open Studio Window",
+        group: "View",
+        run: () => postToHost("open_studio"),
+      },
+    ],
+    [hostState.voiceOn, hostState.blackout, expanded],
+  );
 
   return (
-    <div className="flex w-full select-none justify-center bg-transparent pt-1.5">
-      <DynamicIsland size={islandSize} width={open && expanded ? expandedWidth : undefined}>
-        {/* Header / compact strip */}
-        <div
-          role="button"
-          tabIndex={0}
-          aria-label={open ? "VoxClick notch header" : "Open VoxClick notch"}
-          onClick={() => {
-            if (!open) {
+    <MotionConfig reducedMotion={uiPrefs.reducedMotion ? "always" : "user"}>
+      <div className="flex w-full select-none justify-center bg-transparent pt-1.5">
+      <div className="inline-flex">
+        <DynamicIsland size={islandSize} width={open && expanded ? expandedWidth : undefined}>
+          <NotchHeader
+            open={open}
+            expanded={expanded}
+            machine={machine}
+            micLevel={micLevel}
+            phase={phase}
+            lastErrorText={lastErrorText}
+            tools={tools}
+            pillJob={pillJob}
+            nowTick={nowTick}
+            music={music}
+            blackout={hostState.blackout}
+            hasApprovals={hasApprovals}
+            hasPeek={hasPeek}
+            onOpen={() => {
               setOpen(true);
               playCue("whoosh");
-            }
-          }}
-          onKeyDown={(e) => {
-            if (!open && (e.key === "Enter" || e.key === " ")) {
-              e.preventDefault();
+            }}
+            onToggleExpanded={() => setExpanded((v) => !v)}
+            onCollapse={() => {
+              setOpen(false);
+              setExpanded(false);
+              playCue("tuck");
+            }}
+            onOpenFromPeek={() => {
+              setPeek(null);
+              setToast(null);
               setOpen(true);
-              playCue("whoosh");
-            }
-          }}
-          className="flex cursor-pointer items-center justify-between gap-2 px-3.5 py-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-500/60"
-        >
-          <div className="flex min-w-0 items-center gap-2">
-            <span
-              className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full ${
-                machine === "error"
-                  ? "bg-rose-500/20 text-rose-400"
-                  : machine === "needs_approval"
-                    ? "bg-amber-500/20 text-amber-300"
-                    : machine === "done"
-                      ? "bg-emerald-500/20 text-emerald-400"
-                      : "bg-blue-500/20 text-blue-400"
-              }`}
-            >
-              {machine === "listening" ? (
-                <RiMicLine size={12} />
-              ) : machine === "error" ? (
-                <RiAlertLine size={12} />
-              ) : machine === "done" ? (
-                <RiCheckLine size={12} />
-              ) : pillJob ? (
-                <RiTimeLine size={12} />
-              ) : (
-                <RiSparkling2Line size={12} />
-              )}
-            </span>
+            }}
+          />
 
-            {machine === "listening" ? (
-              <div className="flex min-w-0 items-center gap-2">
-                <span className="text-xs font-medium text-zinc-100">Listening…</span>
-                <span className="flex h-3.5 items-end gap-0.5" aria-hidden="true">
-                  {[0.35, 0.6, 1, 0.75, 0.45].map((weight, idx) => (
-                    <span
-                      key={idx}
-                      className="w-[2px] animate-pulse rounded-full bg-blue-400 transition-[height] duration-150 ease-out"
-                      style={{
-                        height: `${Math.max(3, Math.round(14 * micLevel * weight + 2))}px`,
-                        animationDelay: `${idx * 90}ms`,
-                      }}
-                    />
-                  ))}
-                </span>
-              </div>
-            ) : machine === "thinking" || machine === "tool" ? (
-              <ThinkingLoader
-                phases={[
-                  machine === "tool"
-                    ? tools[tools.length - 1]?.summary || tools[tools.length - 1]?.name || "Running tool…"
-                    : phase || "Thinking…",
-                ]}
-                done={false}
-                size="sm"
-                variant="plain"
+          <NotchPeek
+            open={open}
+            hasApprovals={hasApprovals}
+            approvalsBlock={approvalsBlock}
+            decisions={decisions}
+            peek={peek}
+            toast={toast}
+            onClearDecisions={() => setDecisions([])}
+            onDismissPeek={() => setPeek(null)}
+            onOpenJobs={() => {
+              setPeek(null);
+              setActiveTab(2);
+              setOpen(true);
+            }}
+            onOpenChat={() => {
+              setPeek(null);
+              setActiveTab(1);
+              setOpen(true);
+            }}
+            onDismissToast={() => setToast(null)}
+          />
+
+          {open && !expanded && (
+            <div className="px-3.5 pb-3 pt-0.5">
+              <DirectionAwareTabs
+                tabs={tabs}
+                activeTab={activeTab}
+                onChange={(id) => {
+                  setActiveTab(id);
+                  if (id === 0) {
+                    postToHost("fetch_briefing");
+                    postToHost("fetch_continuity");
+                  }
+                }}
               />
-            ) : machine === "streaming" ? (
-              <ThinkingLoader phases={[phase || "Replying…"]} done={false} size="sm" variant="plain" />
-            ) : machine === "needs_approval" ? (
-              <span className="text-xs font-medium text-amber-200">Approval needed</span>
-            ) : machine === "error" ? (
-              <span className="max-w-[230px] truncate text-xs font-medium text-rose-300">
-                {lastErrorText || "Something went wrong"}
-              </span>
-            ) : machine === "done" ? (
-              <span className="text-xs font-medium text-emerald-300">Done</span>
-            ) : pillJob ? (
-              <span className="truncate font-mono text-[11px] font-medium text-zinc-100">
-                {shortTitle(pillJob.title)} · {jobStepLabel(pillJob)}
-                {ACTIVE_JOB_STATUSES.has(pillJob.status) ? ` · ${formatElapsed(nowTick - pillJob.startedAt)}` : ""}
-              </span>
-            ) : music.playing && music.title ? (
-              <span className="truncate text-xs font-medium text-zinc-200">{music.title}</span>
-            ) : (
-              <span className="text-xs font-semibold tracking-tight text-zinc-100">VoxClick</span>
-            )}
-          </div>
-
-          <div className="flex shrink-0 items-center gap-1.5">
-            {hostState.blackout && (
-              <span className="rounded-full border border-emerald-500/30 bg-emerald-500/20 px-2 py-0.5 text-[9px] font-semibold text-emerald-400">
-                PRIVATE
-              </span>
-            )}
-            {open && pillJob && (
-              <>
-                {ACTIVE_JOB_STATUSES.has(pillJob.status) && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        postToHost("job_pause", { id: pillJob.id });
-                      }}
-                      className="flex h-5 w-5 items-center justify-center rounded-full text-zinc-400 hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/60"
-                      title="Pause job"
-                      aria-label="Pause active job"
-                    >
-                      <RiPauseLine size={12} />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        postToHost("job_stop", { id: pillJob.id });
-                      }}
-                      className="flex h-5 w-5 items-center justify-center rounded-full text-zinc-400 hover:bg-white/10 hover:text-rose-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/60"
-                      title="Stop job"
-                      aria-label="Stop active job"
-                    >
-                      <RiStopLine size={12} />
-                    </button>
-                  </>
-                )}
-                {WAITING_JOB_STATUSES.has(pillJob.status) && (
+              <div className="mt-2.5 flex items-center justify-between border-t border-[var(--border-subtle)] pt-2 text-[11px] text-[var(--text-muted)]">
+                <span className="inline-flex items-center gap-1.5">
+                  <span className={`h-1.5 w-1.5 rounded-full ${activeCount > 0 ? "bg-[var(--accent)]" : "bg-emerald-400"}`} />
+                  <span>
+                    {activeCount > 0 && pillJob
+                      ? `Job running · ${jobStepLabel(pillJob)}`
+                      : `Connected · ${execMode}`}
+                  </span>
+                </span>
+                <span className="inline-flex items-center gap-2">
                   <button
                     type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      postToHost("job_resume", { id: pillJob.id });
-                    }}
-                    className="flex h-5 items-center rounded-full border border-amber-400/40 bg-amber-500/15 px-1.5 text-[10px] text-amber-200 hover:bg-amber-500/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/60"
-                    title="Resume job"
-                    aria-label="Resume active job"
+                    onClick={() => setCommandOpen(true)}
+                    className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                   >
-                    Resume
+                    <RiCommandLine size={11} />
+                    <span>Ctrl+K</span>
                   </button>
-                )}
-              </>
-            )}
-            {open && (
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setExpanded((v) => !v);
-                }}
-                className="flex h-5 w-5 items-center justify-center rounded-full text-zinc-400 hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/60"
-                title={expanded ? "Shrink Notch" : "Expand Notch"}
-                aria-label={expanded ? "Shrink Notch" : "Expand Notch"}
-              >
-                {expanded ? <RiContractLeftRightLine size={13} /> : <RiExpandLeftRightLine size={13} />}
-              </button>
-            )}
-            {open && (
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setOpen(false);
-                  setExpanded(false);
-                  playCue("tuck");
-                }}
-                className="flex h-5 w-5 items-center justify-center rounded-full text-zinc-400 hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/60"
-                title="Collapse Notch"
-                aria-label="Collapse Notch"
-              >
-                <RiCloseLine size={14} />
-              </button>
-            )}
-            {!open && (hasApprovals || hasPeek) && (
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setPeek(null);
-                  setToast(null);
-                  setOpen(true);
-                }}
-                className="flex h-5 w-5 items-center justify-center rounded-full text-zinc-400 hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/60"
-                title="Open"
-                aria-label="Open Notch"
-              >
-                <RiArrowRightLine size={13} />
-              </button>
-            )}
-          </div>
-        </div>
-
-        {/* Closed peek surface: approvals, waiting, short answers */}
-        {!open && hasApprovals && (
-          <div className="space-y-2 px-3 pb-3">
-            {approvalsBlock}
-            {decisions.length > 0 && (
-              <DecisionInbox
-                decisions={decisions}
-                onDecide={(d, answer) => {
-                  postToHost("decision_reply", { id: d.id, answer });
-                  setTimeout(() => setDecisions([]), 1200);
-                }}
-              />
-            )}
-          </div>
-        )}
-
-        {!open && !hasApprovals && peek && (
-          <div className="space-y-2 px-3 pb-3">
-            <div className="rounded-xl border border-white/10 bg-zinc-900/90 p-3 text-left">
-              {peek.kind === "waiting" ? (
-                <>
-                  <div className="mb-1 flex items-center gap-1.5 text-[11px] font-semibold text-amber-200">
-                    <RiTimeLine size={12} />
-                    <span>Needs you</span>
-                  </div>
-                  <div className="max-h-[64px] overflow-y-auto text-[11px] leading-relaxed text-zinc-300">
-                    {peek.waitingStep}
-                  </div>
-                  <div className="mt-2 flex items-center justify-end gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => setPeek(null)}
-                      className="rounded-full border border-white/10 bg-zinc-800 px-2.5 py-1 text-[11px] text-zinc-300 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/60"
-                      title="Dismiss"
-                      aria-label="Dismiss waiting peek"
-                    >
-                      Dismiss
-                    </button>
-                    {peek.jobId && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          postToHost("job_resume", { id: peek.jobId });
-                          setPeek(null);
-                        }}
-                        className="rounded-full border border-amber-400/40 bg-amber-500/20 px-2.5 py-1 text-[11px] font-medium text-amber-100 hover:bg-amber-500/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/60"
-                        title="Resume job"
-                        aria-label="Resume waiting job"
-                      >
-                        Resume
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setPeek(null);
-                        setActiveTab(2);
-                        setOpen(true);
-                      }}
-                      className="rounded-full bg-blue-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-blue-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-300"
-                      title="Open jobs"
-                      aria-label="Open jobs"
-                    >
-                      Jobs
-                    </button>
-                  </div>
-                </>
-              ) : (
-                <>
-                  <div className="mb-1 text-[11px] font-semibold text-zinc-200">VoxClick</div>
-                  <div className="max-h-[72px] overflow-y-auto text-[11px] leading-relaxed text-zinc-300">
-                    <Markdown text={peek.text} />
-                  </div>
-                  {peek.artifacts && peek.artifacts.length > 0 && (
-                    <div className="mt-2 flex flex-wrap gap-1.5">
-                      {peek.artifacts.map((art) => (
-                        <ArtifactChip
-                          key={art}
-                          path={art}
-                          compact
-                          onOpen={(path) => postToHost("open_artifact", { path })}
-                        />
-                      ))}
-                    </div>
-                  )}
-                  <div className="mt-2 flex items-center justify-end gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => setPeek(null)}
-                      className="rounded-full border border-white/10 bg-zinc-800 px-2.5 py-1 text-[11px] text-zinc-300 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/60"
-                      title="Dismiss"
-                      aria-label="Dismiss reply peek"
-                    >
-                      Dismiss
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setPeek(null);
-                        setActiveTab(1);
-                        setOpen(true);
-                      }}
-                      className="rounded-full bg-blue-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-blue-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-300"
-                      title="Open chat"
-                      aria-label="Open chat"
-                    >
-                      Open chat
-                    </button>
-                  </div>
-                </>
-              )}
-            </div>
-          </div>
-        )}
-
-        {/* Artifact saved toast */}
-        {toast && (
-          <div className="px-3 pb-2">
-            <div className="flex items-center justify-between gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5">
-              <span className="inline-flex min-w-0 items-center gap-1.5 text-[11px] text-emerald-100">
-                <RiCheckLine size={12} className="shrink-0 text-emerald-400" />
-                <span className="truncate">Saved · {toast.title}</span>
-              </span>
-              <div className="flex shrink-0 items-center gap-1">
-                <button
-                  type="button"
-                  onClick={() => postToHost("open_artifact", { path: toast.path })}
-                  className="rounded-full border border-white/10 bg-zinc-900/70 px-2 py-0.5 text-[10px] text-zinc-100 hover:bg-zinc-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/60"
-                  title="Open artifact"
-                  aria-label={`Open saved artifact ${toast.title}`}
-                >
-                  Open
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setToast(null)}
-                  className="flex h-4 w-4 items-center justify-center rounded-full text-zinc-400 hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/60"
-                  title="Dismiss"
-                  aria-label="Dismiss artifact toast"
-                >
-                  <RiCloseLine size={11} />
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* Open 4-tab body */}
-        {open && (
-          <div className="px-3.5 pb-3 pt-0.5">
-            <DirectionAwareTabs
-              tabs={tabs}
-              activeTab={activeTab}
-              onChange={(id) => {
-                setActiveTab(id);
-                if (id === 0) {
-                  postToHost("fetch_briefing");
-                  postToHost("fetch_continuity");
-                }
-              }}
-            />
-            <div className="mt-2.5 flex items-center justify-between border-t border-white/10 pt-2 text-[10px] text-zinc-500">
-              <span className="inline-flex items-center gap-1.5">
-                <span className={`h-1.5 w-1.5 rounded-full ${activeCount > 0 ? "bg-blue-400" : "bg-emerald-400"}`} />
-                <span>
-                  {activeCount > 0 && pillJob
-                    ? `Job running · ${jobStepLabel(pillJob)}`
-                    : `Connected · ${execMode}`}
+                  <span>Ctrl+Space voice</span>
                 </span>
-              </span>
-              <span>Approval: smart · Ctrl+Space voice</span>
-            </div>
-            {expanded && (
-              <div
-                onPointerDown={startChatResize}
-                className="mt-2 flex cursor-ew-resize items-center justify-center gap-1 rounded-md py-0.5 text-[9px] text-zinc-500 hover:text-zinc-300"
-                title="Drag to resize Chat width"
-                aria-label="Drag to resize Chat width"
-                role="separator"
-                aria-orientation="horizontal"
-              >
-                <span className="h-1 w-8 rounded-full bg-white/15" />
-                <span>Drag to resize</span>
               </div>
-            )}
-          </div>
-        )}
-      </DynamicIsland>
-    </div>
+            </div>
+          )}
+
+          {open && expanded && (
+            <div className="px-3 pb-2.5 pt-0.5">
+              <div className="flex h-[480px] min-h-0 overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-full)]">
+                <nav className="flex w-[164px] shrink-0 flex-col justify-between overflow-y-auto border-r border-[var(--border-subtle)] bg-[var(--bg-primary)] p-2">
+                  <div className="space-y-0.5">
+                    {WORKSPACE_NAV.map((item) => {
+                      const Icon = item.icon;
+                      const active = workspaceTarget === item.id;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => {
+                            setWorkspaceTarget(item.id);
+                            if (item.id === "home") setActiveTab(0);
+                            if (item.id === "chat") setActiveTab(1);
+                          }}
+                          className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium transition-colors ${
+                            active
+                              ? "bg-[var(--bg-hover)] text-[var(--text-primary)]"
+                              : "text-[var(--text-secondary)] hover:bg-[var(--bg-secondary)] hover:text-[var(--text-primary)]"
+                          }`}
+                        >
+                          <Icon size={14} className="shrink-0" />
+                          <span className="truncate">{item.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setCommandOpen(true)}
+                    className="mt-2 flex w-full items-center justify-between rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-secondary)] px-2.5 py-1.5 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                  >
+                    <span className="inline-flex items-center gap-1.5">
+                      <RiCommandLine size={12} />
+                      <span>Commands</span>
+                    </span>
+                    <span className="font-mono text-[11px]">Ctrl+K</span>
+                  </button>
+                </nav>
+
+                <div className="min-w-0 flex-1 overflow-y-auto p-3">
+                  {workspaceTarget === "home" ? (
+                    tabs[0].content
+                  ) : workspaceTarget === "chat" ? (
+                    tabs[1].content
+                  ) : (
+                    <ScreenView
+                      route={workspaceTarget}
+                      host={hostState}
+                      data={dataMap}
+                      actionResult={actionResult}
+                      pendingApprovals={approvals as PendingApproval[]}
+                      onRefresh={(key) => postToHost("fetch_data", { key })}
+                      onAction={(act, payload) => postToHost(act, payload || {})}
+                      onSetting={(key: SettingKey, value: string | boolean | number) => {
+                        setHostState((prev) => ({ ...prev, [key]: value }));
+                        postToHost("update_setting", { key, value });
+                      }}
+                      onOpenArtifact={(path, title) => postToHost("view_artifact", { path, title })}
+                      onViewJob={(id) => postToHost("view_job", { id })}
+                      onResumeJob={(id) => postToHost("job_resume", { id })}
+                      onApprove={(id, decision) => respondApproval(id, decision)}
+                      onNavigate={(r) => setWorkspaceTarget(r)}
+                      uiPrefs={uiPrefs}
+                      onUiPref={(k, v) => setUiPrefs((prev) => ({ ...prev, [k]: v }))}
+                    />
+                  )}
+                </div>
+
+                {viewerOpen && (
+                  <div className="min-h-0 w-[340px] shrink-0">
+                    <ViewerPane
+                      activeTab={viewerTab}
+                      onTabChange={setViewerTab}
+                      viewer={viewer}
+                      jobDetail={jobDetail}
+                      lesson={lesson}
+                      onOpenArtifact={(path, title) => postToHost("view_artifact", { path, title })}
+                      onOpenExternal={(path) => postToHost("open_artifact", { path })}
+                      onReveal={(path) => postToHost("reveal_artifact", { path })}
+                      onPrint={(path) => postToHost("print_artifact", { path })}
+                      onJobAction={(act, id) => {
+                        if (act === "pause") postToHost("job_pause", { id });
+                        else if (act === "stop") postToHost("job_stop", { id });
+                        else if (act === "resume" && id) postToHost("job_resume", { id });
+                      }}
+                      onLessonControl={(control) => postToHost("lesson_control", { control })}
+                      onClosePane={() => setViewerOpen(false)}
+                    />
+                  </div>
+                )}
+              </div>
+
+              <div className="mt-2 flex items-center justify-between text-[11px] text-[var(--text-muted)]">
+                <span className="inline-flex items-center gap-1.5">
+                  <span className={`h-1.5 w-1.5 rounded-full ${activeCount > 0 ? "bg-[var(--accent)]" : "bg-emerald-400"}`} />
+                  <span>
+                    {activeCount > 0 && pillJob
+                      ? `Job running · ${jobStepLabel(pillJob)}`
+                      : `Unified Notch Workspace · ${execMode}`}
+                  </span>
+                </span>
+                <div
+                  onPointerDown={startChatResize}
+                  className="flex cursor-ew-resize items-center gap-1 rounded-md px-2 py-0.5 hover:text-[var(--text-primary)]"
+                  title="Drag to resize Workspace width"
+                  aria-label="Drag to resize Workspace width"
+                  role="separator"
+                  aria-orientation="horizontal"
+                >
+                  <span className="h-1 w-8 rounded-full bg-[var(--border-strong)]" />
+                  <span>Resize</span>
+                </div>
+              </div>
+            </div>
+          )}
+        </DynamicIsland>
+      </div>
+      <CommandMenu open={commandOpen} onOpenChange={setCommandOpen} commands={commandItems} />
+      </div>
+    </MotionConfig>
   );
 }

@@ -289,4 +289,7 @@ export type SettingKey =
   | "fastModel"
   | "fallbackProviders"
   | "offlineProvider"
-  | "userName";
+  | "userName"
+  | "launchAtLogin"
+  | "systemVolume"
+  | "systemMuted";

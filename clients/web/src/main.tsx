@@ -6,6 +6,7 @@ import NotchApp from "./NotchApp";
 
 const params = new URLSearchParams(window.location.search);
 const isNotch = params.get("view") === "notch";
+document.documentElement.setAttribute("data-view", isNotch ? "notch" : "studio");
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

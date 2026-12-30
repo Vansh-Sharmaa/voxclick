@@ -58,7 +58,7 @@ export type ScreenProps = {
   pendingApprovals: PendingApproval[];
   onRefresh: (key: string) => void;
   onAction: (action: string, payload?: Record<string, unknown>) => void;
-  onSetting: (key: SettingKey, value: string | boolean) => void;
+  onSetting: (key: SettingKey, value: string | boolean | number) => void;
   onOpenArtifact: (path: string, title?: string) => void;
   onViewJob: (id: string) => void;
   onResumeJob: (id: string) => void;
@@ -2056,6 +2056,39 @@ export function SettingsScreen(props: ScreenProps) {
               checked={Boolean(host.liteMode)}
               onChange={(e) => onSetting("liteMode", e.target.checked)}
             />
+            <Switch
+              label="Start VoxClick at login"
+              description="Launch silently in the background when you sign in to Windows."
+              placement="end"
+              checked={Boolean(host.launchAtLogin)}
+              onChange={(e) => onSetting("launchAtLogin", e.target.checked)}
+            />
+            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-secondary)] p-2.5 space-y-2">
+              <div className="flex items-center justify-between text-[11px] font-medium text-[var(--text-primary)]">
+                <span>System volume</span>
+                <span className="font-mono text-[var(--text-secondary)]">
+                  {host.systemMuted ? "Muted" : `${host.systemVolume ?? 50}%`}
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  value={host.systemVolume ?? 50}
+                  onChange={(e) => onSetting("systemVolume", Number(e.target.value))}
+                  className="w-full accent-[var(--accent)]"
+                  aria-label="System volume"
+                />
+                <button
+                  type="button"
+                  onClick={() => onSetting("systemMuted", !host.systemMuted)}
+                  className="shrink-0 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-primary)] px-2 py-1 text-[11px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                >
+                  {host.systemMuted ? "Unmute" : "Mute"}
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       </Panel>

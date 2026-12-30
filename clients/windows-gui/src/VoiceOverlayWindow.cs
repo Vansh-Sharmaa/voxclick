@@ -609,6 +609,45 @@ public sealed class VoiceOverlayWindow : Window
         {
             _replyPlacement = NotchTaskStore.Load().ReplyPlacement;
         }
+        if (NotchWebWindow.Instance is { } notch
+            && !string.Equals(header, "Teleprompter", StringComparison.Ordinal)
+            && (state != HudState.Answer || !string.Equals(_replyPlacement, "Cursor", StringComparison.OrdinalIgnoreCase)))
+        {
+            if (_visible)
+            {
+                _visible = false;
+                var hwndHide = WinRT.Interop.WindowNative.GetWindowHandle(this);
+                if (hwndHide != IntPtr.Zero) ShowWindowNoActivate(hwndHide, SW_HIDE);
+            }
+            switch (state)
+            {
+                case HudState.Listening:
+                    notch.DispatchRawJson(System.Text.Json.JsonSerializer.Serialize(new { type = "listening", active = true, level = _level }));
+                    if (!string.IsNullOrWhiteSpace(body)) notch.PushPhase(body, done: false);
+                    break;
+                case HudState.Thinking:
+                case HudState.Acting:
+                    notch.DispatchRawJson(System.Text.Json.JsonSerializer.Serialize(new { type = "listening", active = false }));
+                    notch.PushPhase(string.IsNullOrWhiteSpace(body) ? HudPresentation.ResolveLabel(state, header) : body, done: false);
+                    break;
+                case HudState.Done:
+                    notch.DispatchRawJson(System.Text.Json.JsonSerializer.Serialize(new { type = "listening", active = false }));
+                    notch.PushPhase(string.IsNullOrWhiteSpace(body) ? "Done" : body, done: true);
+                    break;
+                case HudState.Error:
+                    notch.DispatchRawJson(System.Text.Json.JsonSerializer.Serialize(new { type = "listening", active = false }));
+                    notch.DispatchRawJson(System.Text.Json.JsonSerializer.Serialize(new { type = "error", message = body ?? "Something went wrong." }));
+                    break;
+                case HudState.Answer:
+                    notch.DispatchRawJson(System.Text.Json.JsonSerializer.Serialize(new { type = "listening", active = false }));
+                    if (!string.IsNullOrWhiteSpace(body)) notch.PushAnswer("VoxClick", body);
+                    break;
+                default:
+                    notch.PushPhase(string.IsNullOrWhiteSpace(body) ? HudPresentation.ResolveLabel(state, header) : body, done: false);
+                    break;
+            }
+            return;
+        }
         if (state != HudState.Answer || !string.Equals(_replyPlacement, "Cursor", StringComparison.OrdinalIgnoreCase))
         {
             VectorNotchWindow.SetSuppressedByAnswer(false);

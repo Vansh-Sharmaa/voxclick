@@ -22,7 +22,7 @@ const SIZE_STYLES: Record<IslandSize, { width: number; radius: number }> = {
   long: { width: 420, radius: 22 },
   tall: { width: 440, radius: 24 },
   large: { width: 540, radius: 24 },
-  workspace: { width: 780, radius: 26 },
+  workspace: { width: 960, radius: 24 },
 };
 
 export function DynamicIsland({
@@ -47,13 +47,13 @@ export function DynamicIsland({
       }}
       transition={{
         type: "spring",
-        stiffness: 380,
-        damping: 34,
-        mass: 0.8,
+        stiffness: 440,
+        damping: 32,
+        mass: 0.7,
       }}
       style={{ willChange: "width, border-radius", transform: "translateZ(0)" }}
       className={cn(
-        "mx-auto overflow-hidden border border-white/12 bg-[#09090b]/95 text-zinc-100 shadow-[0_12px_40px_rgba(0,0,0,0.65)]",
+        "mx-auto overflow-hidden border border-[var(--border-strong)] bg-[var(--bg-full)] text-[var(--text-primary)] shadow-[0_12px_36px_rgba(0,0,0,0.45)]",
         className,
       )}
     >

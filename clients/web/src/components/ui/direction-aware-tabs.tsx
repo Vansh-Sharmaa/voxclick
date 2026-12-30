@@ -71,7 +71,7 @@ export function DirectionAwareTabs({
     <div className="flex w-full flex-col items-center">
       <div
         className={cn(
-          "flex cursor-pointer space-x-1 rounded-full border border-white/10 bg-zinc-900/90 px-[3px] py-[3px]",
+          "flex cursor-pointer space-x-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-secondary)] px-[3px] py-[3px]",
           className,
           rounded,
         )}
@@ -82,7 +82,7 @@ export function DirectionAwareTabs({
             onClick={() => handleTabClick(tab.id)}
             className={cn(
               "relative flex items-center gap-1.5 rounded-full px-3.5 py-1 text-xs font-medium transition focus-visible:outline-none",
-              activeTab === tab.id ? "text-white" : "text-zinc-400 hover:text-zinc-200",
+              activeTab === tab.id ? "text-[var(--text-primary)]" : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
               rounded ? roundedInner : undefined,
             )}
             style={{ WebkitTapHighlightColor: "transparent" }}
@@ -91,7 +91,7 @@ export function DirectionAwareTabs({
               <motion.span
                 layoutId="notch-tab-bubble"
                 className={cn(
-                  "absolute inset-0 z-10 border border-white/15 bg-blue-500/25",
+                  "absolute inset-0 z-10 border border-[var(--border-strong)] bg-[var(--accent)]/20",
                   rounded ? roundedInner : "rounded-full",
                 )}
                 transition={{ type: "spring", bounce: 0.19, duration: 0.38 }}

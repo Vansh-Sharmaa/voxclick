@@ -7,16 +7,18 @@ import { cn } from "@/lib/utils";
 
 export function GooeyInput({
   placeholder = "Ask VoxClick…",
+  defaultExpanded = false,
   onSubmit,
   onVoice,
   className,
 }: {
   placeholder?: string;
+  defaultExpanded?: boolean;
   onSubmit: (text: string) => void;
   onVoice?: () => void;
   className?: string;
 }) {
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(defaultExpanded);
   const [value, setValue] = useState("");
 
   const submit = () => {
@@ -31,12 +33,12 @@ export function GooeyInput({
       <motion.div
         layout
         transition={{ type: "spring", stiffness: 460, damping: 30 }}
-        className="flex items-center gap-2 rounded-full border border-white/12 bg-zinc-900/95 px-2.5 py-1.5 shadow-inner"
+        className="flex items-center gap-2 rounded-full border border-[var(--border-strong)] bg-[var(--bg-secondary)] px-2.5 py-1.5 shadow-inner focus-within:border-[var(--accent)]"
       >
         <button
           type="button"
           onClick={() => setExpanded((e) => !e)}
-          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-blue-500/20 text-blue-400 hover:bg-blue-500/30 transition-colors"
+          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[var(--accent)]/20 text-[var(--accent)] hover:bg-[var(--accent)]/30 transition-colors"
           title="Toggle prompt input"
         >
           <RiSparkling2Line size={14} />
@@ -61,7 +63,7 @@ export function GooeyInput({
                 }
               }}
               placeholder={placeholder}
-              className="w-full bg-transparent text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none"
+              className="w-full bg-transparent text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] !outline-none focus-visible:!outline-none"
             />
           ) : (
             <motion.button
@@ -71,7 +73,7 @@ export function GooeyInput({
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
               onClick={() => setExpanded(true)}
-              className="flex-1 text-left text-xs text-zinc-400 hover:text-zinc-200 transition-colors"
+              className="flex-1 text-left text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
             >
               {placeholder}
             </motion.button>
@@ -82,7 +84,7 @@ export function GooeyInput({
           <button
             type="button"
             onClick={onVoice}
-            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-zinc-800 text-zinc-300 hover:text-white transition-colors"
+            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
             title="Voice input"
           >
             <RiMicLine size={14} />
@@ -96,7 +98,7 @@ export function GooeyInput({
             type="button"
             onClick={submit}
             disabled={!value.trim()}
-            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-blue-600 text-white hover:bg-blue-500 disabled:opacity-40"
+            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[var(--accent)] text-white hover:opacity-90 disabled:opacity-40"
             title="Send"
           >
             <RiSendPlane2Fill size={13} />

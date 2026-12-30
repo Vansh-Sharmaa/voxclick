@@ -36,7 +36,7 @@ export const SidePanel = forwardRef<HTMLDivElement, SidePanelProps>(
         <div ref={ref} className="w-full overflow-hidden">
           <motion.div
             className={cn(
-              "rounded-2xl border border-white/10 bg-zinc-900/90",
+              "rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-secondary)]",
               className,
             )}
             animate={panelOpen ? "open" : "closed"}
